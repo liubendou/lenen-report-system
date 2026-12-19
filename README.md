@@ -1,7 +1,7 @@
 # 乐恩报道管理系统
 
 针对乐恩教育（河北专接本）线下课程的内部管理系统。**仅员工使用，无学生端。**
-纯 Node.js（内置模块，零 npm 依赖），要求 Node ≥ 22.5（本机已装 v24 ✓）。
+纯 Node.js（内置模块，零 npm 运行时依赖），要求 **Node ≥ 22.13**（内置免标志 `node:sqlite`）。
 
 ## 一分钟启动
 
@@ -57,8 +57,8 @@ node server.js                 # 默认端口 8800，环境变量 LENEN_PORT 可
 
 ### 方式 B：Linux 服务器
 ```
-拷贝整个目录到服务器 → 安装 Node ≥ 22 → 
-LENNEN_DATA=./data node server.js   （数据目录环境变量是 LENEN_DATA；常驻可用 pm2 或 systemd 自己写 unit，Windows 用 deploy\setup-tasks.js）
+拷贝整个目录到服务器 → 安装 Node ≥ 22.13 →
+LENEN_DATA=./data node server.js   （可选环境变量：LENEN_PORT=8800、LENEN_HTTPS=1、LENEN_TRUST_PROXY=1；常驻可用 pm2 / systemd / Docker）
 ```
 
 ### 恢复方法（数据出问题时）
@@ -72,44 +72,21 @@ LENNEN_DATA=./data node server.js   （数据目录环境变量是 LENEN_DATA；
 - 界面默认脱敏显示身份证号；数据备份盘物理看管好
 - `data/` 目录即全部数据，定期离机备份一份
 
-## 技术
+## 技术栈（v2.0.0）
 
-零依赖单体：Node http + node:sqlite（WAL）+ 原生前端。换机器 = 拷目录。
-## v1.1.0 更新
-- **学生管理页**：浏览/搜索全部学生（按状态筛选），点姓名看完整档案（缴费/宿舍/物资/发书/请假/考勤/成绩），可直接改姓名/电话/班级
-- **持久会话**：会话存 SQLite，升级重启服务员工不掉线（登出/停用仍即时生效）
-- **登录页自助注册**：新员工自己提交，校长在「员工」页激活分配岗位
-- **员工 Excel 批量导入**：姓名+手机号[+岗位]，账号=手机号，初始密码=手机号后6位，首登强制改密
-- **真 Excel 模板/导入**：学生与员工模板均为 .xlsx（身份证按文本，防科学计数法），导入支持 .xlsx/.csv
-- **每日启动自动备份**：当天没有备份文件则启动时自动做一份（兜底，保留 30 份）
-- **报表新增「缺勤名单」**：按日查看/导出（需「导出数据」权限）
-- 岗位权限勾选修复（此前权限点列表为空导致无法勾选）+ 分组全选/清空
-- 数据库 busy_timeout + 6 个新索引；刷卡打卡后输入框自动回焦；宿舍页显示空床统计（男/女）
+- **后端**：零 npm 运行时依赖单体（`node:http` + `node:sqlite` WAL + 异步 `scrypt`），换机器 = 拷目录。
+- **前端**：原生 ES Modules 模块化架构（`public/js/*`），离线自托管 4 个单文件顶级轻量库（共约 494 KB / gzip 约 89 KB，见 [public/vendor/VENDOR.md](public/vendor/VENDOR.md)）：
+  - **UI 系统**：Basecoat CSS `v1.4.7`（MIT，shadcn/ui Nova 风格纯 CSS 语义组件）+ 定制深松青色/石材亮暗双主题
+  - **动效引擎**：Anime.js `v5.1.0`（MIT，页面入场、交错揭示、数字滚动与弹簧反馈）
+  - **微互动**：@formkit/auto-animate `v0.11.0`（MIT，列表/抽屉/通知栈自动 FLIP 过渡）
+  - **里程碑反馈**：canvas-confetti `v1.9.4`（ISC，缴费齐备/导入完成/离校完结轻礼花）+ 可选 Web Audio 刷卡提示音
+  - **图标**：Lucide Icons 路径子集（纯 `createElementNS`，零 `innerHTML`）
+- **交互增强**：`Ctrl / ⌘ + K` 快捷命令面板（跳页面/搜学生）、无损亮暗模式切换、概览/报表矢量图表、拖拽导入（兼容 GBK）、宿舍编辑弹窗。
 
-## v1.2.0 UI 焕新
-- **Pico.css 主题**（本地托管，内网可用）+ 全站暗色模式（侧栏「亮/暗」切换，自动记住）
-- **SweetAlert2** 替代全部原生确认弹窗：删除/退押金等危险操作红色警示确认，重置密码弹窗一键复制
-- **Animate.css** 微动效：页面切换淡入、卡片上浮入场、toast 滑入滑出（系统开"减少动态效果"时自动关闭）
-- **Lucide 图标**（26 个子集本地打包）：侧栏导航/主题按钮
-- **移动端适配**：窄屏下侧栏折叠为顶部横滑导航，表格横向滚动，手机/平板可正常登记操作
-- 全部库文件自托管于 public/vendor，不依赖外网 CDN
+忘记管理员密码：在服务器本机运行 `node deploy/reset-admin.js`（重置为初始密码，首登强制改密），或通过环境变量 `LENEN_ADMIN_PW='你的新强密码' node deploy/reset-admin.js`（推荐，不留命令行历史）。
 
-## v1.2.1 性能优化（弱网/慢链路友好）
-- **gzip 压缩**：静态资源与 API 响应自动压缩，传输量约降 70%（300KB→约90KB）
-- **分级浏览器缓存**：库文件与带版本资源长期缓存（二次访问 0 下载），入口页 no-cache 保证更新可达
-- **全局顶部加载条**：任何请求进行中都有反馈（弱网不"像卡死"）
-- **搜索竞态保护**：慢链路下旧的搜索结果不会覆盖新的
-- SQLite synchronous=NORMAL（WAL 下安全提速写）
-
-## v1.3.0 组件库升级 + 密码流程重做
-- **Shoelace**（顶级 Web Components 组件库）全面接入，本地自托管于 public/vendor/shoelace（含全部主题，内网可用）
-- 登录/注册/改密码全部换用 Shoelace 输入框：密码可见切换、清除按钮、聚焦光晕
-- **改密码三重保障**：新密码输入两遍确认 + 实时强度条（太弱/较弱/不错/强四档，弱密码需二次确认）+ 服务端校验
-- 所有确认弹窗从 SweetAlert2 迁移到 sl-dialog（danger 红色按钮样式保留）
-- 重置密码结果弹窗带一键复制；登录错误提示追加输入法/大小写提醒
-- SweetAlert2 与 Pico.css 移除（由 Shoelace + 自有样式替代）
-
-忘记管理员密码：服务器上运行 `node deploy\reset-admin.js`（重置为初始密码），或 `node deploy\reset-admin.js 新密码`。
-
-回归测试：`node server.js` 启动后另开终端 `node test/smoke.js`（41 项全绿）；`node test/full.js` 自带起服编排（200 项全绿，含真 Excel 导入导出往返、员工批量导入、权限点回归）。
-综合测试：`node test/full.js`（202 项：安全注入/认证会话/权限矩阵/数据范围/业务深测/并发/持久化/备份；自带起服编排，独立端口+临时数据目录，不影响现有实例）。
+### 测试与检查
+```bash
+npm run check           # 全仓 JS/MJS 语法扫描
+npm test                # 一键跑全套 5 项测试（语法 + 冒烟 + 综合 + 实操 + 安全专项回归）
+```

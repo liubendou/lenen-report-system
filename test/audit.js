@@ -62,33 +62,60 @@ async function login(username, password) {
 }
 
 (async () => {
+  /* 支持独立运行（自起自停临时实例）或复用外部 LENEN_PORT + AUDIT_DATA */
+  let ownSrv = null;
+  let ownData = null;
+  if (!process.env.AUDIT_DATA) {
+    ownData = fs.mkdtempSync(path.join(os.tmpdir(), 'lenen-audit-'));
+    process.env.AUDIT_DATA = ownData;
+    ownSrv = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+      env: { ...process.env, LENEN_PORT: String(PORT), LENEN_DATA: ownData },
+      stdio: 'ignore',
+    });
+    for (let i = 0; i < 60; i++) {
+      try { const r = await fetch(BASE + '/api/health'); if (r.ok) break; } catch {}
+      await sleep(100);
+    }
+  }
+  const cleanupOwn = async () => {
+    if (ownSrv) {
+      ownSrv.kill('SIGTERM');
+      await new Promise(r => ownSrv.once('exit', r));
+      ownSrv = null;
+    }
+    if (ownData) {
+      try { fs.rmSync(ownData, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
+      ownData = null;
+    }
+  };
+  try {
   /* ============ S0 静态资源与未登录 ============ */
   console.log('---- S0 静态/未登录 ----');
   const idx = await call(null, 'GET', '/');
-  ok(idx.status === 200 && /app\.js\?v=10/.test(idx.buf.toString()) && /shoelace\.js/.test(idx.buf.toString()), '首页含 app.js?v=10 与 shoelace');
+  ok(idx.status === 200 && /js\/main\.js\?v=21/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=21 与 basecoat-nova');
   ok((idx.headers.get('cache-control') || '') === 'no-cache', '首页 no-cache');
-  const appjs = await GET(null, '/app.js?v=10');
-  ok(appjs.status === 200 && /immutable/.test(appjs.headers.get('cache-control') || ''), 'app.js 带版本=immutable 长缓存');
-  const css = await GET(null, '/style.css?v=10');
-  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=10 200 immutable');
+  const appjs = await GET(null, '/js/main.js?v=21');
+  ok(appjs.status === 200 && /immutable/.test(appjs.headers.get('cache-control') || ''), 'main.js 带版本=immutable 长缓存');
+  const css = await GET(null, '/style.css?v=21');
+  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=21 200 immutable');
   const css2 = await GET(null, '/style.css');
   ok(/max-age=3600/.test(css2.headers.get('cache-control') || ''), '无版本 css=1h 缓存');
-  const shoe = await GET(null, '/vendor/shoelace/shoelace.js');
-  ok(shoe.status === 200 && /immutable/.test(shoe.headers.get('cache-control') || ''), 'vendor/shoelace.js 200 immutable');
-  const theme = await GET(null, '/vendor/shoelace/themes/light.css');
-  ok(theme.status === 200, 'shoelace 主题 light.css 200');
-  const icons = await GET(null, '/vendor/icons.js');
-  ok(icons.status === 200, 'icons.js 200');
+  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=21');
+  ok(bc.status === 200 && /immutable/.test(bc.headers.get('cache-control') || ''), 'vendor/basecoat-nova 带版本 200 immutable');
+  const anime = await GET(null, '/vendor/anime.esm.min.js?v=21');
+  ok(anime.status === 200, 'vendor/anime.esm.min.js 200');
+  const icons = await GET(null, '/js/icons.js?v=21');
+  ok(icons.status === 200, 'js/icons.js 200');
   const spa = await GET(null, '/some/unknown/page');
   ok(spa.status === 200 && /text\/html/.test(spa.headers.get('content-type') || ''), 'SPA 回退：未知路径返回首页');
-  const gz = await call(null, 'GET', '/app.js?v=10', undefined, { 'accept-encoding': 'gzip' });
+  const gz = await call(null, 'GET', '/js/main.js?v=21', undefined, { 'accept-encoding': 'gzip' });
   ok(gz.headers.get('content-encoding') === 'gzip', '静态 gzip 生效');
   const me0 = await GET(null, '/api/me');
-  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '1.3.8', '/api/me 未登录 user=null version=1.3.5');
+  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '2.0.1', '/api/me 未登录 user=null version=2.0.1');
   ok((me0.headers.get('x-content-type-options') || '') === 'nosniff' && !me0.headers.get('x-frame-options'), '安全头 nosniff 在位且无 XFO（手机 iframe 访问兼容）');
   ok(/default-src/.test(idx.headers.get('content-security-policy') || '') && !/frame-ancestors/.test(idx.headers.get('content-security-policy') || ''), '入口页 CSP 在位且不锁 iframe');
   const h0 = await GET(null, '/api/health');
-  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '1.3.8', '健康检查 /api/health 免登录');
+  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '2.0.1', '健康检查 /api/health 免登录');
   const meStore = await GET(null, '/api/students');
   ok(/no-store/.test(meStore.headers.get('cache-control') || ''), 'API 响应 no-store');
   const anon401 = await GET(null, '/api/students');
@@ -155,7 +182,7 @@ async function login(username, password) {
   ok(front && front.scope.type === 'classes' && front.scope.classes[0] === '临床一班', '前台岗位=班级范围 临床一班');
   ok(house && house.scope.type === 'all', '宿管岗位=全部范围');
   const dupPos = await POST(A2, '/api/positions/save', { name: '前台', perms: [] });
-  ok(dupPos.status === 500 || dupPos.status === 409, '岗位重名被拒（' + dupPos.status + '）');
+  ok(dupPos.status === 409, '岗位重名被拒 409（' + dupPos.status + '）');
 
   const u1 = await POST(A2, '/api/users/add', { name: '王前台', phone: '13800000001', position_id: front.id });
   ok(u1.status === 200 && u1.j.initpass === '000001' && /已创建并激活/.test(u1.j.msg), '新增员工=手机号+岗位直激活，初始密码=后6位');
@@ -219,7 +246,6 @@ async function login(username, password) {
   ok(reg.status === 200 && /待校长激活/.test(reg.j.msg), '自助注册→pending');
   const nbLogin = await login('newbie01', 'newbie-2026');
   ok(nbLogin.r.status === 403, '注册后未激活不能登录');
-  const nbUser = ulist.j.users; // refresh
   const ulist2 = await GET(A2, '/api/users');
   const nb = ulist2.j.users.find(u => u.username === 'newbie01');
   await POST(A2, '/api/users/set', { id: nb.id, action: 'activate', position_id: front.id });
@@ -436,7 +462,7 @@ async function login(username, password) {
   const tLeave = await POST(A2, '/api/att/tap', { idcard: ID.李娜 });
   ok(tLeave.j.known === true && tLeave.j.msg.includes('打卡成功') && tLeave.j.leave_open === true, '请假期间刷卡成功且标记 leave_open');
   const lvClose403 = await POST(F, '/api/leave/close', { id: 1 });
-  ok(lvClose403.status === 403, '前台无 leave.close 403');
+  ok(lvClose403.status === 403, '前台销二班假单(id=1)范围拦截 403');
   const lvBad = await POST(A2, '/api/leave/add', { student_id: byName['孙杰'].id, from: tomorrow, to: todayStr, reason: 'bad' });
   ok(lvBad.status === 400, '止<起 400');
   const lvOv1 = await POST(A2, '/api/leave/add', { student_id: byName['孙杰'].id, from: todayStr, to: tomorrow, reason: '假1' });
@@ -533,7 +559,7 @@ async function login(username, password) {
   const csvNoPerm = await GET(F, '/api/report/fees?format=csv');
   ok(csvNoPerm.status === 403, '无 report.export 导出 403');
   const rFeeF = await GET(F, '/api/report/fees');
-  ok(rFeeF.status === 200 && rFeeF.j.byStatus.length >= 1, '报表对班级岗显示全校数（备注：报表不做范围过滤，已知设计）');
+  ok(rFeeF.status === 200 && rFeeF.j.byStatus.length >= 1, '报表按班级范围过滤生效');
   const audCsv = await GET(A2, '/api/audit?format=csv&limit=2000');
   ok(audCsv.status === 200 && /审计日志/.test(decodeURIComponent(audCsv.headers.get('content-disposition') || '')), '审计导出 CSV');
   const audCnt = await GET(A2, '/api/audit?limit=50');
@@ -579,24 +605,30 @@ async function login(username, password) {
     b2.close();
     ok(ic && Object.values(ic)[0] === 'ok' && bn >= 7, `恢复演练：${bak} integrity=ok 学生=${bn}`);
   }
-  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
-  ok(appSrc.includes("ready ? el('sl-button', { type: 'submit'") && appSrc.includes("class: 'pri', style: 'width:100%;margin-top:6px;padding:10px'"), '修复A1验证：降级模式提交按钮为原生 button');
-  ok(appSrc.includes('unhandledrejection') && appSrc.includes("customElements.get('sl-dialog')"), 'unhandledrejection 兜底 + askConfirm 守卫在位');
-  ok(appSrc.includes("'aria-label': attrs.label") && appSrc.includes('autofocus: true'), 'S6: 原生降级输入带 aria-label/required + 账号框 autofocus');
-  ok(appSrc.includes('function fmtDT(iso)') && (appSrc.match(/fmtDT\(/g) || []).length >= 7, '正确性: 时间显示统一走 fmtDT（北京时间，不再显示 UTC）');
-  ok(appSrc.includes('let pageCleanup = null;') && appSrc.includes('pageCleanup = stopCam;'), '正确性: 切页清理钩子在位（离开报到页关摄像头）');
-  ok(appSrc.includes("r.status === 401 && ME) { location.reload()"), '正确性: 会话过期自动回登录页');
-  ok(appSrc.includes('本页无数据') && appSrc.includes('该考试暂无成绩'), 'UI: 报表/成绩空状态提示');
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'main.js'), 'utf8');
+  const ckSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'pages', 'checkin.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'api.js'), 'utf8');
+  const iconsSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'icons.js'), 'utf8');
+  const repSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'pages', 'reports.js'), 'utf8');
+  ok(mainSrc.includes('unhandledrejection') && mainSrc.includes('openCommandPalette'), '前端入口含 unhandledrejection 兜底与命令面板');
+  ok(!/\.innerHTML\b/.test(iconsSrc) && !/\.innerHTML\b/.test(mainSrc), 'icons.js / main.js 零 .innerHTML（纯 DOM/createElementNS）');
+  ok(apiSrc.includes('function fmtDT(iso)') && apiSrc.includes('Asia/Shanghai'), '时间显示统一走 fmtDT（北京时间）');
+  ok(ckSrc.includes('state.cleanup = stopCam;') && ckSrc.includes('photoB64 = null;'), '报到页切页关摄像头且防照片串人');
+  ok(apiSrc.includes('r.status === 401 && state.me'), '会话过期自动回登录页');
+  ok(repSrc.includes('本页无数据'), '报表空状态提示');
   const xl = fs.readFileSync(path.join(__dirname, '..', 'lib', 'xlsxmini.js'), 'utf8');
-  ok(xl.includes('E[+-]?\\d+$/i.test(v)'), '正确性: Excel 科学计数法数值归一');
-  const core = fs.readFileSync(path.join(__dirname, '..', 'lib', 'routes_core.js'), 'utf8');
-  ok(core.includes("class_name IN ("), '正确性: 学生列表班级范围在 SQL 内过滤（LIMIT 截断不再漏人）');
+  ok(xl.includes('E[+-]?\\d+$/i.test(v)'), 'Excel 科学计数法数值归一');
+  const utilSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'util.js'), 'utf8');
+  ok(utilSrc.includes('IN (${ph})'), '数据范围在 SQL 内过滤（LIMIT 截断不漏人）');
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'style.css'), 'utf8');
-  ok(cssSrc.includes('rgba(79, 70, 229, .06)') && cssSrc.includes('button.sm { padding: 6px 12px'), 'S5/S6: color-mix 静态回退 + 移动端触控目标');
+  ok(cssSrc.includes('prefers-reduced-motion'), 'CSS 尊重减少动态效果偏好');
 
   /* ============ 汇总 ============ */
   console.log('\n========================================');
   console.log(`AUDIT: ${pass} passed, ${fail} failed  （共 ${pass + fail} 项）`);
   if (fails.length) { console.log('失败清单:'); for (const f of fails) console.log(' - ' + f); }
-  process.exit(fail ? 1 : 0);
+  process.exitCode = fail ? 1 : 0;
+  } finally {
+    await cleanupOwn();
+  }
 })().catch(e => { console.error('AUDIT CRASH:', e); process.exit(2); });

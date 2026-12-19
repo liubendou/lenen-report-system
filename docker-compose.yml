@@ -1,15 +1,20 @@
 services:
   lenen:
     build: .
-    image: lenen-checkin:latest
+    image: lenen-checkin:2.0.0
     container_name: lenen
     restart: unless-stopped
     ports:
       - "8800:8800"
+    environment:
+      - TZ=Asia/Shanghai
+      # 若经 HTTPS 反向代理对外提供服务，取消下方两行注释
+      # - LENEN_HTTPS=1
+      # - LENEN_TRUST_PROXY=1
     volumes:
-      - ./data:/app/data        # 数据库/照片/备份都在这里，升级镜像不丢数据
+      - ./data:/app/data        # 数据库、照片、日志与备份均在此目录
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8800/api/me').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8800/api/health').then(r=>r.json()).then(j=>process.exit(j&&j.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3

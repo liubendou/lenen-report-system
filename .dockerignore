@@ -1,5 +1,9 @@
 data
 test
-deploy
+skills
+docs
 *.md
+*.txt
 .git
+.gitignore
+node_modules

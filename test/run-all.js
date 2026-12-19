@@ -1,0 +1,56 @@
+'use strict';
+// 统一测试入口：语法检查 + 冒烟 + 综合 + 全功能实操 + 安全与一致性专项回归
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function run(label, args, env = {}) {
+  console.log(`\n========== ${label} ==========`);
+  const r = spawnSync(process.execPath, args, {
+    cwd: ROOT,
+    env: { ...process.env, ...env },
+    stdio: 'inherit',
+  });
+  if (r.status !== 0) {
+    console.error(`\n[STOP] ${label} 失败（exit=${r.status}）`);
+    process.exit(r.status || 1);
+  }
+}
+
+async function runWithTempServer(label, port, script) {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'lenen-run-'));
+  const srv = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+    cwd: ROOT,
+    env: { ...process.env, LENEN_PORT: String(port), LENEN_DATA: data },
+    stdio: 'ignore',
+  });
+  let up = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (r.ok) { up = true; break; }
+    } catch {}
+    await sleep(100);
+  }
+  try {
+    if (!up) throw new Error('临时服务启动超时');
+    run(label, [script], { LENEN_PORT: String(port), AUDIT_DATA: data });
+  } finally {
+    srv.kill('SIGTERM');
+    await new Promise(res => srv.once('exit', res));
+    try { fs.rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
+  }
+}
+
+(async () => {
+  run('1/5 语法检查', ['test/check-syntax.js']);
+  await runWithTempServer('2/5 冒烟测试', 8791, 'test/smoke.js');
+  run('3/5 综合测试', ['test/full.js']);
+  run('4/5 全功能实操测试', ['test/audit.js']);
+  run('5/5 安全与一致性专项回归', ['test/security-regression.js']);
+  console.log('\nALL TEST SUITES PASSED ✓');
+})();

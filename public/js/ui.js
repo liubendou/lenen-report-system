@@ -1,0 +1,503 @@
+// 通用可访问 UI 组件原语（Basecoat 语义类 + 原生 HTML + Anime.js / AutoAnimate）
+import { icon } from './icons.js?v=21';
+import { api, state } from './api.js?v=21';
+import { autoList, popIn, shake } from './fx.js?v=21';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export const $ = (sel, root = document) => root.querySelector(sel);
+export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+export function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') n.className = v;
+    else if (k === 'checked' || k === 'selected' || k === 'disabled' || k === 'autofocus' || k === 'readOnly') n[k] = !!v;
+    else if (k === 'value') n.value = String(v);
+    else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return n;
+}
+
+export function svgEl(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v !== undefined && v !== null) n.setAttribute(k, String(v));
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined) continue;
+    n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return n;
+}
+
+export function btn(label, opts = {}) {
+  const { variant, size, iconName, type = 'button', onClick, title, ariaLabel, disabled, className } = opts;
+  const attrs = {
+    type,
+    class: className ? `btn ${className}` : 'btn',
+    disabled,
+    title,
+    'aria-label': ariaLabel,
+    onclick: onClick,
+  };
+  if (variant) attrs['data-variant'] = variant;
+  if (size) attrs['data-size'] = size;
+  return el('button', attrs, iconName ? icon(iconName, 16) : null, label ? el('span', {}, label) : null);
+}
+
+export function pill(text, tone = 'neutral') {
+  return el('span', { class: 'pill', 'data-tone': tone }, text);
+}
+
+export function pageHeader(title, desc, right) {
+  return el('header', { class: 'page-head' },
+    el('div', {}, el('h1', {}, title), desc ? el('p', {}, desc) : null),
+    right ? el('div', { class: 'row no-print' }, right) : null
+  );
+}
+
+export function emptyState(iconName, title, desc, action) {
+  return el('div', { class: 'empty-box', role: 'status' },
+    icon(iconName || 'info', 28),
+    el('strong', {}, title),
+    desc ? el('p', {}, desc) : null,
+    action || null
+  );
+}
+
+export function skeletonRows(count = 4) {
+  return el('div', { class: 'stack-sm', role: 'status', 'aria-busy': 'true', 'aria-label': '正在加载数据' },
+    ...Array.from({ length: count }, () => el('div', { class: 'skel' }))
+  );
+}
+
+/* ---- 通知栈（Sonner 风格） ---- */
+let toastInit = false;
+export function toast(msg, typeOrBad = 'info', opts = {}) {
+  const type = typeof typeOrBad === 'boolean' ? (typeOrBad ? 'err' : 'ok') : typeOrBad;
+  const region = document.getElementById('toast-region');
+  if (!region) return;
+  if (!toastInit) { toastInit = true; autoList(region, 170); }
+
+  const icoName = { ok: 'check-circle', err: 'alert-circle', warn: 'alert-triangle', info: 'info' }[type] || 'info';
+  const duration = opts.duration || (type === 'err' ? 5200 : 3000);
+  let timer = null;
+  const close = () => { clearTimeout(timer); item.remove(); };
+
+  const item = el('div', {
+    class: 'toast-item',
+    'data-type': type,
+    role: type === 'err' ? 'alert' : 'status',
+    onmouseenter: () => clearTimeout(timer),
+    onmouseleave: () => { timer = setTimeout(close, 1600); },
+  },
+    el('span', { class: 'toast-ico' }, icon(icoName, 17)),
+    el('div', { class: 'toast-msg' }, msg),
+    opts.actionLabel ? btn(opts.actionLabel, { size: 'sm', variant: 'outline', onClick: () => { opts.onAction && opts.onAction(); close(); } }) : null,
+    el('button', { type: 'button', class: 'chip-del', 'aria-label': '关闭通知', onclick: close }, icon('x', 14))
+  );
+  region.appendChild(item);
+  while (region.children.length > 5) region.firstElementChild.remove();
+  timer = setTimeout(close, duration);
+}
+
+/* ---- 原生模态框 ---- */
+export function openDialog({ title, description, content, actions = [], size, hideHeader = false }) {
+  const prevFocus = document.activeElement;
+  const dlg = el('dialog', { class: 'modal', 'data-size': size || '' });
+
+  const close = (val) => {
+    if (!dlg.open) return;
+    dlg.close();
+    dlg.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function') {
+      try { prevFocus.focus(); } catch {}
+    }
+    if (resolver) resolver(val);
+  };
+
+  let resolver = null;
+  const promise = new Promise(r => { resolver = r; });
+
+  if (!hideHeader) {
+    dlg.append(el('div', { class: 'modal-head' },
+      el('div', {}, el('h2', {}, title || ''), description ? el('p', {}, description) : null),
+      el('button', { type: 'button', class: 'btn', 'data-variant': 'ghost', 'data-size': 'icon-sm', 'aria-label': '关闭窗口', onclick: () => close(null) }, icon('x', 16))
+    ));
+  }
+  if (content) dlg.append(el('div', { class: hideHeader ? '' : 'modal-body' }, content));
+  if (actions.length) {
+    dlg.append(el('div', { class: 'modal-foot' },
+      ...actions.map(a => btn(a.label, {
+        variant: a.variant || 'outline',
+        iconName: a.iconName,
+        onClick: async (e) => {
+          if (a.onClick) {
+            const keep = await a.onClick({ close, dlg, event: e });
+            if (keep === false) return;
+          }
+          close(a.value !== undefined ? a.value : true);
+        },
+      }))
+    ));
+  }
+
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(null); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) close(null); });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  popIn(dlg);
+  return { dlg, close, promise };
+}
+
+export async function askConfirm(title, text, opts = {}) {
+  const { promise } = openDialog({
+    title,
+    description: text || '',
+    actions: [
+      { label: opts.cancel || '取消', variant: 'outline', value: false },
+      { label: opts.ok || '确定', variant: opts.danger ? 'destructive' : 'primary', value: true },
+    ],
+  });
+  return (await promise) === true;
+}
+
+export async function showSecretDialog(title, description, secret, extra) {
+  const code = el('div', { class: 'secret-code', tabindex: '0' }, secret);
+  const { promise } = openDialog({
+    title,
+    description,
+    content: el('div', {}, code, extra ? el('p', { class: 'field-hint', style: 'margin-top:8px;text-align:center' }, extra) : null),
+    actions: [
+      {
+        label: '复制并关闭',
+        variant: 'primary',
+        iconName: 'copy',
+        onClick: async () => {
+          try { await navigator.clipboard.writeText(secret); toast('已复制到剪贴板', 'ok'); }
+          catch { toast('请手动选中上方密码复制', 'warn'); }
+        },
+      },
+      { label: '我已记下', variant: 'outline', value: true },
+    ],
+  });
+  return promise;
+}
+
+/* ---- 带可见切换的密码框 ---- */
+let fieldSeq = 0;
+export function pwField({ name, label, placeholder, autocomplete, autofocus, required = true }) {
+  const id = 'pw-' + (++fieldSeq);
+  const input = el('input', {
+    id,
+    name,
+    type: 'password',
+    class: 'input',
+    placeholder: placeholder || '',
+    autocomplete: autocomplete || '',
+    autofocus: !!autofocus,
+    required,
+    maxlength: 128,
+  });
+  let shown = false;
+  const eye = el('button', {
+    type: 'button',
+    class: 'pw-eye',
+    'aria-label': '显示密码',
+    'aria-pressed': 'false',
+    onclick: () => {
+      shown = !shown;
+      input.type = shown ? 'text' : 'password';
+      eye.setAttribute('aria-label', shown ? '隐藏密码' : '显示密码');
+      eye.setAttribute('aria-pressed', String(shown));
+      eye.replaceChildren(icon(shown ? 'eye-off' : 'eye', 16));
+      input.focus();
+    },
+  }, icon('eye', 16));
+  const err = el('div', { class: 'field-err', 'aria-live': 'polite' });
+  const wrap = el('div', { class: 'field' },
+    label ? el('label', { for: id }, label) : null,
+    el('div', { class: 'pw-wrap' }, input, eye),
+    err
+  );
+  return {
+    wrap,
+    input,
+    setError: (msg) => {
+      err.textContent = msg || '';
+      if (msg) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
+    },
+  };
+}
+
+export function textField({ name, label, type = 'text', value = '', placeholder, autocomplete, autofocus, required = false, hint }) {
+  const id = 'tf-' + (++fieldSeq);
+  const input = el('input', {
+    id, name, type, value, class: 'input',
+    placeholder: placeholder || '', autocomplete: autocomplete || '',
+    autofocus: !!autofocus, required,
+  });
+  const wrap = el('div', { class: 'field' },
+    label ? el('label', { for: id }, label) : null,
+    input,
+    hint ? el('div', { class: 'field-hint' }, hint) : null
+  );
+  return { wrap, input };
+}
+
+export function pwScore(v) {
+  v = String(v || '');
+  if (v.length < 8) return 0;
+  const cls = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter(r => r.test(v)).length;
+  let s = cls <= 1 ? 1 : (cls === 2 ? 2 : 3);
+  if (v.length >= 12) s += 1;
+  if (/(1234|qwer|asdf|zxcv|abcd|password|admin|lenen|8888|0000|1122|2026)/i.test(v)) s -= 1;
+  return Math.max(1, Math.min(4, s));
+}
+
+/* ---- 学生实时搜索选择器 ---- */
+export function pickStudent(placeholder, onPick, opts = {}) {
+  const input = el('input', {
+    type: 'search',
+    class: 'input',
+    placeholder: placeholder || '输入姓名、身份证后4位、手机号或班级…',
+    'aria-label': opts.ariaLabel || '搜索学生',
+    autocomplete: 'off',
+  });
+  const menu = el('div', { class: 'picker-menu', role: 'listbox' });
+  const root = el('div', { class: 'picker' }, input, menu);
+  if (opts.width) root.style.maxWidth = opts.width;
+
+  let timer = null;
+  let seq = 0;
+  let items = [];
+
+  const clear = () => { items = []; menu.replaceChildren(); };
+  const choose = (s) => {
+    clear();
+    if (opts.fillInput) input.value = s.name;
+    onPick(s);
+  };
+
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (!q) { seq++; clear(); return; }
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const j = await api(`/api/students?q=${encodeURIComponent(q)}&limit=10`);
+        if (my !== seq) return;
+        items = j.students || [];
+        if (!items.length) {
+          menu.replaceChildren(el('div', { class: 'picker-msg' }, '没有找到匹配的学生'));
+          return;
+        }
+        menu.replaceChildren(...items.map(s => el('button', {
+          type: 'button',
+          class: 'picker-opt',
+          role: 'option',
+          onclick: () => choose(s),
+        },
+          el('span', {}, el('strong', {}, s.name), el('span', { class: 'muted' }, ` · ${s.class_name || '未分班'} · ${s.status}`)),
+          el('span', { class: 'muted num' }, s.idcard_mask || '')
+        )));
+      } catch (e) {
+        if (my !== seq) return;
+        menu.replaceChildren(el('div', { class: 'picker-msg text-danger' }, e.message));
+      }
+    }, 200);
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && items.length) { e.preventDefault(); choose(items[0]); }
+    else if (e.key === 'Escape') clear();
+  });
+  const onDoc = (e) => {
+    if (!document.contains(root)) { document.removeEventListener('click', onDoc); return; }
+    if (!root.contains(e.target)) clear();
+  };
+  document.addEventListener('click', onDoc);
+
+  root.input = input;
+  return root;
+}
+
+/* ---- 轻量矢量图 ---- */
+export function svgDonut(segments, centerVal, centerLabel) {
+  const total = segments.reduce((a, b) => a + b.value, 0);
+  const r = 56;
+  const circ = 2 * Math.PI * r;
+  const svg = svgEl('svg', { class: 'donut-svg', viewBox: '0 0 152 152', role: 'img', 'aria-label': `${centerLabel} ${centerVal}` });
+  svg.append(svgEl('circle', { cx: 76, cy: 76, r, fill: 'none', stroke: 'var(--muted)', 'stroke-width': 16 }));
+  let offset = 0;
+  for (const seg of segments) {
+    if (!seg.value || !total) continue;
+    const len = (seg.value / total) * circ;
+    const c = svgEl('circle', {
+      cx: 76, cy: 76, r, fill: 'none', stroke: seg.color,
+      'stroke-width': 16,
+      'stroke-dasharray': `${len} ${circ - len}`,
+      'stroke-dashoffset': -offset,
+      transform: 'rotate(-90 76 76)',
+    });
+    svg.append(c);
+    offset += len;
+  }
+  svg.append(svgEl('text', { x: 76, y: 74, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 24, 'font-weight': 700, class: 'num' }, String(centerVal)));
+  svg.append(svgEl('text', { x: 76, y: 94, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 13 }, centerLabel));
+
+  const legend = el('div', { class: 'donut-legend' },
+    ...segments.map(s => el('div', { class: 'legend-row' },
+      el('span', { class: 'legend-left' }, el('i', { class: 'legend-dot', style: `background:${s.color}` }), s.label),
+      el('span', { class: 'num' }, el('strong', {}, s.value), el('span', { class: 'muted' }, total ? ` (${Math.round(s.value / total * 100)}%)` : ' (0%)'))
+    ))
+  );
+  return el('div', { class: 'donut-wrap' }, svg, legend);
+}
+
+export function svgRing(pct, valueText, label) {
+  const safe = Math.max(0, Math.min(100, Number(pct) || 0));
+  const r = 42;
+  const circ = 2 * Math.PI * r;
+  const dash = (safe / 100) * circ;
+  const svg = svgEl('svg', { class: 'ring-svg', viewBox: '0 0 112 112', role: 'img', 'aria-label': `${label} ${valueText}` },
+    svgEl('circle', { cx: 56, cy: 56, r, fill: 'none', stroke: 'var(--muted)', 'stroke-width': 11 }),
+    svgEl('circle', {
+      cx: 56, cy: 56, r, fill: 'none', stroke: 'var(--primary)', 'stroke-width': 11,
+      'stroke-linecap': 'round', 'stroke-dasharray': `${dash} ${circ}`,
+      transform: 'rotate(-90 56 56)',
+    }),
+    svgEl('text', { x: 56, y: 55, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 19, 'font-weight': 700, class: 'num' }, valueText),
+    svgEl('text', { x: 56, y: 73, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 13 }, label)
+  );
+  return svg;
+}
+
+/* ---- 快捷命令面板（Ctrl/⌘ + K） ---- */
+export function openCommandPalette(navItems, onGo, onPickStudent) {
+  const input = el('input', { type: 'text', placeholder: '输入页面名称，或搜索学生姓名 / 手机号 / 身份证后4位…', 'aria-label': '快捷搜索' });
+  const list = el('div', { class: 'cmd-list' });
+  let results = [];
+  let activeIdx = 0;
+  let seq = 0;
+  let timer = null;
+
+  const { close } = openDialog({
+    size: 'cmd',
+    hideHeader: true,
+    content: el('div', {},
+      el('div', { class: 'cmd-input-row' }, icon('search', 17), input, el('kbd', { class: 'muted' }, 'Esc')),
+      list
+    ),
+  });
+
+  function render() {
+    list.replaceChildren();
+    if (!results.length) {
+      list.append(el('div', { class: 'picker-msg' }, '无匹配页面或学生'));
+      return;
+    }
+    let lastSec = '';
+    results.forEach((it, idx) => {
+      if (it.sec !== lastSec) {
+        lastSec = it.sec;
+        list.append(el('div', { class: 'cmd-sec' }, it.sec));
+      }
+      list.append(el('button', {
+        type: 'button',
+        class: idx === activeIdx ? 'cmd-item sel' : 'cmd-item',
+        onmouseenter: () => { activeIdx = idx; updateSel(); },
+        onclick: () => { close(); it.run(); },
+      },
+        el('span', { class: 'cmd-item-left' }, icon(it.ico, 16), el('span', {}, it.label)),
+        it.hint ? el('span', { class: 'muted num' }, it.hint) : null
+      ));
+    });
+  }
+
+  function updateSel() {
+    $$('.cmd-item', list).forEach((b, i) => b.classList.toggle('sel', i === activeIdx));
+  }
+
+  function buildPages(q) {
+    const kw = q.toLowerCase();
+    return navItems
+      .filter(n => !kw || n.label.toLowerCase().includes(kw) || n.key.includes(kw))
+      .slice(0, 8)
+      .map(n => ({ sec: '页面导航', ico: n.ico, label: n.label, hint: n.group, run: () => onGo(n.key) }));
+  }
+
+  async function refresh() {
+    const q = input.value.trim();
+    results = buildPages(q);
+    activeIdx = 0;
+    render();
+    if (!q || !state.me || !state.me.perms.includes('student.view')) return;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const j = await api(`/api/students?q=${encodeURIComponent(q)}&limit=6`);
+        if (my !== seq) return;
+        const stuItems = (j.students || []).map(s => ({
+          sec: '学生档案',
+          ico: 'user',
+          label: `${s.name}（${s.class_name || '未分班'}）`,
+          hint: `${s.status} · ${s.idcard_mask || ''}`,
+          run: () => onPickStudent(s),
+        }));
+        results = [...stuItems, ...buildPages(q)];
+        activeIdx = 0;
+        render();
+      } catch {}
+    }, 180);
+  }
+
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); activeIdx = Math.min(results.length - 1, activeIdx + 1); updateSel(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); activeIdx = Math.max(0, activeIdx - 1); updateSel(); }
+    else if (e.key === 'Enter' && results[activeIdx]) { e.preventDefault(); close(); results[activeIdx].run(); }
+  });
+  refresh();
+  setTimeout(() => input.focus(), 20);
+}
+
+export const STUDENT_STATUSES = ['已导入', '报到中', '在训', '请假中', '离校办理中', '已离校'];
+
+/* 刷新下拉选项并尽量保留当前选中值 */
+export function fillSelect(sel, allLabel, items, extra = []) {
+  const prev = sel.value;
+  const opts = [];
+  if (allLabel !== null && allLabel !== undefined) opts.push(['', allLabel]);
+  for (const x of extra) opts.push(Array.isArray(x) ? x : [String(x), String(x)]);
+  for (const x of items || []) opts.push(Array.isArray(x) ? x : [String(x), String(x)]);
+  sel.replaceChildren(...opts.map(([v, label]) => el('option', { value: v }, label)));
+  sel.value = opts.some(([v]) => v === prev) ? prev : (opts[0] ? opts[0][0] : '');
+}
+
+/* 统一格式化经办人显示 */
+export function opText(row, primary = 'by_name', fallback = 'by') {
+  if (!row) return '—';
+  const v = row[primary] || row[fallback] || '';
+  return v ? String(v) : '—';
+}
+
+/* 多词关键词匹配（空格分隔，全部命中才返回 true） */
+export function matchKw(kw, ...fields) {
+  const tokens = String(kw || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const hay = fields.map(v => String(v || '').toLowerCase()).join(' ');
+  return tokens.every(t => hay.includes(t));
+}
+
+export { shake };

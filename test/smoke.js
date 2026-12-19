@@ -1,6 +1,8 @@
 'use strict';
 /* 端到端冒烟测试：先启动 server.js（端口 8790），再 node test/smoke.js */
 const BASE = 'http://127.0.0.1:' + (process.env.LENEN_PORT || 8790);
+const TINY_JPEG_B64 = '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDs0NDT/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
+const IDS = { 张伟: '130503196704015618', 李娜: '130503199203044529', 王强: '110101199003077774', 赵敏: '130503199505061121' };
 let cookie = '';
 let passed = 0, failed = 0;
 async function call(method, p, body) {
@@ -41,9 +43,9 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   const zhang = stus.find(s => s.name === '张伟'), li = stus.find(s => s.name === '李娜'), zhao = stus.find(s => s.name === '赵敏');
   ok('性别推导(张伟=男,李娜=女)', zhang.sex === '男' && li.sex === '女', `${zhang.sex}/${li.sex}`);
   // 4. 报到（张伟：建档路径跳过，直接确认）
-  r = await call('POST', '/api/checkin/confirm', { idcard: zhang.idcard, phone: '13900000001', photo_b64: Buffer.from('fakejpeg').toString('base64') });
+  r = await call('POST', '/api/checkin/confirm', { idcard: IDS.张伟, phone: '13900000001', photo_b64: TINY_JPEG_B64 });
   ok('张伟报到+拍照', r.status === 200 && r.j.student.status === '报到中', JSON.stringify(r.j));
-  r = await call('POST', '/api/checkin/confirm', { idcard: zhang.idcard, phone: '13900000001' });
+  r = await call('POST', '/api/checkin/confirm', { idcard: IDS.张伟, phone: '13900000001' });
   ok('重复报到仍可(补照片/电话)', r.status === 200);
   // 状态机：报到后已在报到中，缴费齐 → 自动分配
   for (const item of ['报名费', '住宿费', '书费', '学费', '押金']) {
@@ -52,7 +54,8 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   ok('张伟缴费登记', r.j.fee_ok === true, JSON.stringify(r.j));
   // 李娜、赵敏报到并缴费
   for (const s of [li, zhao]) {
-    await call('POST', '/api/checkin/confirm', { idcard: s.idcard, phone: '139' + String(s.idcard).slice(8, 16) });
+    const idc = IDS[s.name];
+    await call('POST', '/api/checkin/confirm', { idcard: idc, phone: '139' + idc.slice(8, 16) });
     for (const item of ['报名费', '住宿费', '书费', '学费', '押金']) await call('POST', '/api/fees/set', { student_id: s.id, item, amount: 500, paid: true, method: '转账' });
   }
   // 5. 宿舍
@@ -66,7 +69,7 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   r = await call('POST', '/api/dorm/swap', { a: zhang.id, b: li.id });
   ok('异性调换被拒', r.status === 400);
   const wang = (await call('GET', '/api/students?q=王强')).j.students[0];
-  await call('POST', '/api/checkin/confirm', { idcard: wang.idcard, phone: '13900000003' });
+  await call('POST', '/api/checkin/confirm', { idcard: IDS.王强, phone: '13900000003' });
   for (const item of ['报名费', '住宿费', '书费', '学费', '押金']) await call('POST', '/api/fees/set', { student_id: wang.id, item, amount: 500, paid: true, method: '现金' });
   r = await call('POST', '/api/dorm/auto', {});
   ok('王强进男宿(剩1床)', r.j.assigned === 1, JSON.stringify(r.j));
@@ -79,17 +82,17 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   r = await call('POST', '/api/dorm/swap', { a: zhang.id, b: wang.id });
   ok('同性调换成功', r.status === 200, JSON.stringify(r.j));
   // 6. 考勤
-  r = await call('POST', '/api/att/tap', { idcard: zhang.idcard });
+  r = await call('POST', '/api/att/tap', { idcard: IDS.张伟 });
   ok('张伟打卡+照片核验', r.j.known && r.j.has_photo === true, JSON.stringify(r.j));
-  r = await call('POST', '/api/att/tap', { idcard: zhang.idcard });
+  r = await call('POST', '/api/att/tap', { idcard: IDS.张伟 });
   ok('重复打卡提示', r.j.duplicate === true);
   r = await call('POST', '/api/att/tap', { idcard: '110101198901012345' });
   ok('陌生号码=不是我们的人', r.j.known === false);
   // 7. 请假销假
-  const t = new Date().toLocaleDateString('sv-SE');
+  const t = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
   r = await call('POST', '/api/leave/add', { student_id: li.id, from: t, to: t, reason: '生病' });
   ok('登记请假', r.status === 200);
-  r = await call('POST', '/api/att/tap', { idcard: li.idcard });
+  r = await call('POST', '/api/att/tap', { idcard: IDS.李娜 });
   ok('请假期间刷卡有标记', r.j.leave_open === true);
   const leavesR = await call('GET', '/api/leaves?open=1'); const leaves = leavesR.j.leaves; if (!leaves) console.log('DEBUG leaves:', leavesR.status, JSON.stringify(leavesR).slice(0, 300));
   r = await call('POST', '/api/leave/close', { id: leaves[0].id });
@@ -105,7 +108,7 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   r = await call('POST', '/api/book/give', { student_id: zhang.id, book_id: 1 });
   ok('再发一本', r.j.count === 2);
   // 9. 成绩导入（CSV 列映射）
-  const scsv = '身份证号,分数\n' + zhang.idcard + ',85\n' + li.idcard + ',92\n';
+  const scsv = '身份证号,分数\n' + IDS.张伟 + ',85\n' + IDS.李娜 + ',92\n';
   r = await call('POST', '/api/scores/import', { filename: 'x.csv', b64: Buffer.from(scsv).toString('base64'), exam: '入学模考一', subject: '行测' });
   ok('成绩导入', r.j.ok === 2, JSON.stringify(r.j));
   // 10. 离校（张伟：物资收回→卫生通过→退押金）
@@ -122,7 +125,7 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   ok('退押金完成离校', r.status === 200);
   const zhangAfter = (await call('GET', '/api/students?q=张伟')).j.students[0];
   ok('状态=已离校', zhangAfter.status === '已离校');
-  r = await call('POST', '/api/att/tap', { idcard: zhang.idcard });
+  r = await call('POST', '/api/att/tap', { idcard: IDS.张伟 });
   ok('离校学生打卡被拒', r.j.refused === true);
   // 11. 报表与审计
   r = await call('GET', '/api/report/fees');

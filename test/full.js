@@ -10,6 +10,7 @@ const PORT = Number(process.env.LENEN_FULL_PORT) || 8794;
 const BASE = 'http://127.0.0.1:' + PORT;
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'lenen-full-'));
 const ADMIN_PW = 'full-test-admin-2026';
+const TINY_JPEG_B64 = '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDs0NDT/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
 
 let passed = 0, failed = 0; const fails = [];
 function ok(name, cond, extra) { if (cond) { passed++; } else { failed++; fails.push(name); console.log('  [FAIL]', name, extra || ''); } }
@@ -70,20 +71,22 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   // ================= A. 静态资源与未登录防护 =================
   console.log('A. 静态资源与未登录防护');
   let r = await admin.call('GET', '/');
-  ok('首页 200 HTML', r.status === 200 && /text\/html/.test(r.ct) && r.text.includes('app.js'), r.ct);
-  r = await admin.call('GET', '/app.js');
-  ok('app.js 200', r.status === 200 && /javascript/.test(r.ct));
+  ok('首页 200 HTML', r.status === 200 && /text\/html/.test(r.ct) && r.text.includes('js/main.js'), r.ct);
+  r = await admin.call('GET', '/js/main.js');
+  ok('js/main.js 200', r.status === 200 && /javascript/.test(r.ct));
   r = await admin.call('GET', '/style.css');
   ok('style.css 200', r.status === 200 && /css/.test(r.ct));
   r = await admin.call('GET', '/some/deep/route');
   ok('SPA 回退', r.status === 200 && /text\/html/.test(r.ct));
   // 性能：gzip + 分级缓存
-  let gz = await fetch(BASE + '/app.js?v=2', { headers: { 'Accept-Encoding': 'gzip' } });
+  let gz = await fetch(BASE + '/js/main.js?v=21', { headers: { 'Accept-Encoding': 'gzip' } });
   const rawLen = Number(gz.headers.get('content-length'));
-  ok('静态 gzip 生效', gz.status === 200 && gz.headers.get('content-encoding') === 'gzip' && rawLen < 62614, rawLen + 'B');
+  ok('静态 gzip 生效', gz.status === 200 && gz.headers.get('content-encoding') === 'gzip' && rawLen < 20000, rawLen + 'B');
   ok('带版本=长期缓存', /immutable/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
-  gz = await fetch(BASE + '/vendor/pico.min.css', { headers: { 'Accept-Encoding': 'gzip' } });
-  ok('vendor gzip+长期缓存', gz.headers.get('content-encoding') === 'gzip' && /immutable/.test(gz.headers.get('cache-control') || ''));
+  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=21', { headers: { 'Accept-Encoding': 'gzip' } });
+  ok('vendor 带版本 gzip+长期缓存', gz.headers.get('content-encoding') === 'gzip' && /immutable/.test(gz.headers.get('cache-control') || ''));
+  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css');
+  ok('vendor 无版本=1h缓存(防坏文件锁死30天)', /max-age=3600/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
   gz = await fetch(BASE + '/');
   ok('入口页 no-cache', (gz.headers.get('cache-control') || '') === 'no-cache', gz.headers.get('cache-control'));
   ok('入口页 CSP 在位且不锁 iframe(手机经隧道/预览页访问)', /default-src/.test(gz.headers.get('content-security-policy') || '') && !/frame-ancestors/.test(gz.headers.get('content-security-policy') || ''), gz.headers.get('content-security-policy'));
@@ -98,10 +101,10 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   }
   r = await admin.call('GET', '/api/me');
   ok('未登录 /api/me = user:null', r.status === 200 && r.j.user === null);
-  ok('/api/me 带版本号', r.j.version === '1.3.8', JSON.stringify(r.j));
+  ok('/api/me 带版本号', r.j.version === '2.0.1', JSON.stringify(r.j));
   ok('安全响应头 nosniff 在位且无 XFO(不拒 iframe)', r.headers.get('x-content-type-options') === 'nosniff' && !r.headers.get('x-frame-options'), String(r.headers.get('x-content-type-options')));
   r = await client().call('GET', '/api/health');
-  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '1.3.8', JSON.stringify(r.j).slice(0, 120));
+  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '2.0.1', JSON.stringify(r.j).slice(0, 120));
   r = await admin.call('GET', '/api/photo?sid=1');
   ok('未登录照片 401', r.status === 401);
 
@@ -152,7 +155,11 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('旧密码已失效', r.status === 401);
   r = await client().call('POST', '/api/login', { username: 'front2', password: tempPw });
   ok('临时密码可登录+必须改密', r.status === 200 && r.j.user.must_change === true);
-  // front2 的旧会话（重置密码前建立）在服务端强制改密下必须先改密才能继续用
+  // v2.0.0：重置密码立即撤销旧会话
+  r = await f2c.call('GET', '/api/students');
+  ok('重置密码后旧会话立即失效 401', r.status === 401, r.status);
+  r = await f2c.call('POST', '/api/login', { username: 'front2', password: tempPw });
+  ok('front2 用临时密码重登', r.status === 200 && r.j.user.must_change === true);
   r = await f2c.call('POST', '/api/my/password', { old: tempPw, new: 'front2-pass-456' });
   ok('front2 用临时密码改密成功', r.status === 200, JSON.stringify(r.j));
   await admin.call('POST', '/api/logout');
@@ -174,7 +181,9 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('停用后会话立即失效', r.status === 401, r.status);
   r = await admin.call('POST', '/api/users/set', { id: f2.id, action: 'enable' });
   r = await f2c.call('GET', '/api/students');
-  ok('启用后原会话恢复', r.status === 200, r.status);
+  ok('启用后旧会话不复活(需重登)', r.status === 401, r.status);
+  r = await f2c.call('POST', '/api/login', { username: 'front2', password: 'front2-pass-456' });
+  ok('启用后重新登录成功', r.status === 200, r.status);
   r = await admin.call('POST', '/api/users/set', { id: 1, action: 'disable' });
   ok('不能停用校长', r.status === 400);
   // 登录失败锁定（独立用户名，不污染 admin）
@@ -239,7 +248,8 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/students/import', { filename: 's2.csv', b64: b64(`姓名,身份证号\n${S.S2.name},${S.S2.idcard}\n`) });
   ok('重复导入提示系统已有', r.j.ok === 0 && /系统里已有该学生/.test(r.j.errors[0].msg), JSON.stringify(r.j.errors));
   const stuList = (await admin.call('GET', '/api/students')).j.students;
-  for (const k of Object.keys(S)) S[k].id = stuList.find(s => s.idcard === S[k].idcard).id;
+  ok('学生列表不返回明文身份证', stuList.every(s => !('idcard' in s) && !!s.idcard_mask));
+  for (const k of Object.keys(S)) S[k].id = stuList.find(s => s.name === S[k].name).id;
   ok('11 生性别推导正确', Object.values(S).every(s => stuList.find(x => x.id === s.id).sex === s.sex));
   r = await admin.call('POST', '/api/student/detail', { id: 999999 });
   ok('详情不存在 404', r.status === 404);
@@ -436,7 +446,8 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/users/import', { filename: 'u.xlsx', b64: uimp.toString('base64') });
   ok('批量导入 ok=3', r.status === 200 && r.j.ok === 3, JSON.stringify(r.j).slice(0, 200));
   ok('批量导入激活=1', r.j.activated === 1, JSON.stringify(r.j));
-  ok('批量导入错误行 4/5/6(重复/坏号/岗位不存在)', JSON.stringify(r.j.errors.map(e => e.row)) === '[4,5,6]', JSON.stringify(r.j.errors));
+  ok('批量导入错误行 4/5(重复/坏号)', JSON.stringify(r.j.errors.map(e => e.row)) === '[4,5]', JSON.stringify(r.j.errors));
+  ok('批量导入提示行 6(岗位不存在入待激活)', JSON.stringify((r.j.warnings || []).map(e => e.row)) === '[6]', JSON.stringify(r.j.warnings));
   r = await client().call('POST', '/api/login', { username: '13400001111', password: '001111' });
   ok('批量导入账号可登录', r.status === 200 && r.j.user.must_change === true);
   // 激活/改岗到系统岗位被拒
@@ -454,7 +465,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/att/tap', { idcard: 'bad-id' });
   ok('非法身份证打卡 400', r.status === 400);
   // 照片流（S6：尚未报到，已导入状态）
-  r = await admin.call('POST', '/api/checkin/confirm', { idcard: S.S6.idcard, phone: '13900000006', photo_b64: b64('fake-jpeg-data-for-test') });
+  r = await admin.call('POST', '/api/checkin/confirm', { idcard: S.S6.idcard, phone: '13900000006', photo_b64: TINY_JPEG_B64 });
   ok('报到+拍照', r.status === 200);
   r = await admin.call('POST', '/api/att/tap', { idcard: S.S6.idcard });
   ok('打卡带照片核验', r.j.known === true && r.j.has_photo === true, JSON.stringify(r.j).slice(0, 120));
@@ -462,7 +473,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('重复打卡提示', r.j.duplicate === true);
   r = await admin.call('GET', '/api/photo?sid=' + S.S6.id);
   ok('照片读取 JPEG', r.status === 200 && /image\/jpeg/.test(r.ct) && r.buf.length > 0);
-  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S8.idcard, phone: '13980000008', photo_b64: b64('fake-jpeg-s8') }); // S8 二班补照片
+  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S8.idcard, phone: '13980000008', photo_b64: TINY_JPEG_B64 }); // S8 二班补照片
   r = await sct.call('GET', '/api/photo?sid=' + S.S8.id);
   ok('范围外学生照片 403(照片范围审查)', r.status === 403, r.status);
   r = await admin.call('GET', '/api/photo?sid=' + S.S8.id);
