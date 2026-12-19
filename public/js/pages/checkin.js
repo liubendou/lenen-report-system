@@ -1,11 +1,11 @@
 // 一站式报到接待大厅：全局刷卡监听 + 5 步按权限流水线向导 + 一键队列胶囊 + 实时列表
 import {
   api, state, has, fmtDT, statusTone, photoUrl, bumpPhoto,
-  getClasses, getFeePresets, getHashParams, setHashParams, onDataChange,
+  getClasses, getCampuses, getFeePresets, getHashParams, setHashParams, onDataChange,
 } from '../api.js';
 import { icon } from '../icons.js';
 import {
-  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, askConfirm,
+  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, askConfirm, openDialog,
   fillSelect, quickPillsBar, segControl, classCombo, opText,
 } from '../ui.js';
 import { pageEnter, celebrate, sfx, shake } from '../fx.js';
@@ -80,6 +80,7 @@ export async function checkin(m) {
   let listSeq = 0;
   let currentIds = [];
   let cachedClasses = [];
+  let cachedCampuses = [];
   let cachedPresets = [];
   let detachScanner = null;
   let unsubSse = null;
@@ -205,6 +206,7 @@ export async function checkin(m) {
     }
     const nm = el('input', { class: 'input', value: prefillName || '', placeholder: '真实姓名（必填）' });
     const ph = el('input', { class: 'input num', placeholder: '11 位手机号（必填）' });
+    const cp = classCombo('', cachedCampuses, '选已有校区或输入新校区');
     const cl = classCombo('', cachedClasses, '选已有班级或输入新班级');
     const camArea = el('div');
 
@@ -217,6 +219,7 @@ export async function checkin(m) {
             idcard,
             name: nm.value.trim(),
             phone: ph.value.trim(),
+            campus: cp.input.value.trim(),
             class_name: cl.input.value.trim(),
             photo_b64: photoB64,
           });
@@ -231,7 +234,7 @@ export async function checkin(m) {
       },
     });
     const onEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit.click(); } };
-    [nm, ph, cl.input].forEach(x => x.addEventListener('keydown', onEnter));
+    [nm, ph, cp.input, cl.input].forEach(x => x.addEventListener('keydown', onEnter));
 
     const card = el('section', { class: 'panel stack' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
@@ -241,9 +244,10 @@ export async function checkin(m) {
         ),
         btn('取消', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => closeWorkbench(true) })
       ),
-      el('div', { class: 'grid-3' },
+      el('div', { class: 'grid-2' },
         el('div', { class: 'field' }, el('label', {}, '真实姓名'), nm),
         el('div', { class: 'field' }, el('label', {}, '手机号（二次确认）'), ph),
+        el('div', { class: 'field' }, el('label', {}, '校区'), cp),
         el('div', { class: 'field' }, el('label', {}, '班级'), cl)
       ),
       camArea,
@@ -262,13 +266,15 @@ export async function checkin(m) {
     photoB64 = null;
     let detail;
     try {
-      const [d, cls, prs] = await Promise.all([
+      const [d, cls, cps, prs] = await Promise.all([
         api('/api/student/detail', { id: sid }),
         getClasses().catch(() => []),
+        getCampuses().catch(() => []),
         has('fee.record') ? getFeePresets().catch(() => []) : Promise.resolve([]),
       ]);
       detail = d;
       cachedClasses = cls;
+      cachedCampuses = cps;
       cachedPresets = prs;
     } catch (e) { toast(e.message, 'err'); return; }
 
@@ -342,7 +348,9 @@ export async function checkin(m) {
         const canConfirm = has('student.edit') && ['已导入', '报到中'].includes(stu.status);
         const nm = el('input', { class: 'input', value: stu.name, disabled: !canConfirm });
         const ph = el('input', { class: 'input num', value: stu.phone || '', placeholder: '11 位手机号', disabled: !canConfirm });
+        const cp = classCombo(stu.campus || '', cachedCampuses, '选已有校区或输入新校区');
         const cl = classCombo(stu.class_name || '', cachedClasses, '选已有班级或输入新班级');
+        cp.input.disabled = !canConfirm;
         cl.input.disabled = !canConfirm;
         const camArea = el('div');
         const canUndo = has('student.edit') && stu.status === '报到中' && !detail.fees.length && !detail.dorm && !detail.supplies.length && !detail.books.length && !detail.att.length && !detail.leaves.length;
@@ -356,6 +364,7 @@ export async function checkin(m) {
                 student_id: stu.id,
                 name: nm.value.trim(),
                 phone: ph.value.trim(),
+                campus: cp.input.value.trim(),
                 class_name: cl.input.value.trim(),
                 photo_b64: photoB64,
               });
@@ -372,16 +381,17 @@ export async function checkin(m) {
           },
         }) : null;
         if (canConfirm) {
-          [nm, ph, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
+          [nm, ph, cp.input, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') { e.preventDefault(); confirmBtn.click(); }
           }));
         }
 
         stepBody.replaceChildren(el('div', { class: 'stack' },
           !canConfirm ? el('div', { class: 'notice', 'data-tone': 'info' }, `该生当前状态为「${stu.status}」，可直接切换上方步骤查看或办理缴费/宿舍/物资/发书。`) : null,
-          el('div', { class: 'grid-3' },
+          el('div', { class: 'grid-2' },
             el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
             el('div', { class: 'field' }, el('label', {}, '手机号（二次确认）'), ph),
+            el('div', { class: 'field' }, el('label', {}, '校区'), cp),
             el('div', { class: 'field' }, el('label', {}, '班级'), cl)
           ),
           camArea,
@@ -530,7 +540,32 @@ export async function checkin(m) {
               items.push({ item_id: it.id, get: () => ({ item_id: it.id, status: st, note: note.value.trim() }) });
               return el('tr', {}, el('td', {}, el('strong', {}, it.name)), el('td', {}, seg), el('td', {}, note));
             }))
-          )) : el('p', { class: 'muted' }, '暂未维护物资目录，请先在「物资」页添加'),
+          )) : el('div', { class: 'row', style: 'gap:10px;padding:10px 0' },
+            el('span', { class: 'muted' }, '暂未维护物资目录'),
+            btn('立即添加物资', {
+              size: 'sm', iconName: 'plus',
+              onClick: () => {
+                const inp = el('input', { class: 'input', placeholder: '输入物资名（逗号/顿号可一次加多个，如 床单被罩、门禁卡套）' });
+                openDialog({
+                  title: '快速添加物资目录',
+                  content: el('div', { class: 'field' }, el('label', {}, '物资名称'), inp),
+                  actions: [
+                    { label: '取消', variant: 'outline' },
+                    {
+                      label: '确认添加', variant: 'primary',
+                      onClick: async () => {
+                        const names = inp.value.split(/[\n\r,，、;；]+/).map(x => x.trim()).filter(Boolean);
+                        if (!names.length) { toast('请输入物资名称', 'warn'); return false; }
+                        try { await api('/api/supplies/catalog', { names }); toast('物资目录已更新', 'ok'); switchStep('supplies'); }
+                        catch (e) { toast(e.message, 'err'); return false; }
+                      },
+                    },
+                  ],
+                });
+                setTimeout(() => inp.focus(), 30);
+              },
+            })
+          ),
           el('div', { class: 'row-between' },
             btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'supplies') - 1].key) }),
             el('div', { class: 'row', style: 'gap:8px' },
@@ -598,7 +633,32 @@ export async function checkin(m) {
           cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
             el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发'), el('th', {}, '操作'))),
             tbody
-          )) : el('p', { class: 'muted' }, '暂未维护教材书目'),
+          )) : el('div', { class: 'row', style: 'gap:10px;padding:10px 0' },
+            el('span', { class: 'muted' }, '暂未维护教材书目'),
+            btn('立即添加书目', {
+              size: 'sm', iconName: 'plus',
+              onClick: () => {
+                const inp = el('input', { class: 'input', placeholder: '输入书名（逗号/顿号可一次加多本，如 公共英语、高等数学）' });
+                openDialog({
+                  title: '快速添加教材书目',
+                  content: el('div', { class: 'field' }, el('label', {}, '书目名称'), inp),
+                  actions: [
+                    { label: '取消', variant: 'outline' },
+                    {
+                      label: '确认添加', variant: 'primary',
+                      onClick: async () => {
+                        const names = inp.value.split(/[\n\r,，、;；]+/).map(x => x.trim()).filter(Boolean);
+                        if (!names.length) { toast('请输入书名', 'warn'); return false; }
+                        try { await api('/api/books/catalog', { names }); toast('教材书目已更新', 'ok'); switchStep('books'); }
+                        catch (e) { toast(e.message, 'err'); return false; }
+                      },
+                    },
+                  ],
+                });
+                setTimeout(() => inp.focus(), 30);
+              },
+            })
+          ),
           el('div', { class: 'row-between' },
             btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'books') - 1].key) }),
             el('div', { class: 'row', style: 'gap:8px' },
@@ -643,7 +703,10 @@ export async function checkin(m) {
     try {
       const j = await api('/api/checkin/lookup', { idcard: parsed.idcard });
       if (!j.found) {
-        cachedClasses = await getClasses().catch(() => cachedClasses);
+        [cachedClasses, cachedCampuses] = await Promise.all([
+          getClasses().catch(() => cachedClasses),
+          getCampuses().catch(() => cachedCampuses),
+        ]);
         openNewStudentCard(j.idcard, j.sex, parsed.name || '');
         return;
       }
@@ -705,6 +768,7 @@ export async function checkin(m) {
       const j = await api('/api/students?' + qs.toString(), undefined, 'GET', { silent });
       if (my !== listSeq) return;
       cachedClasses = j.classes || [];
+      cachedCampuses = j.campuses || cachedCampuses;
       fillSelect(clsSel, '全部班级', cachedClasses, [['__none__', '未分班']]);
       const rows = j.students || [];
       currentIds = rows.map(s => s.id);

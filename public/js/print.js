@@ -38,7 +38,7 @@ function buildReceiptNode(detail) {
     ),
     el('div', { class: 'pr-grid' },
       row('姓名', `${s.name}（${s.sex}）`),
-      row('班级', s.class_name || '未分班'),
+      row('校区 / 班级', `${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'}`),
       row('手机号', s.phone || '未填'),
       row('身份证号', s.idcard_mask || ''),
       row('分配宿舍', dormTxt),

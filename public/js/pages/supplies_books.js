@@ -8,6 +8,65 @@ import {
 import { createDataTable, densityButton } from '../table.js';
 import { autoList, pageEnter, sfx } from '../fx.js';
 
+const SUPPLY_PRESETS = ['床单被罩', '枕芯被芯', '门禁卡套', '水杯脸盆', '校服/马甲', '宿舍钥匙'];
+const BOOK_PRESETS = ['公共英语', '高等数学', '政治', '医学综合', '真题模拟卷', '讲义笔记本'];
+
+function parseCatalogNames(raw) {
+  return [...new Set(String(raw || '').split(/[\n\r,，、;；]+/).map(x => x.trim()).filter(Boolean))];
+}
+
+function openCatalogBatchDialog(kind, onSaved) {
+  const isBook = kind === 'book';
+  const title = isBook ? '添加 / 批量维护教材书目' : '添加 / 批量维护物资目录';
+  const endpoint = isBook ? '/api/books/catalog' : '/api/supplies/catalog';
+  const presets = isBook ? BOOK_PRESETS : SUPPLY_PRESETS;
+  const ta = el('textarea', {
+    class: 'input',
+    rows: 4,
+    style: 'min-height:92px;padding:8px 10px;resize:vertical',
+    placeholder: isBook
+      ? '输入书名，支持一次添加多本（每行一本，或用逗号/顿号分隔）\n例如：\n公共英语\n高等数学'
+      : '输入物资名称，支持一次添加多项（每行一项，或用逗号/顿号分隔）\n例如：\n床单被罩\n门禁卡套',
+  });
+  const addPreset = (nm) => {
+    const cur = parseCatalogNames(ta.value);
+    if (!cur.includes(nm)) {
+      ta.value = cur.length ? cur.join('\n') + '\n' + nm : nm;
+    }
+    ta.focus();
+  };
+  openDialog({
+    title,
+    description: '可点击下方常用项快速填入，或直接手动输入多行后一键保存',
+    content: el('div', { class: 'stack-sm' },
+      el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;align-items:center' },
+        el('span', { class: 'muted', style: 'font-size:12.5px' }, '常用快捷填入：'),
+        ...presets.map(p => el('button', { type: 'button', class: 'qp-btn', onclick: () => addPreset(p) }, `+ ${p}`))
+      ),
+      el('div', { class: 'field' }, el('label', {}, isBook ? '书目名称列表' : '物资名称列表'), ta)
+    ),
+    actions: [
+      { label: '取消', variant: 'outline' },
+      {
+        label: isBook ? '确认添加书目' : '确认添加物资',
+        variant: 'primary',
+        iconName: 'plus',
+        onClick: async () => {
+          const names = parseCatalogNames(ta.value);
+          if (!names.length) { toast(isBook ? '请输入至少一个书名' : '请输入至少一个物资名', 'warn'); ta.focus(); return false; }
+          try {
+            const r = await api(endpoint, { names });
+            const msg = `新增 ${r.added || 0} 项` + (r.restored ? `，恢复 ${r.restored} 项` : '') + (r.skipped ? `，跳过已存在 ${r.skipped} 项` : '');
+            toast(msg, 'ok');
+            if (onSaved) await onSaved();
+          } catch (e) { toast(e.message, 'err'); return false; }
+        },
+      },
+    ],
+  });
+  setTimeout(() => ta.focus(), 30);
+}
+
 export async function supplies(m) {
   const canWrite = has('supply.record');
   const canExport = has('report.export');
@@ -134,7 +193,10 @@ export async function supplies(m) {
       }, icon('x', 13)) : null
     )));
     autoList(chips, 160);
-    catWrap.replaceChildren(catalog.length ? chips : el('p', { class: 'muted', style: 'margin:0' }, '暂未维护物资目录'));
+    catWrap.replaceChildren(catalog.length ? chips : el('div', { class: 'row', style: 'gap:10px' },
+      el('span', { class: 'muted' }, '暂未维护物资目录，请先添加物资项后再给学生登记。'),
+      canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', () => loadAll(true)) }) : null
+    ));
     stripWrap.replaceChildren(...catalog.map(it => {
       const tot = Math.max(1, (it.got || 0) + (it.lack || 0) + (it.unissued || 0));
       const pct = Math.round(((it.got || 0) / tot) * 100);
@@ -224,7 +286,9 @@ export async function supplies(m) {
       rows.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
         el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'))),
         el('tbody', {}, rows)
-      )) : emptyState('package', '请先添加物资目录')
+      )) : emptyState('package', '请先添加物资目录', '添加物资项后即可在此为该学生勾选领取状态',
+        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', async () => { await loadAll(true); if (currentSid) edit(currentSid); }) }) : null
+      )
     );
     editor.hidden = false;
     editor.replaceChildren(card);
@@ -252,20 +316,35 @@ export async function supplies(m) {
   const unsub = onDataChange(['supplies', 'students'], () => loadAll(true));
   state.cleanup = () => unsub();
 
-  const nameInp = el('input', { class: 'input input-sm', placeholder: '输入新物资名（如 床单被罩）', style: 'width:240px' });
+  const nameInp = el('input', { class: 'input input-sm', placeholder: '输入物资名（逗号/顿号可一次加多个）', style: 'width:260px' });
   const addForm = canWrite ? el('form', {
     class: 'row',
+    style: 'gap:6px',
     onsubmit: async (e) => {
       e.preventDefault();
-      if (!nameInp.value.trim()) return;
+      const names = parseCatalogNames(nameInp.value);
+      if (!names.length) {
+        openCatalogBatchDialog('supply', async () => { await loadAll(true); if (currentSid) edit(currentSid); });
+        return;
+      }
       try {
-        const r = await api('/api/supplies/catalog', { name: nameInp.value.trim() });
+        if (names.length === 1) {
+          const r = await api('/api/supplies/catalog', { name: names[0] });
+          toast(r.restored ? '已恢复归档物资' : '已添加物资', 'ok');
+        } else {
+          const r = await api('/api/supplies/catalog', { names });
+          toast(`已新增 ${r.added || 0} 项物资` + (r.skipped ? `（跳过重复 ${r.skipped} 项）` : ''), 'ok');
+        }
         nameInp.value = '';
-        toast(r.restored ? '已恢复归档物资' : '已添加', 'ok');
-        loadAll(true);
+        await loadAll(true);
+        if (currentSid) edit(currentSid);
       } catch (err) { toast(err.message, 'err'); }
     },
-  }, nameInp, btn('添加物资', { type: 'submit', size: 'sm', iconName: 'plus', variant: 'outline' })) : null;
+  },
+    nameInp,
+    btn('添加物资', { type: 'submit', size: 'sm', iconName: 'plus' }),
+    btn('批量维护', { size: 'sm', variant: 'outline', onClick: () => openCatalogBatchDialog('supply', async () => { await loadAll(true); if (currentSid) edit(currentSid); }) })
+  ) : null;
 
   m.append(
     pageHeader('物资登记', '支持三态一键切换、整单一次保存与勾选批量领齐；离校时仅要求收回「已领」物资', [
@@ -389,7 +468,10 @@ export async function books(m) {
       }, icon('x', 13)) : null
     )));
     autoList(chips, 160);
-    catWrap.replaceChildren(catalog.length ? chips : el('p', { class: 'muted', style: 'margin:0' }, '暂未维护教材书目'));
+    catWrap.replaceChildren(catalog.length ? chips : el('div', { class: 'row', style: 'gap:10px' },
+      el('span', { class: 'muted' }, '暂未维护教材书目，请先添加书目后再给学生发书。'),
+      canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', () => loadAll(true)) }) : null
+    ));
     stripWrap.replaceChildren(...catalog.map(bk => el('div', { class: 'stat-tile' },
       el('strong', { style: 'font-size:var(--text-sm)' }, bk.name),
       el('div', { class: 'num', style: 'font-size:1.15rem;font-weight:700' }, `${bk.total_count || 0} 本`),
@@ -477,7 +559,9 @@ export async function books(m) {
           btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { editor.replaceChildren(); editor.hidden = true; } })
         )
       ),
-      catalog.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '数量'), el('th', {}, '操作'))), tbody)) : emptyState('book-open', '请先添加书目')
+      catalog.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '数量'), el('th', {}, '操作'))), tbody)) : emptyState('book-open', '请先添加书目', '添加教材书目后即可在此给学生发书',
+        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', async () => { await loadAll(true); edit(sid); }) }) : null
+      )
     );
     editor.hidden = false;
     editor.replaceChildren(card);
@@ -505,20 +589,34 @@ export async function books(m) {
   const unsub = onDataChange(['books', 'students'], () => loadAll(true));
   state.cleanup = () => unsub();
 
-  const nameInp = el('input', { class: 'input input-sm', placeholder: '输入新书名（如 解剖学教材）', style: 'width:240px' });
+  const nameInp = el('input', { class: 'input input-sm', placeholder: '输入书名（逗号/顿号可一次加多本）', style: 'width:260px' });
   const addForm = canWrite ? el('form', {
     class: 'row',
+    style: 'gap:6px',
     onsubmit: async (e) => {
       e.preventDefault();
-      if (!nameInp.value.trim()) return;
+      const names = parseCatalogNames(nameInp.value);
+      if (!names.length) {
+        openCatalogBatchDialog('book', () => loadAll(true));
+        return;
+      }
       try {
-        const r = await api('/api/books/catalog', { name: nameInp.value.trim() });
+        if (names.length === 1) {
+          const r = await api('/api/books/catalog', { name: names[0] });
+          toast(r.restored ? '已恢复归档书目' : '已添加书目', 'ok');
+        } else {
+          const r = await api('/api/books/catalog', { names });
+          toast(`已新增 ${r.added || 0} 本书目` + (r.skipped ? `（跳过重复 ${r.skipped} 项）` : ''), 'ok');
+        }
         nameInp.value = '';
-        toast(r.restored ? '已恢复归档书目' : '已添加', 'ok');
         loadAll(true);
       } catch (err) { toast(err.message, 'err'); }
     },
-  }, nameInp, btn('添加书目', { type: 'submit', size: 'sm', iconName: 'plus', variant: 'outline' })) : null;
+  },
+    nameInp,
+    btn('添加书目', { type: 'submit', size: 'sm', iconName: 'plus' }),
+    btn('批量维护', { size: 'sm', variant: 'outline', onClick: () => openCatalogBatchDialog('book', () => loadAll(true)) })
+  ) : null;
 
   m.append(
     pageHeader('教材发书', '支持发一本即时局部更新（不闪跳）、全套一键各发 1 本与勾选批量发书', [

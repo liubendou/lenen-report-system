@@ -156,7 +156,7 @@ function dispatchChanges() {
   if (document.hidden) return; // 等切回前台再统一刷新，省带宽
   const domains = [...pendingDomains];
   pendingDomains.clear();
-  if (domains.includes('students')) invalidateMetaCache('classes');
+  if (domains.includes('students')) { invalidateMetaCache('classes'); invalidateMetaCache('campuses'); }
   if (domains.includes('settings')) invalidateMetaCache();
   if (state.refreshBadges) state.refreshBadges();
   for (const l of [...listeners]) {
@@ -224,10 +224,11 @@ export function disconnectEvents() {
   setSseStatus('off');
 }
 
-/* ---- 元数据短缓存（班级/收费方案） ---- */
-const metaCache = { classes: null, classesAt: 0, presets: null, presetsAt: 0 };
+/* ---- 元数据短缓存（班级/校区/收费方案） ---- */
+const metaCache = { classes: null, classesAt: 0, campuses: null, campusesAt: 0, presets: null, presetsAt: 0 };
 export function invalidateMetaCache(key) {
   if (!key || key === 'classes') { metaCache.classes = null; metaCache.classesAt = 0; }
+  if (!key || key === 'campuses') { metaCache.campuses = null; metaCache.campusesAt = 0; }
   if (!key || key === 'presets') { metaCache.presets = null; metaCache.presetsAt = 0; }
 }
 export async function getClasses(force = false) {
@@ -236,6 +237,13 @@ export async function getClasses(force = false) {
   metaCache.classes = j.classes || [];
   metaCache.classesAt = Date.now();
   return metaCache.classes;
+}
+export async function getCampuses(force = false) {
+  if (!force && metaCache.campuses && Date.now() - metaCache.campusesAt < 15_000) return metaCache.campuses;
+  const j = await api('/api/campuses', undefined, 'GET', { silent: true });
+  metaCache.campuses = j.campuses || [];
+  metaCache.campusesAt = Date.now();
+  return metaCache.campuses;
 }
 export async function getFeePresets(force = false) {
   if (!force && metaCache.presets && Date.now() - metaCache.presetsAt < 15_000) return metaCache.presets;

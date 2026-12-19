@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=30
+    // 1. 静态资源自动注入 ?v=31
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=30 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=30') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=31 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=31') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=30', mainJs.status === 200 && mainJs.text.includes("api.js?v=30"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=31', mainJs.status === 200 && mainJs.text.includes("api.js?v=31"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -236,12 +236,15 @@ function openSse(cookie) {
       rooms: [
         { building: 'A栋', floor: 1, room: '101', sex: '男', beds: 4 },
         { building: 'A栋', floor: 1, room: '102', sex: '男', beds: 4 },
+        { building: 'A栋', floor: 1, room: '104', sex: '男', beds: 4, bad: true, note: '厕所' },
         { building: 'B栋', floor: 2, room: '201', sex: '女', beds: 4 },
         { building: 'A栋', floor: 1, room: '101', sex: '男', beds: 4 }, // 重复跳过
       ],
     });
-    ok('批量建宿舍创建 3 间并跳过 1 间重复', bc.status === 200 && bc.j.created === 3 && bc.j.skipped === 1, JSON.stringify(bc.j));
+    ok('批量建宿舍创建 4 间（含厕所不可用）并跳过 1 间重复', bc.status === 200 && bc.j.created === 4 && bc.j.skipped === 1, JSON.stringify(bc.j));
     const dorms = (await adm.call('GET', '/api/dorms')).j.dorms;
+    const d104 = dorms.find(d => d.room === '104');
+    ok('标为厕所的房间保存为 bad=1 且 note=厕所', d104 && d104.bad === 1 && d104.note === '厕所');
     const d102 = dorms.find(d => d.room === '102').id;
     // 先把 A 手动分到 A栋 102（而不是字母靠前的 101）
     await adm.call('POST', '/api/dorm/assign', { student_id: sA, dorm_id: d102 });
@@ -284,13 +287,24 @@ function openSse(cookie) {
     const colMap = { name: 0, idcard: 1, phone: 2, class_name: 3 };
     const dryImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, dup_mode: 'update', dry_run: true });
     ok('学生导入 dry_run 不写入新学生', dryImp.status === 200 && (await adm.call('GET', '/api/students?q=' + encodeURIComponent('新同学'))).j.students.length === 0);
-    const realImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, dup_mode: 'update' });
+    const realImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, default_campus: '石家庄总校', dup_mode: 'update' });
     const detA3 = (await adm.call('POST', '/api/student/detail', { id: sA })).j.student;
-    ok('学生导入列映射+update 更新手机号/班级并新增 1 人', realImp.status === 200 && realImp.j.updated === 1 && detA3.phone === '13900000099' && (await adm.call('GET', '/api/students?q=' + encodeURIComponent('新同学'))).j.students.length === 1);
+    ok('学生导入列映射+默认校区+update 返回 importedIds 并更新校区', realImp.status === 200 && realImp.j.updated === 1 && detA3.phone === '13900000099' && detA3.campus === '石家庄总校' && Array.isArray(realImp.j.importedIds) && realImp.j.importedIds.length === 2);
 
-    // 11. 物资/教材批量接口
-    await adm.call('POST', '/api/supplies/catalog', { name: '被褥' });
-    await adm.call('POST', '/api/supplies/catalog', { name: '水杯' });
+    // 10b. 批量分校区/分班级 + 校区筛选 + 范围校验
+    const ba = await adm.call('POST', '/api/students/batch-assign', { ids: realImp.j.importedIds, campus: '保定校区', class_name: '临床一班' });
+    ok('批量分校区/分班级成功', ba.status === 200 && ba.j.updated === 2);
+    ok('受限员工 batch-assign 到范围外班级返回 403', (await staff.call('POST', '/api/students/batch-assign', { ids: [sA], class_name: '临床二班' })).status === 403);
+    const cpList = await adm.call('GET', '/api/campuses');
+    ok('GET /api/campuses 返回已分配校区', cpList.status === 200 && cpList.j.campuses.includes('保定校区'));
+    const qCp = await adm.call('GET', '/api/students?campus=' + encodeURIComponent('保定校区'));
+    ok('GET /api/students 支持 ?campus= 筛选', qCp.status === 200 && qCp.j.students.length === 2 && qCp.j.students.every(x => x.campus === '保定校区'));
+    const qNoCp = await adm.call('GET', '/api/students?campus=__none__');
+    ok('GET /api/students 支持 ?campus=__none__ 筛选未分校区', qNoCp.status === 200 && qNoCp.j.students.every(x => !x.campus));
+
+    // 11. 物资/教材批量目录维护与批量登记
+    const supBatch = await adm.call('POST', '/api/supplies/catalog', { names: ['被褥', '水杯', '被褥'] });
+    ok('物资目录批量添加去重成功 (added=2)', supBatch.status === 200 && supBatch.j.added === 2, JSON.stringify(supBatch.j));
     const supCat = (await adm.call('GET', '/api/supplies/overview')).j.catalog;
     const sb1 = await adm.call('POST', '/api/supply/batch-set', {
       student_id: sA,
@@ -300,7 +314,8 @@ function openSse(cookie) {
     const sb2 = await adm.call('POST', '/api/supply/batch-set', { student_ids: [sB], all_items: true, status: '已领' });
     ok('物资多人全套 batch-set 成功', sb2.status === 200 && sb2.j.updated === 2);
 
-    await adm.call('POST', '/api/books/catalog', { name: '高数精讲' });
+    const bkBatch = await adm.call('POST', '/api/books/catalog', { names: ['高数精讲'] });
+    ok('教材书目批量添加成功 (added=1)', bkBatch.status === 200 && bkBatch.j.added === 1);
     const bb = await adm.call('POST', '/api/book/batch-give', { student_ids: [sA, sB], all_books: true, delta: 1 });
     ok('教材 batch-give 成功', bb.status === 200 && bb.j.updated === 2);
 

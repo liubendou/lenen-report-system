@@ -1,5 +1,5 @@
 // 全站 360° 学生档案右侧滑出抽屉：7 页签 + ↑/↓ 切换 + 直接办理 + 打印回执
-import { api, state, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl, getClasses, getFeePresets, navigate } from './api.js';
+import { api, state, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl, getClasses, getCampuses, getFeePresets, navigate } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, pill, skeletonRows, segControl, classCombo, openDialog, askConfirm, toast, opText, formatAuditDetail } from './ui.js';
 import { openDrawer } from './drawer.js';
@@ -34,15 +34,17 @@ export async function openStudentDrawer(studentId, opts = {}) {
   }
 
   async function openEditModal(s) {
-    const classes = await getClasses().catch(() => []);
+    const [classes, campuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
     const nm = el('input', { class: 'input', value: s.name });
     const ph = el('input', { class: 'input num', value: s.phone || '', placeholder: '11 位手机号' });
+    const cp = classCombo(s.campus || '', campuses, '选已有校区或输入新校区');
     const cl = classCombo(s.class_name || '', classes, '选已有班级或输入新班级');
     openDialog({
       title: `编辑学生：${s.name}`,
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
         el('div', { class: 'field' }, el('label', {}, '手机号'), ph),
+        el('div', { class: 'field' }, el('label', {}, '校区'), cp),
         el('div', { class: 'field' }, el('label', {}, '班级'), cl)
       ),
       actions: [
@@ -51,7 +53,10 @@ export async function openStudentDrawer(studentId, opts = {}) {
           label: '保存修改', variant: 'primary',
           onClick: async () => {
             try {
-              await api('/api/student/edit', { id: s.id, name: nm.value.trim(), phone: ph.value.trim(), class_name: cl.input.value.trim() });
+              await api('/api/student/edit', {
+                id: s.id, name: nm.value.trim(), phone: ph.value.trim(),
+                campus: cp.input.value.trim(), class_name: cl.input.value.trim(),
+              });
               toast('学生资料已更新', 'ok');
               load();
               if (opts.onChanged) opts.onChanged();
@@ -108,7 +113,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
               el('div', { class: 'grid-2', style: 'gap:8px' },
                 el('div', {}, el('div', { class: 'muted' }, '身份证号'), el('div', { class: 'num' }, s.idcard_mask || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')),
-                el('div', {}, el('div', { class: 'muted' }, '性别 / 班级'), el('div', {}, `${s.sex} · ${s.class_name || '未分班'}`)),
+                el('div', {}, el('div', { class: 'muted' }, '性别 / 校区 / 班级'), el('div', {}, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)),
                 el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}` : '未分配')),
                 el('div', {}, el('div', { class: 'muted' }, '报到时间'), el('div', { class: 'num' }, fmtDT(s.checkin_at) || '未报到')),
                 el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`))
@@ -329,7 +334,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
 
     dlg.update({
       title: s.name,
-      subtitle: `${s.sex} · ${s.class_name || '未分班'} · ${s.idcard_mask || ''}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
+      subtitle: `${s.sex} · ${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'} · ${s.idcard_mask || ''}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
       badges: [
         pill(s.status, statusTone(s.status)),
         pill(j.fee_ok ? '必缴已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn'),

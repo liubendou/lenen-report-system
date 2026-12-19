@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 
-const VERSION = '3.0.0';
-const ASSET_VER = '30';
+const VERSION = '3.1.0';
+const ASSET_VER = '31';
 const ASSET_CACHE = new Map(); // path -> { mtimeMs, size, raw, gz, etag }
 const GZ_TYPES = new Set([
   'text/css',

@@ -1,6 +1,6 @@
 // 成绩管理（多科目宽表导入 + 统计条 + 总分视图 + 手动补录）与可视化 3 步学生导入向导
-import { api, state, has, downloadFile, downloadCsvRows, readFileB64, onDataChange } from '../api.js';
-import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl } from '../ui.js';
+import { api, state, has, downloadFile, downloadCsvRows, readFileB64, getClasses, getCampuses, navigate, onDataChange } from '../api.js';
+import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl, classCombo } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { celebrate } from '../fx.js';
 
@@ -74,22 +74,26 @@ export async function importStudents(m) {
     );
   }
 
-  function showStep2() {
+  async function showStep2() {
     renderStep(2);
     const { headers, sampleRows, totalRows, autoMap } = chosen.preview;
+    const [knownClasses, knownCampuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
     const sId = colSelect(headers, autoMap.idcard, false);
     const sName = colSelect(headers, autoMap.name, false);
     const sPhone = colSelect(headers, autoMap.phone, true);
+    const sCampus = colSelect(headers, autoMap.campus ?? -1, true);
     const sCls = colSelect(headers, autoMap.class_name, true);
+    const defCampus = classCombo('', knownCampuses, '可选：统一默认校区（表格未填时生效）', 'input input-sm');
+    const defCls = classCombo('', knownClasses, '可选：统一默认班级（表格未填时生效）', 'input input-sm');
     const dupSel = el('select', { class: 'select select-sm' },
       el('option', { value: 'skip' }, '重复身份证：跳过并提示'),
-      el('option', { value: 'update' }, '重复身份证：更新手机和班级')
+      el('option', { value: 'update' }, '重复身份证：更新手机、校区和班级')
     );
     const dryBox = el('div');
 
     const getMap = () => ({
       idcard: Number(sId.value), name: Number(sName.value),
-      phone: Number(sPhone.value), class_name: Number(sCls.value),
+      phone: Number(sPhone.value), campus: Number(sCampus.value), class_name: Number(sCls.value),
     });
 
     async function run(dryRun) {
@@ -98,7 +102,10 @@ export async function importStudents(m) {
       dryBox.replaceChildren(el('p', { class: 'muted' }, dryRun ? '正在预校验全部数据行…' : '正在正式写入数据库…'));
       try {
         const r = await api('/api/students/import', {
-          filename: chosen.name, b64: chosen.b64, map: mp, dup_mode: dupSel.value, dry_run: dryRun,
+          filename: chosen.name, b64: chosen.b64, map: mp,
+          default_campus: defCampus.input.value.trim(),
+          default_class: defCls.input.value.trim(),
+          dup_mode: dupSel.value, dry_run: dryRun,
         });
         if (!dryRun) {
           if (r.ok + (r.updated || 0) > 0 && !r.errors.length) celebrate();
@@ -126,8 +133,13 @@ export async function importStudents(m) {
         el('div', { class: 'field' }, el('label', {}, '身份证号列（必填）'), sId),
         el('div', { class: 'field' }, el('label', {}, '姓名列（必填）'), sName),
         el('div', { class: 'field' }, el('label', {}, '手机号列（可选）'), sPhone),
+        el('div', { class: 'field' }, el('label', {}, '校区列（可选）'), sCampus),
         el('div', { class: 'field' }, el('label', {}, '班级列（可选）'), sCls),
         el('div', { class: 'field' }, el('label', {}, '重复处理策略'), dupSel)
+      ),
+      el('div', { class: 'grid-2', style: 'gap:10px;padding:12px;border-radius:var(--radius);background:var(--muted)' },
+        el('div', { class: 'field' }, el('label', {}, '导入时统一分配校区（可选，导入后也可分）'), defCampus),
+        el('div', { class: 'field' }, el('label', {}, '导入时统一分配班级（可选，导入后也可分）'), defCls)
       ),
       el('div', {}, el('div', { class: 'muted', style: 'margin-bottom:6px' }, '前 6 行数据预览'), previewTable(headers, sampleRows)),
       el('div', { class: 'row', style: 'gap:8px' },
@@ -138,14 +150,52 @@ export async function importStudents(m) {
     );
   }
 
-  function showStep3(r) {
+  async function showStep3(r) {
     renderStep(3);
+    const ids = Array.isArray(r.importedIds) ? r.importedIds : [];
+    const canAssign = has('student.edit') && ids.length > 0;
+    let assignCard = null;
+    if (canAssign) {
+      const [knownClasses, knownCampuses] = await Promise.all([getClasses(true).catch(() => []), getCampuses(true).catch(() => [])]);
+      const cp = classCombo('', knownCampuses, '选择已有校区或输入新校区（如 石家庄总校）');
+      const cl = classCombo('', knownClasses, '选择已有班级或输入新班级（如 临床一班）');
+      const statusMsg = el('span', { class: 'muted', style: 'font-size:var(--text-sm)' }, '');
+      const applyBtn = btn(`一键分给本次导入的 ${ids.length} 人`, {
+        iconName: 'building-2',
+        onClick: async () => {
+          const payload = { ids };
+          if (cp.input.value.trim()) payload.campus = cp.input.value.trim();
+          if (cl.input.value.trim()) payload.class_name = cl.input.value.trim();
+          if (!payload.campus && !payload.class_name) { toast('请至少填写目标校区或目标班级', 'warn'); return; }
+          applyBtn.disabled = true;
+          try {
+            const res = await api('/api/students/batch-assign', payload);
+            toast(`已为 ${res.updated} 名学生分配校区/班级`, 'ok');
+            statusMsg.textContent = `已完成分配：${[payload.campus ? `校区「${payload.campus}」` : '', payload.class_name ? `班级「${payload.class_name}」` : ''].filter(Boolean).join(' · ')}（更新 ${res.updated} 人）`;
+          } catch (e) { toast(e.message, 'err'); }
+          finally { applyBtn.disabled = false; }
+        },
+      });
+      assignCard = el('div', { class: 'stack-sm', style: 'padding:14px;border:1.5px solid var(--primary);border-radius:var(--radius);background:var(--accent)' },
+        el('div', { class: 'row-between' },
+          el('strong', {}, `下一步：给本次导入的 ${ids.length} 位学生分校区 / 分班级`),
+          btn('去学生列表逐个勾选分组', { size: 'sm', variant: 'outline', iconName: 'users', onClick: () => navigate('#students', { campus: '__none__' }) })
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '分配校区（留空则不改）'), cp),
+          el('div', { class: 'field' }, el('label', {}, '分配班级（留空则不改）'), cl)
+        ),
+        el('div', { class: 'row', style: 'gap:10px' }, applyBtn, statusMsg)
+      );
+    }
+
     stage.replaceChildren(...[
       el('div', { class: 'row', style: 'gap:10px' },
         pill(`成功新增 ${r.ok} 人`, 'ok'),
         r.updated ? pill(`已更新 ${r.updated} 人`, 'info') : null,
         r.errors.length ? pill(`跳过错误 ${r.errors.length} 行`, 'danger') : pill('全部导入成功', 'ok')
       ),
+      assignCard,
       r.errors.length ? el('div', { class: 'stack-sm' },
         el('div', { class: 'row' },
           btn('下载错误行 CSV（改完重导）', {
@@ -156,7 +206,10 @@ export async function importStudents(m) {
         el('div', { style: 'max-height:240px;overflow-y:auto' },
           ...r.errors.slice(0, 200).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)))
       ) : null,
-      el('div', { class: 'row' }, btn('继续导入下一份', { variant: 'outline', onClick: showStep1 })),
+      el('div', { class: 'row', style: 'gap:8px' },
+        btn('继续导入下一份', { variant: 'outline', onClick: showStep1 }),
+        btn('查看学生管理', { variant: 'ghost', onClick: () => navigate('#students') })
+      ),
     ].filter(Boolean));
   }
 

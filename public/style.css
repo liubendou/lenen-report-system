@@ -1088,7 +1088,8 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 }
 .bgen-cell.is-m { border-color: #7dd3fc; background: rgba(2, 132, 199, 0.08); }
 .bgen-cell.is-f { border-color: #f9a8d4; background: rgba(219, 39, 119, 0.08); }
-.bgen-cell.is-bad { border-color: var(--tone-danger-bd); background: var(--tone-danger-bg); text-decoration: line-through; }
+.bgen-cell.is-bad { border-color: var(--tone-danger-bd); background: var(--tone-danger-bg); color: var(--tone-danger); }
+.bgen-cell.is-skip { border-style: dashed; opacity: 0.42; text-decoration: line-through; background: var(--muted); }
 
 /* 物资/教材汇总条 */
 .stat-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
