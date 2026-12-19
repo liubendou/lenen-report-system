@@ -47,10 +47,11 @@ async function runWithTempServer(label, port, script) {
 }
 
 (async () => {
-  run('1/5 语法检查', ['test/check-syntax.js']);
-  await runWithTempServer('2/5 冒烟测试', 8791, 'test/smoke.js');
-  run('3/5 综合测试', ['test/full.js']);
-  run('4/5 全功能实操测试', ['test/audit.js']);
-  run('5/5 安全与一致性专项回归', ['test/security-regression.js']);
+  run('1/6 语法检查', ['test/check-syntax.js']);
+  await runWithTempServer('2/6 冒烟测试', 8791, 'test/smoke.js');
+  run('3/6 综合测试', ['test/full.js']);
+  run('4/6 全功能实操测试', ['test/audit.js']);
+  run('5/6 安全与一致性专项回归', ['test/security-regression.js']);
+  run('6/6 v3.0 新功能与边界回归', ['test/v3-regression.js']);
   console.log('\nALL TEST SUITES PASSED ✓');
 })();

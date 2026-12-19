@@ -1,0 +1,347 @@
+// 全站 360° 学生档案右侧滑出抽屉：7 页签 + ↑/↓ 切换 + 直接办理 + 打印回执
+import { api, state, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl, getClasses, getFeePresets, navigate } from './api.js';
+import { icon } from './icons.js';
+import { el, btn, pill, skeletonRows, segControl, classCombo, openDialog, askConfirm, toast, opText, formatAuditDetail } from './ui.js';
+import { openDrawer } from './drawer.js';
+import { mountFeeEditor } from './fee_editor.js';
+import { printReceipt } from './print.js';
+import { sfx } from './fx.js';
+
+export async function openStudentDrawer(studentId, opts = {}) {
+  const listIds = Array.isArray(opts.listIds) ? opts.listIds.map(Number) : [];
+  let curId = Number(studentId);
+  let activeTab = opts.tab || 'overview';
+  let seq = 0;
+
+  const dlg = openDrawer({
+    title: '加载学生档案…',
+    size: 'lg',
+    body: skeletonRows(5),
+  });
+
+  function updateNav() {
+    const idx = listIds.indexOf(curId);
+    if (idx >= 0 && listIds.length > 1) {
+      dlg.update({
+        hasPrev: idx > 0,
+        hasNext: idx < listIds.length - 1,
+        onPrev: () => { if (idx > 0) { curId = listIds[idx - 1]; load(); } },
+        onNext: () => { if (idx < listIds.length - 1) { curId = listIds[idx + 1]; load(); } },
+      });
+    } else {
+      dlg.update({ onPrev: null, onNext: null });
+    }
+  }
+
+  async function openEditModal(s) {
+    const classes = await getClasses().catch(() => []);
+    const nm = el('input', { class: 'input', value: s.name });
+    const ph = el('input', { class: 'input num', value: s.phone || '', placeholder: '11 位手机号' });
+    const cl = classCombo(s.class_name || '', classes, '选已有班级或输入新班级');
+    openDialog({
+      title: `编辑学生：${s.name}`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
+        el('div', { class: 'field' }, el('label', {}, '手机号'), ph),
+        el('div', { class: 'field' }, el('label', {}, '班级'), cl)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '保存修改', variant: 'primary',
+          onClick: async () => {
+            try {
+              await api('/api/student/edit', { id: s.id, name: nm.value.trim(), phone: ph.value.trim(), class_name: cl.input.value.trim() });
+              toast('学生资料已更新', 'ok');
+              load();
+              if (opts.onChanged) opts.onChanged();
+            } catch (e) { toast(e.message, 'err'); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  async function load() {
+    const my = ++seq;
+    updateNav();
+    let j, presets = [];
+    try {
+      [j, presets] = await Promise.all([
+        api('/api/student/detail', { id: curId }),
+        has('fee.record') ? getFeePresets().catch(() => []) : Promise.resolve([]),
+      ]);
+    } catch (e) {
+      if (my !== seq) return;
+      dlg.update({ title: '加载失败', body: el('div', { class: 'text-danger' }, e.message) });
+      return;
+    }
+    if (my !== seq || !dlg.open) return;
+    const s = j.student;
+
+    const tabs = [
+      { value: 'overview', label: '概览' },
+      { value: 'fees', label: `缴费${j.fee_ok ? ' ✓' : ''}` },
+      { value: 'dorm', label: '宿舍' },
+      { value: 'gear', label: '物资/发书' },
+      { value: 'att', label: '考勤/请假' },
+      ...(j.scores !== undefined ? [{ value: 'scores', label: `成绩(${j.scores.length})` }] : []),
+      ...(j.audit !== undefined ? [{ value: 'audit', label: '轨迹' }] : []),
+    ];
+    if (!tabs.some(t => t.value === activeTab)) activeTab = 'overview';
+
+    const contentWrap = el('div', { class: 'stack' });
+
+    function renderTab() {
+      if (activeTab === 'overview') {
+        const paidSum = (j.fees || []).filter(f => f.paid === 1).reduce((a, b) => a + (Number(b.amount) || 0), 0);
+        const ledN = (j.supplies || []).filter(x => x.status === '已领').length;
+        const bookN = (j.books || []).reduce((a, b) => a + (b.count || 0), 0);
+        const canDel = has('student.edit') && s.status === '已导入' && !j.fees.length && !j.dorm && !j.supplies.length && !j.books.length && !j.att.length && !j.leaves.length;
+
+        contentWrap.replaceChildren(...[
+          el('div', { class: 'row', style: 'align-items:flex-start;gap:16px' },
+            j.has_photo
+              ? el('img', { class: 'photo-box', src: photoUrl(s.id, j.photo_at), alt: `${s.name}照片` })
+              : el('div', { class: 'photo-empty' }, icon('user', 24), el('span', {}, '无照片')),
+            el('div', { class: 'stack-sm', style: 'flex:1;min-width:200px' },
+              el('div', { class: 'grid-2', style: 'gap:8px' },
+                el('div', {}, el('div', { class: 'muted' }, '身份证号'), el('div', { class: 'num' }, s.idcard_mask || '—')),
+                el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')),
+                el('div', {}, el('div', { class: 'muted' }, '性别 / 班级'), el('div', {}, `${s.sex} · ${s.class_name || '未分班'}`)),
+                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}` : '未分配')),
+                el('div', {}, el('div', { class: 'muted' }, '报到时间'), el('div', { class: 'num' }, fmtDT(s.checkin_at) || '未报到')),
+                el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`))
+              )
+            )
+          ),
+          el('div', { class: 'grid-kpi' },
+            el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实缴合计'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, fmtMoney(paidSum)), el('div', { class: 'kpi-sub' }, j.fee_ok ? '必缴四项已齐' : '必缴未齐')),
+            el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已领物资'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${ledN} 项`)),
+            el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已发教材'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${bookN} 本`)),
+            el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '考勤 / 请假'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${j.att.length} / ${j.leaves.length}`))
+          ),
+          el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+            has('student.edit') && ['已导入', '报到中'].includes(s.status) ? btn('去一站式报到', {
+              size: 'sm', iconName: 'scan-line',
+              onClick: () => { dlg.close(); navigate('#checkin', { sid: s.id }); },
+            }) : null,
+            has('fee.record') ? btn('登记缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: () => { activeTab = 'fees'; seg.setValue('fees'); renderTab(); } }) : null,
+            has('dorm.assign') && !['离校办理中', '已离校'].includes(s.status) ? btn(j.dorm ? '查看/调宿' : '分配宿舍', {
+              size: 'sm', variant: 'outline', iconName: 'bed-double',
+              onClick: () => { activeTab = 'dorm'; seg.setValue('dorm'); renderTab(); },
+            }) : null,
+            has('depart.process') && ['在训', '请假中', '离校办理中'].includes(s.status) ? btn('离校办理', {
+              size: 'sm', variant: 'outline', iconName: 'door-open',
+              onClick: () => { dlg.close(); navigate('#departure', { sid: s.id }); },
+            }) : null,
+            btn('打印入住回执', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printReceipt(j) }),
+            canDel ? btn('删除误录学生', {
+              size: 'sm', variant: 'destructive-outline', iconName: 'trash',
+              onClick: async () => {
+                const ok = await askConfirm('删除误录学生？', `将永久删除「${s.name}」（仅限无任何流水的已导入学生）。`, { danger: true, ok: '确认删除' });
+                if (!ok) return;
+                try {
+                  await api('/api/student/delete', { id: s.id });
+                  toast('已删除', 'ok');
+                  dlg.close();
+                  if (opts.onChanged) opts.onChanged();
+                } catch (e) { toast(e.message, 'err'); }
+              },
+            }) : null
+          ),
+          j.departure && j.departure.done ? el('div', { class: 'notice', 'data-tone': 'info' },
+            `已办结离校（${fmtDT(j.departure.at)}）：退押金 ${fmtMoney(j.departure.refund)}${j.departure.refund_note ? ' · ' + j.departure.refund_note : ''} · 经办：${opText(j.departure)}`
+          ) : null,
+        ].filter(Boolean));
+      } else if (activeTab === 'fees') {
+        const editor = mountFeeEditor({
+          student: s, fees: j.fees, fee_ok: j.fee_ok, dorm: j.dorm, presets, compact: true,
+          onSaved: () => { load(); if (opts.onChanged) opts.onChanged(); },
+          onAssigned: () => { load(); if (opts.onChanged) opts.onChanged(); },
+        });
+        const logRows = j.fee_log || [];
+        contentWrap.replaceChildren(
+          editor,
+          el('hr', { class: 'divider', style: 'margin:6px 0' }),
+          el('h3', { class: 'panel-title' }, `财务流水（${logRows.length} 条）`),
+          logRows.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+            el('thead', {}, el('tr', {}, el('th', {}, '时间'), el('th', {}, '项目'), el('th', {}, '动作'), el('th', {}, '金额'), el('th', {}, '经办人'))),
+            el('tbody', {}, logRows.map(l => el('tr', {},
+              el('td', { class: 'num muted nowrap' }, fmtDT(l.at).slice(5)),
+              el('td', {}, l.item),
+              el('td', {}, l.action),
+              el('td', { class: 'num' }, fmtMoney(l.amount)),
+              el('td', { class: 'muted nowrap' }, opText(l))
+            )))
+          )) : el('p', { class: 'muted' }, '暂无财务流水记录')
+        );
+      } else if (activeTab === 'dorm') {
+        const hist = j.dorm_history || [];
+        const canDorm = has('dorm.assign') && !['离校办理中', '已离校'].includes(s.status);
+        contentWrap.replaceChildren(
+          el('div', { class: 'row-between' },
+            j.dorm
+              ? el('div', {}, el('strong', { style: 'font-size:1.1rem' }, `${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}`), el('div', { class: 'muted num' }, `入住时间 ${fmtDT(j.dorm.at)} · 经办 ${opText(j.dorm)}`))
+              : el('div', { class: 'muted' }, '当前尚未分配宿舍'),
+            canDorm ? el('div', { class: 'row', style: 'gap:6px' },
+              !j.dorm ? btn('同班优先秒分', {
+                size: 'sm', iconName: 'sparkles',
+                onClick: async () => {
+                  try {
+                    const r = await api('/api/dorm/quick-assign', { student_id: s.id, strategy: 'class' });
+                    sfx('ok');
+                    toast(`已分配至 ${r.dorm.building} ${r.dorm.room}`, 'ok');
+                    load();
+                    if (opts.onChanged) opts.onChanged();
+                  } catch (e) { toast(e.message, 'err'); }
+                },
+              }) : btn('办理退床', {
+                size: 'sm', variant: 'destructive-outline',
+                onClick: async () => {
+                  const ok = await askConfirm('确认退床？', `将 ${s.name} 移出 ${j.dorm.building} ${j.dorm.room}（保留历史记录）。`, { danger: true, ok: '确认退床' });
+                  if (!ok) return;
+                  try {
+                    await api('/api/dorm/unassign', { student_id: s.id });
+                    toast('已退床', 'ok');
+                    load();
+                    if (opts.onChanged) opts.onChanged();
+                  } catch (e) { toast(e.message, 'err'); }
+                },
+              }),
+              btn('去房态图选择', { size: 'sm', variant: 'outline', onClick: () => { dlg.close(); navigate('#dorm', { assign: s.id }); } })
+            ) : null
+          ),
+          el('h3', { class: 'panel-title' }, `住宿 / 调宿历史（${hist.length} 条）`),
+          hist.length ? el('div', { class: 'timeline' }, ...hist.map(h => el('div', { class: 'tl-item' },
+            el('span', { class: 'tl-dot', style: h.active ? '' : 'background:var(--muted-foreground)' }),
+            el('div', { style: 'flex:1' },
+              el('div', { class: 'row-between' },
+                el('strong', {}, h.building ? `${h.building} ${h.floor}层 ${h.room}` : `宿舍#${h.dorm_id}（已删）`),
+                pill(h.active ? '当前在住' : '历史记录', h.active ? 'ok' : 'neutral')
+              ),
+              el('div', { class: 'muted num' }, `${fmtDT(h.at)} · 经办：${opText(h)}`)
+            )
+          ))) : el('p', { class: 'muted' }, '暂无分宿历史')
+        );
+      } else if (activeTab === 'gear') {
+        const canSup = has('supply.record');
+        const canBook = has('book.give');
+        contentWrap.replaceChildren(
+          el('div', { class: 'row-between' },
+            el('h3', { class: 'panel-title' }, '物资领取'),
+            canSup ? btn('全套一键已领', {
+              size: 'sm', variant: 'outline', iconName: 'check-check',
+              onClick: async () => {
+                try {
+                  const r = await api('/api/supply/batch-set', { student_ids: [s.id], all_items: true, status: '已领' });
+                  toast(`已更新 ${r.updated} 项物资`, 'ok');
+                  load();
+                  if (opts.onChanged) opts.onChanged();
+                } catch (e) { toast(e.message, 'err'); }
+              },
+            }) : null
+          ),
+          j.supplies.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+            el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'))),
+            el('tbody', {}, j.supplies.map(x => el('tr', {},
+              el('td', {}, x.name, x.archived ? el('span', { class: 'muted' }, '（归档）') : null),
+              el('td', {}, pill(x.status, x.status === '已领' || x.status === '已还' ? 'ok' : (x.status === '缺' ? 'danger' : 'neutral'))),
+              el('td', { class: 'muted' }, x.note || '—'),
+              el('td', { class: 'muted nowrap' }, opText(x))
+            )))
+          )) : el('p', { class: 'muted' }, '暂无物资记录'),
+          el('hr', { class: 'divider', style: 'margin:4px 0' }),
+          el('div', { class: 'row-between' },
+            el('h3', { class: 'panel-title' }, '教材发书'),
+            canBook ? btn('全套各发 1 本', {
+              size: 'sm', variant: 'outline', iconName: 'plus',
+              onClick: async () => {
+                try {
+                  const r = await api('/api/book/batch-give', { student_ids: [s.id], all_books: true, delta: 1 });
+                  toast(`已发放 ${r.updated} 本教材`, 'ok');
+                  load();
+                  if (opts.onChanged) opts.onChanged();
+                } catch (e) { toast(e.message, 'err'); }
+              },
+            }) : null
+          ),
+          j.books.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+            el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发本数'), el('th', {}, '最近发放'), el('th', {}, '经办人'))),
+            el('tbody', {}, j.books.map(b => el('tr', {},
+              el('td', {}, b.name),
+              el('td', { class: 'num' }, pill(`${b.count} 本`, b.count > 0 ? 'ok' : 'neutral')),
+              el('td', { class: 'num muted nowrap' }, fmtDT(b.at).slice(5)),
+              el('td', { class: 'muted nowrap' }, opText(b))
+            )))
+          )) : el('p', { class: 'muted' }, '暂无发书记录')
+        );
+      } else if (activeTab === 'att') {
+        contentWrap.replaceChildren(
+          el('h3', { class: 'panel-title' }, `请假记录（${j.leaves.length} 条）`),
+          j.leaves.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+            el('thead', {}, el('tr', {}, el('th', {}, '起止日期'), el('th', {}, '事由'), el('th', {}, '状态'), el('th', {}, '经办人'))),
+            el('tbody', {}, j.leaves.map(l => el('tr', {},
+              el('td', { class: 'num nowrap' }, `${l.from_d} ~ ${l.to_d}`),
+              el('td', {}, l.reason || '—'),
+              el('td', {}, pill(l.status === 'open' ? '未销假' : '已销假', l.status === 'open' ? 'warn' : 'ok')),
+              el('td', { class: 'muted nowrap' }, opText(l))
+            )))
+          )) : el('p', { class: 'muted' }, '暂无请假记录'),
+          el('h3', { class: 'panel-title' }, `近期打卡（最近 ${j.att.length} 条）`),
+          j.att.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+            el('thead', {}, el('tr', {}, el('th', {}, '日期'), el('th', {}, '时间'), el('th', {}, '方式'), el('th', {}, '备注'), el('th', {}, '经办人'))),
+            el('tbody', {}, j.att.map(a => el('tr', {},
+              el('td', { class: 'num' }, a.date),
+              el('td', { class: 'num' }, fmtTime(a.at)),
+              el('td', {}, pill(a.manual ? '补卡' : '刷卡', a.manual ? 'warn' : 'ok')),
+              el('td', { class: 'muted' }, a.note || '—'),
+              el('td', { class: 'muted nowrap' }, opText(a))
+            )))
+          )) : el('p', { class: 'muted' }, '暂无打卡记录')
+        );
+      } else if (activeTab === 'scores') {
+        const sc = j.scores || [];
+        contentWrap.replaceChildren(
+          sc.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+            el('thead', {}, el('tr', {}, el('th', {}, '考试'), el('th', {}, '科目'), el('th', {}, '分数'), el('th', {}, '经办人'))),
+            el('tbody', {}, sc.map(x => el('tr', {},
+              el('td', {}, x.exam), el('td', {}, x.subject), el('td', { class: 'num' }, el('strong', {}, String(x.value))), el('td', { class: 'muted nowrap' }, opText(x))
+            )))
+          )) : el('p', { class: 'muted' }, '暂无成绩记录')
+        );
+      } else if (activeTab === 'audit') {
+        const aud = j.audit || [];
+        contentWrap.replaceChildren(
+          aud.length ? el('div', { class: 'timeline' }, ...aud.map(a => el('div', { class: 'tl-item' },
+            el('span', { class: 'tl-dot' }),
+            el('div', { style: 'flex:1' },
+              el('div', { class: 'row-between' }, el('strong', {}, a.action), el('span', { class: 'muted num' }, fmtDT(a.at))),
+              el('div', { class: 'muted' }, `${a.user_name || a.user} · ${formatAuditDetail(a.action, a.detail)}`)
+            )
+          ))) : el('p', { class: 'muted' }, '暂无关联操作轨迹')
+        );
+      }
+    }
+
+    const seg = segControl(tabs, activeTab, (v) => { activeTab = v; renderTab(); });
+    renderTab();
+
+    dlg.update({
+      title: s.name,
+      subtitle: `${s.sex} · ${s.class_name || '未分班'} · ${s.idcard_mask || ''}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
+      badges: [
+        pill(s.status, statusTone(s.status)),
+        pill(j.fee_ok ? '必缴已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn'),
+      ],
+      actions: [
+        has('student.edit') ? btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openEditModal(s) }) : null,
+      ],
+      body: [seg, contentWrap],
+      resetScroll: false,
+    });
+  }
+
+  await load();
+  return dlg;
+}

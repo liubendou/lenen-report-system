@@ -1,8 +1,8 @@
 // 登录、员工自助注册与修改密码页面
-import { api, state } from '../api.js?v=21';
-import { icon } from '../icons.js?v=21';
-import { el, btn, textField, pwField, pwScore, toast, askConfirm } from '../ui.js?v=21';
-import { pageEnter, shake } from '../fx.js?v=21';
+import { api, state } from '../api.js';
+import { icon } from '../icons.js';
+import { el, btn, textField, pwField, pwScore, toast, askConfirm } from '../ui.js';
+import { pageEnter, shake } from '../fx.js';
 
 function themeToggleButton(onToggleTheme) {
   const isDark = () => document.documentElement.classList.contains('dark');
@@ -25,6 +25,9 @@ function themeToggleButton(onToggleTheme) {
 }
 
 export function renderLogin(app, { onSuccess, onToggleTheme }) {
+  const org = state.settings.org_name || '乐恩教育';
+  const camp = state.settings.camp_name || '报道管理系统';
+  const mark = org.slice(0, 1) || '乐';
   const u = textField({ name: 'username', label: '账号', placeholder: '员工账号或手机号', autocomplete: 'username', autofocus: true, required: true });
   const p = pwField({ name: 'password', label: '密码', placeholder: '区分大小写，注意输入法', autocomplete: 'current-password', required: true });
   const submit = btn('登 录', { type: 'submit', size: 'lg', className: 'w-full' });
@@ -32,8 +35,8 @@ export function renderLogin(app, { onSuccess, onToggleTheme }) {
 
   const loginCard = el('section', { class: 'auth-card', 'aria-labelledby': 'auth-h1' },
     el('div', { class: 'auth-brand' },
-      el('div', { class: 'brand-mark', 'aria-hidden': 'true' }, '乐'),
-      el('div', {}, el('h1', { id: 'auth-h1' }, '乐恩报道管理系统'), el('p', { class: 'auth-sub' }, '内部教务与后勤工作台'))
+      el('div', { class: 'brand-mark', 'aria-hidden': 'true' }, mark),
+      el('div', {}, el('h1', { id: 'auth-h1' }, org), el('p', { class: 'auth-sub' }, camp))
     ),
     el('form', {
       class: 'auth-form',
@@ -71,7 +74,7 @@ export function renderLogin(app, { onSuccess, onToggleTheme }) {
 
   const regCard = el('section', { class: 'auth-card', hidden: true, 'aria-labelledby': 'reg-h1' },
     el('div', { class: 'auth-brand' },
-      el('div', { class: 'brand-mark', 'aria-hidden': 'true' }, '乐'),
+      el('div', { class: 'brand-mark', 'aria-hidden': 'true' }, mark),
       el('div', {}, el('h1', { id: 'reg-h1' }, '员工注册'), el('p', { class: 'auth-sub' }, '提交后由校长激活并分配岗位'))
     ),
     el('form', {

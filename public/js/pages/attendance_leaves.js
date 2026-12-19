@@ -1,340 +1,559 @@
-// 考勤刷卡与请假销假页面
-import { api, has, fmtDT, fmtTime, todaySh } from '../api.js?v=21';
-import { icon } from '../icons.js?v=21';
-import { el, btn, pill, pageHeader, pickStudent, emptyState, askConfirm, toast, fillSelect, opText, matchKw } from '../ui.js?v=21';
-import { pageEnter, sfx, shake } from '../fx.js?v=21';
+// 考勤打卡（标准 + 全屏门禁 Kiosk + 语音播报 + 迟到标注 + 批量补卡 + 点名打印）与请假销假
+import {
+  api, state, has, fmtDT, fmtTime, todaySh, photoUrl,
+  downloadFile, getHashParams, onDataChange,
+} from '../api.js';
+import { icon } from '../icons.js';
+import {
+  el, btn, pill, pageHeader, pickStudent, askConfirm, openDialog, toast,
+  fillSelect, opText, matchKw, quickPillsBar,
+} from '../ui.js';
+import { createDataTable, densityButton } from '../table.js';
+import { parseScanInput, attachGlobalScanner } from '../scanner.js';
+import { printTableSheet } from '../print.js';
+import { pageEnter, sfx, shake, speak, isTtsEnabled, toggleTts } from '../fx.js';
 
 export async function attendance(m) {
   const canManual = has('att.manual');
-  const dateInput = el('input', { type: 'date', class: 'input', value: todaySh(), 'aria-label': '考勤日期' });
+  const canLeave = has('leave.record');
+  const canExport = has('report.export');
+  const hp = getHashParams();
+
+  const dateInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('date') || todaySh(), 'aria-label': '考勤日期' });
   const input = el('input', {
     class: 'input scan-input',
-    placeholder: '刷身份证或输入 18 位号码后回车打卡',
+    placeholder: '刷身份证（支持全局持续监听）或输入 18 位号码后回车打卡',
     'aria-label': '刷卡身份证号',
     autocomplete: 'off',
-    maxlength: 24,
+    maxlength: 60,
     autofocus: true,
   });
   const resultWrap = el('div');
-  const dayTitle = el('h2', { class: 'panel-title num' }, `${todaySh()} 考勤名单`);
-  const daySub = el('p', { class: 'panel-sub num' }, '');
-  const dayBody = el('div');
-  const aKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、班级、备注或经办人…', 'aria-label': '搜索考勤名单' });
-  const aSt = el('select', { class: 'select select-sm', 'aria-label': '按考勤状态筛选' },
-    el('option', { value: '' }, '全部考勤状态'),
-    el('option', { value: '出勤' }, '出勤'),
-    el('option', { value: '请假' }, '请假'),
-    el('option', { value: '缺勤' }, '缺勤')
-  );
-  const aCls = el('select', { class: 'select select-sm', 'aria-label': '按班级筛选' }, el('option', { value: '' }, '全部班级'));
-  const aSex = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
-    el('option', { value: '' }, '全部性别'),
-    el('option', { value: '男' }, '男'),
-    el('option', { value: '女' }, '女')
-  );
-  const aMode = el('select', { class: 'select select-sm', 'aria-label': '按打卡方式筛选' },
-    el('option', { value: '' }, '全部方式'),
-    el('option', { value: 'scan' }, '刷卡'),
-    el('option', { value: 'manual' }, '人工补卡')
-  );
-  const aMeta = el('span', { class: 'filter-meta num' }, '');
-  let dayData = { date: todaySh(), rows: [] };
-  let seq = 0;
+  const kpiWrap = el('div', { class: 'grid-kpi' });
+  const qpHost = el('div');
+  const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const aKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、手机、班级、备注或经办人…' });
+  const aCls = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
+  const aSex = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部性别'), el('option', { value: '男' }, '男'), el('option', { value: '女' }, '女'));
 
-  async function doTap() {
-    const idcard = input.value.trim().toUpperCase();
-    input.value = '';
+  let dayData = { date: dateInput.value, late_time: '', rows: [], recent: [] };
+  let attQuick = hp.get('state') || 'all';
+  let seq = 0;
+  let scanLive = true;
+  let kioskEl = null;
+  let kioskStage = null;
+  let kioskFeed = null;
+
+  function openQuickLeave(row) {
+    const from = el('input', { type: 'date', class: 'input', value: dayData.date });
+    const to = el('input', { type: 'date', class: 'input', value: dayData.date });
+    const reason = el('input', { class: 'input', placeholder: '事由（如 病假/事假）' });
+    openDialog({
+      title: `代登记请假：${row.name}`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'grid-2' }, el('div', { class: 'field' }, el('label', {}, '开始日期'), from), el('div', { class: 'field' }, el('label', {}, '结束日期'), to)),
+        el('div', { class: 'field' }, el('label', {}, '事由'), reason)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认请假', variant: 'primary',
+          onClick: async () => {
+            try {
+              await api('/api/leave/add', { student_id: row.id, from: from.value, to: to.value, reason: reason.value.trim() });
+              toast(`已为 ${row.name} 登记请假`, 'ok');
+              loadDay(true);
+            } catch (e) { toast(e.message, 'err'); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  function renderKioskFeed() {
+    if (!kioskFeed) return;
+    const list = dayData.recent || [];
+    kioskFeed.replaceChildren(...(list.length ? list.map(x => el('div', { class: 'kiosk-feed-item' },
+      el('div', {}, el('strong', {}, x.name), el('span', { class: 'muted', style: 'margin-left:6px' }, x.class_name || '未分班')),
+      el('div', { class: 'row', style: 'gap:4px' },
+        x.is_late ? pill('迟到', 'warn') : null,
+        x.leave_open ? pill('请假中', 'warn') : null,
+        el('span', { class: 'num muted' }, fmtTime(x.at))
+      )
+    )) : [el('p', { class: 'muted', style: 'text-align:center;margin-top:20px' }, '今日暂无刷卡记录')]));
+  }
+
+  function updateKioskStage(j, tone, errMsg) {
+    if (!kioskStage) return;
+    kioskStage.dataset.tone = tone || '';
+    if (errMsg) {
+      kioskStage.replaceChildren(icon('alert-triangle', 56), el('div', { class: 'kiosk-msg text-danger' }, errMsg));
+      return;
+    }
+    if (!j.known) {
+      kioskStage.replaceChildren(
+        icon('x-circle', 64),
+        el('h2', { class: 'kiosk-name text-danger' }, '非本校人员'),
+        el('div', { class: 'kiosk-msg' }, j.msg)
+      );
+      return;
+    }
+    kioskStage.replaceChildren(...[
+      j.has_photo
+        ? el('img', { class: 'kiosk-photo', src: photoUrl(j.student.id), alt: j.student.name })
+        : el('div', { class: 'kiosk-photo photo-empty' }, icon('user', 48), el('span', {}, '无照片')),
+      el('h2', { class: 'kiosk-name' }, j.student.name),
+      el('div', { class: 'muted', style: 'font-size:1.1rem' }, `${j.student.sex} · ${j.student.class_name || '未分班'} · ${j.student.status}`),
+      pill(j.msg, tone),
+      j.leave_open ? el('div', { class: 'text-warn', style: 'font-weight:600' }, '提醒：该生当前处于请假区间，请确认是否销假返校') : null,
+    ].filter(Boolean));
+  }
+
+  function closeKiosk() {
+    if (kioskEl) { kioskEl.remove(); kioskEl = null; kioskStage = null; kioskFeed = null; }
+  }
+
+  function openKiosk() {
+    if (kioskEl) return;
+    const kInput = el('input', {
+      class: 'input scan-input', placeholder: '直接刷身份证（无需点框）…',
+      style: 'max-width:360px;min-height:40px',
+      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); const v = kInput.value; kInput.value = ''; doTap(v); } },
+    });
+    const ttsBtn = btn(isTtsEnabled() ? '语音播报：开' : '语音播报：关', {
+      size: 'sm', variant: 'outline', iconName: isTtsEnabled() ? 'volume-2' : 'volume-x',
+      onClick: () => {
+        const on = toggleTts();
+        ttsBtn.replaceChildren(icon(on ? 'volume-2' : 'volume-x', 15), el('span', {}, on ? '语音播报：开' : '语音播报：关'));
+      },
+    });
+    kioskStage = el('div', { class: 'kiosk-stage' },
+      icon('scan-line', 64),
+      el('h2', { class: 'kiosk-name', style: 'font-size:1.75rem' }, '请刷二代身份证打卡'),
+      el('div', { class: 'muted' }, `${todaySh()} · ${state.settings.org_name || '乐恩教育'}${dayData.late_time ? ` · 迟到线 ${dayData.late_time}` : ''}`)
+    );
+    kioskFeed = el('div', { class: 'kiosk-feed-list' });
+    const statLbl = el('span', { class: 'muted num' }, '');
+    const updStat = () => {
+      const p = dayData.rows.filter(r => r.state === '出勤').length;
+      statLbl.textContent = `已到 ${p} / ${dayData.rows.length}`;
+    };
+    updStat();
+    kioskEl = el('div', { class: 'kiosk-overlay' },
+      el('div', { class: 'row-between' },
+        el('div', { class: 'row', style: 'gap:12px' },
+          el('strong', { style: 'font-size:1.1rem' }, '全屏门禁打卡模式'),
+          statLbl
+        ),
+        el('div', { class: 'row', style: 'gap:8px' },
+          kInput,
+          ttsBtn,
+          btn('退出全屏', { size: 'sm', variant: 'outline', iconName: 'minimize-2', onClick: closeKiosk })
+        )
+      ),
+      el('div', { class: 'kiosk-grid' },
+        kioskStage,
+        el('aside', { class: 'kiosk-feed' }, el('strong', {}, '最近刷卡流水'), kioskFeed)
+      )
+    );
+    kioskEl.updStat = updStat;
+    document.body.appendChild(kioskEl);
+    renderKioskFeed();
+    setTimeout(() => kInput.focus(), 30);
+  }
+
+  async function doTap(raw) {
+    const val = raw !== undefined ? raw : input.value;
+    if (raw === undefined) input.value = '';
+    const parsed = parseScanInput(val);
+    const idcard = parsed ? parsed.idcard : String(val || '').trim().toUpperCase();
     if (!idcard) { input.focus(); return; }
     try {
       const j = await api('/api/att/tap', { idcard });
       let tone = 'ok';
-      if (!j.known || j.refused) { tone = 'danger'; sfx('err'); }
-      else if (j.duplicate || j.leave_open) { tone = 'warn'; sfx('warn'); }
-      else { sfx('ok'); }
+      if (!j.known || j.refused) { tone = 'danger'; sfx('err'); speak(j.known ? `${j.student.name}，已离校，拒绝通行` : '非本校人员，请核验'); }
+      else if (j.duplicate || j.leave_open || j.is_late) {
+        tone = 'warn'; sfx('warn');
+        if (j.duplicate) speak(`${j.student.name}，今日已打卡`);
+        else if (j.leave_open) speak(`${j.student.name}，请假期间打卡`);
+        else speak(`${j.student.name}，迟到`);
+      } else {
+        sfx('ok');
+        speak(`${j.student.name}，打卡成功`);
+      }
 
       const card = el('div', { class: 'panel', style: 'margin-top:14px' },
         el('div', { class: 'row', style: 'align-items:flex-start;gap:16px' },
           j.known
             ? (j.has_photo
-                ? el('img', { class: 'photo-box', src: `/api/photo?sid=${j.student.id}`, alt: `${j.student.name}照片` })
+                ? el('img', { class: 'photo-box', src: photoUrl(j.student.id), alt: `${j.student.name}照片` })
                 : el('div', { class: 'photo-empty' }, icon('user', 24), el('span', {}, '无照片')))
             : el('div', { class: 'photo-empty text-danger' }, icon('alert-triangle', 26), el('span', {}, '非本校')),
           el('div', { class: 'stack-sm', style: 'flex:1;min-width:180px' },
             el('div', { class: 'row' }, pill(j.msg, tone)),
             j.known
               ? el('div', {},
-                  el('strong', { style: 'font-size:1.125rem' }, j.student.name),
+                  el('strong', { style: 'font-size:1.15rem' }, j.student.name),
                   el('div', { class: 'muted', style: 'margin-top:4px' }, `${j.student.sex} · ${j.student.class_name || '未分班'} · ${j.student.status}`),
-                  j.leave_open ? el('div', { class: 'text-warn', style: 'margin-top:4px' }, '提醒：该生当前在请假区间内刷卡，请确认是否已销假返校') : null
+                  j.leave_open ? el('div', { class: 'text-warn', style: 'margin-top:4px' }, '提醒：请假区间内刷卡，请确认是否销假') : null
                 )
-              : el('p', { class: 'muted', style: 'margin:0' }, '请人工核验该人员身份证件与身份信息。')
+              : el('p', { class: 'muted', style: 'margin:0' }, '请人工核验该人员身份证件。')
           )
         )
       );
       resultWrap.replaceChildren(card);
       pageEnter(card);
-      if (j.known && !j.refused && !j.duplicate && dateInput.value === todaySh()) loadDay();
+      updateKioskStage(j, tone);
+      if (j.known && !j.refused && !j.duplicate && dateInput.value === todaySh()) loadDay(true);
     } catch (e) {
       sfx('err');
       shake(input);
       resultWrap.replaceChildren(el('div', { class: 'notice', style: 'margin-top:14px' }, e.message));
+      updateKioskStage(null, 'danger', e.message);
     }
-    input.focus();
+    if (!kioskEl) input.focus();
   }
 
-  function renderDay() {
-    const j = dayData;
-    const allRows = j.rows || [];
-    const present = allRows.filter(r => r.state === '出勤').length;
-    const leave = allRows.filter(r => r.state === '请假').length;
-    const absent = allRows.filter(r => r.state === '缺勤').length;
+  const dt = createDataTable({
+    selectable: canManual,
+    bulkActions: canManual ? [{
+      label: '批量补卡', iconName: 'check-check', variant: 'primary',
+      onClick: async (ids, _, clear) => {
+        const note = el('input', { class: 'input', value: '批量人工补卡' });
+        openDialog({
+          title: `批量补卡（已选 ${ids.length} 人 · ${dayData.date}）`,
+          content: el('div', { class: 'field' }, el('label', {}, '补卡备注'), note),
+          actions: [
+            { label: '取消', variant: 'outline' },
+            {
+              label: '确认补卡', variant: 'primary',
+              onClick: async () => {
+                const r = await api('/api/att/batch-manual', { student_ids: ids, date: dayData.date, note: note.value.trim() });
+                toast(`已补卡 ${r.added} 人${r.skipped ? `，跳过已有 ${r.skipped} 人` : ''}`, 'ok');
+                clear();
+                loadDay(true);
+              },
+            },
+          ],
+        });
+      },
+    }] : [],
+    columns: [
+      { key: 'name', label: '姓名', sortable: true, render: r => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(r.id, { tab: 'att' }) }, r.name) },
+      { key: 'sex', label: '性别', sortable: true },
+      { key: 'class_name', label: '班级', sortable: true, render: r => r.class_name || el('span', { class: 'muted' }, '未分班') },
+      { key: 'phone', label: '手机号', class: 'num nowrap', render: r => r.phone ? el('a', { href: `tel:${r.phone}`, class: 'link-btn' }, r.phone) : el('span', { class: 'muted' }, '未填') },
+      {
+        key: 'state', label: '考勤状态', sortable: true, class: 'nowrap',
+        render: r => {
+          const tone = { '出勤': 'ok', '请假': 'warn', '缺勤': 'danger' }[r.state] || 'neutral';
+          return el('div', { class: 'row', style: 'gap:4px' }, pill(r.state, tone), r.is_late ? pill('迟到', 'warn') : null);
+        },
+      },
+      { key: 'time', label: '打卡时间', sortable: true, sortVal: r => (r.tap && r.tap.at) || '', class: 'num muted nowrap', render: r => r.tap ? fmtTime(r.tap.at) : '未打卡' },
+      { key: 'by', label: '经办人', class: 'muted nowrap', render: r => r.tap ? opText(r.tap) : '—' },
+      { key: 'note', label: '备注', class: 'muted', render: r => r.tap ? (r.tap.manual ? `[补] ${r.tap.note || ''}` : (r.tap.note || '')) : '' },
+      {
+        key: 'ops', label: '操作', class: 'nowrap',
+        render: r => el('div', { class: 'row', style: 'gap:4px' },
+          canManual ? btn(r.tap ? '删卡' : '补卡', {
+            size: 'sm', variant: r.tap ? 'destructive-outline' : 'outline',
+            onClick: async () => {
+              if (r.tap) {
+                if (!(await askConfirm('删除打卡记录？', `${r.name} · ${dayData.date}`, { danger: true }))) return;
+                await api('/api/att/manual', { student_id: r.id, date: dayData.date, remove: true });
+                toast('已删卡', 'ok');
+              } else {
+                await api('/api/att/manual', { student_id: r.id, date: dayData.date, note: '人工补卡' });
+                toast(`已为 ${r.name} 补卡`, 'ok');
+              }
+              loadDay(true);
+            },
+          }) : null,
+          canLeave && r.state === '缺勤' ? btn('代请假', { size: 'sm', variant: 'ghost', onClick: () => openQuickLeave(r) }) : null
+        ),
+      },
+    ],
+    emptyIcon: 'fingerprint',
+    emptyTitle: '没有匹配的考勤记录',
+  });
 
-    const kw = aKw.value;
-    const sv = aSt.value;
-    const cl = aCls.value;
-    const sx = aSex.value;
-    const md = aMode.value;
-    const rows = allRows.filter(r => {
-      if (sv && r.state !== sv) return false;
-      if (cl === '__none__' && r.class_name) return false;
-      if (cl && cl !== '__none__' && r.class_name !== cl) return false;
-      if (sx && r.sex !== sx) return false;
-      if (md === 'scan' && (!r.tap || r.tap.manual)) return false;
-      if (md === 'manual' && (!r.tap || !r.tap.manual)) return false;
-      return matchKw(kw, r.name, r.class_name, r.tap && r.tap.note, r.tap && r.tap.by_name, r.tap && r.tap.by);
+  function getFiltered() {
+    return (dayData.rows || []).filter(r => {
+      if (attQuick === 'late' && !r.is_late) return false;
+      if (['出勤', '请假', '缺勤'].includes(attQuick) && r.state !== attQuick) return false;
+      if (aCls.value === '__none__' && r.class_name) return false;
+      if (aCls.value && aCls.value !== '__none__' && r.class_name !== aCls.value) return false;
+      if (aSex.value && r.sex !== aSex.value) return false;
+      return matchKw(aKw.value, r.name, r.phone, r.class_name, r.tap && r.tap.note, r.tap && r.tap.by_name);
     });
-    aMeta.textContent = allRows.length
-      ? (rows.length === allRows.length ? `共 ${allRows.length} 人` : `显示 ${rows.length} / ${allRows.length} 人`)
-      : '';
-
-    const body = rows.length
-      ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-          el('thead', {}, el('tr', {},
-            el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '班级'), el('th', {}, '状态'),
-            el('th', {}, '打卡时间（北京时间）'), el('th', {}, '经办人'), el('th', {}, '备注'),
-            canManual ? el('th', {}, '补卡') : null
-          )),
-          el('tbody', {}, rows.map(r => {
-            const tone = { '出勤': 'ok', '请假': 'warn', '缺勤': 'danger' }[r.state] || 'neutral';
-            return el('tr', {},
-              el('td', {}, el('strong', {}, r.name)),
-              el('td', {}, r.sex),
-              el('td', {}, r.class_name || el('span', { class: 'muted' }, '未分班')),
-              el('td', { class: 'nowrap' }, pill(r.state, tone)),
-              el('td', { class: 'num muted nowrap' }, r.tap ? fmtTime(r.tap.at) : '未打卡'),
-              el('td', { class: 'muted nowrap' }, r.tap ? opText(r.tap) : '—'),
-              el('td', { class: 'muted' }, r.tap ? (r.tap.manual ? `[补] ${r.tap.note || ''}` : (r.tap.note || '')) : ''),
-              canManual ? el('td', { class: 'nowrap' }, btn(r.tap ? '删卡' : '补卡', {
-                size: 'sm',
-                variant: r.tap ? 'destructive-outline' : 'outline',
-                onClick: async () => {
-                  try {
-                    if (r.tap) {
-                      const ok = await askConfirm('删除打卡记录？', `${r.name} · ${j.date}`, { danger: true, ok: '确认删除' });
-                      if (!ok) return;
-                      await api('/api/att/manual', { student_id: r.id, date: j.date, remove: true });
-                      toast('已删除打卡记录', 'ok');
-                    } else {
-                      await api('/api/att/manual', { student_id: r.id, date: j.date, note: '人工补卡' });
-                      toast(`已为 ${r.name} 补卡`, 'ok');
-                    }
-                    loadDay();
-                  } catch (e) { toast(e.message, 'err'); }
-                },
-              })) : null
-            );
-          }))))
-      : emptyState(
-          'fingerprint',
-          allRows.length ? '没有匹配的考勤记录' : '该日暂无应到学生',
-          allRows.length ? '尝试清空或调整筛选条件' : '报到中、在训或请假中的学生会自动出现在考勤名单中'
-        );
-
-    dayTitle.textContent = `${j.date} 考勤名单`;
-    daySub.textContent = `应到 ${allRows.length} · 出勤 ${present} · 请假 ${leave} · 缺勤 ${absent}`;
-    dayBody.replaceChildren(body);
   }
 
-  async function loadDay() {
+  function renderDay(resetPage = false) {
+    const all = dayData.rows || [];
+    const present = all.filter(r => r.state === '出勤').length;
+    const leave = all.filter(r => r.state === '请假').length;
+    const absent = all.filter(r => r.state === '缺勤').length;
+    const late = all.filter(r => r.is_late).length;
+    const pct = all.length ? Math.round(present / all.length * 100) : 0;
+    kpiWrap.replaceChildren(
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '应到人数'), el('div', { class: 'kpi-val' }, `${all.length}`), dayData.late_time ? el('div', { class: 'kpi-sub num' }, `迟到线 ${dayData.late_time}`) : null),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实到 / 出勤率'), el('div', { class: 'kpi-val' }, `${present}`), el('div', { class: 'kpi-sub num' }, `${pct}%`)),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '请假'), el('div', { class: 'kpi-val' }, `${leave}`)),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '缺勤'), el('div', { class: 'kpi-val text-danger' }, `${absent}`), late ? el('div', { class: 'kpi-sub num' }, `迟到 ${late} 人`) : null)
+    );
+    qpHost.replaceChildren(quickPillsBar([
+      { key: 'all', label: '全部', count: all.length },
+      { key: '缺勤', label: '缺勤', tone: 'danger', count: absent },
+      { key: '出勤', label: '出勤', tone: 'ok', count: present },
+      { key: '请假', label: '请假', tone: 'warn', count: leave },
+      ...(late ? [{ key: 'late', label: '迟到', tone: 'warn', count: late }] : []),
+    ], attQuick, k => { attQuick = k; renderDay(true); }));
+
+    const rows = getFiltered();
+    countMeta.textContent = `显示 ${rows.length} / ${all.length} 人`;
+    dt.setRows(rows, { resetPage });
+    renderKioskFeed();
+    if (kioskEl && kioskEl.updStat) kioskEl.updStat();
+  }
+
+  async function loadDay(silent = false) {
     const my = ++seq;
     const d = dateInput.value || todaySh();
     try {
-      const j = await api('/api/att/day?date=' + encodeURIComponent(d));
+      const j = await api('/api/att/day?date=' + encodeURIComponent(d), undefined, 'GET', { silent });
       if (my !== seq) return;
       dayData = j;
       fillSelect(aCls, '全部班级', [...new Set((j.rows || []).map(r => r.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
-      renderDay();
-    } catch (e) {
-      if (my !== seq) return;
-      dayBody.replaceChildren(el('div', { class: 'text-danger' }, e.message));
-    }
+      renderDay(false);
+    } catch (e) { if (my === seq) toast(e.message, 'err'); }
   }
 
-  aKw.addEventListener('input', renderDay);
-  [aSt, aCls, aSex, aMode].forEach(s => s.addEventListener('change', renderDay));
-
+  aKw.addEventListener('input', () => renderDay(true));
+  [aCls, aSex].forEach(s => s.addEventListener('change', () => renderDay(true)));
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doTap(); } });
-  dateInput.addEventListener('change', loadDay);
+  dateInput.addEventListener('change', () => loadDay(false));
+
+  const detach = attachGlobalScanner((p) => { if (scanLive) doTap(p.idcard); });
+  const unsub = onDataChange(['attendance', 'leaves', 'students'], () => loadDay(true));
+  const onEsc = (e) => { if (e.key === 'Escape' && kioskEl) closeKiosk(); };
+  document.addEventListener('keydown', onEsc);
+  state.cleanup = () => { detach(); unsub(); closeKiosk(); document.removeEventListener('keydown', onEsc); };
+
+  const liveBtn = el('button', {
+    type: 'button', class: 'scan-live',
+    onclick: () => {
+      scanLive = !scanLive;
+      liveBtn.classList.toggle('is-paused', !scanLive);
+      liveBtn.replaceChildren(icon('radio', 13), el('span', {}, scanLive ? '持续监听刷卡：开' : '持续监听刷卡：暂停'));
+    },
+  }, icon('radio', 13), el('span', {}, '持续监听刷卡：开'));
+
+  const headerActions = [
+    liveBtn,
+    btn('全屏门禁打卡', { iconName: 'maximize-2', onClick: openKiosk }),
+    btn('打印点名表', {
+      variant: 'outline', iconName: 'printer',
+      onClick: () => {
+        const rows = getFiltered();
+        printTableSheet(`考勤点名签字表（${dayData.date}）`, `共 ${rows.length} 人`, ['序号', '姓名', '性别', '班级', '手机号', '当前状态', '本人签字'],
+          rows.map((r, i) => [i + 1, r.name, r.sex, r.class_name || '未分班', r.phone || '', r.state, '']));
+      },
+    }),
+    canExport ? btn('导出 Excel', {
+      variant: 'outline', iconName: 'download',
+      onClick: () => downloadFile(`/api/att/day?date=${encodeURIComponent(dateInput.value)}&format=xlsx`, `考勤名单_${dateInput.value}.xlsx`).catch(e => toast(e.message, 'err')),
+    }) : null,
+  ].filter(Boolean);
 
   m.append(
-    pageHeader('考勤打卡', '光标在输入框内直接刷身份证；历史日期会自动兼容已销假的过往请假单'),
-    el('section', { class: 'panel' },
-      el('div', { class: 'scan-bar' }, input, btn('打卡', { iconName: 'fingerprint', size: 'lg', onClick: doTap })),
-      resultWrap
-    ),
-    el('div', { class: 'row', style: 'margin:16px 0 12px' },
-      el('label', { class: 'muted' }, '查看日期：'), dateInput,
-      btn('今天', { size: 'sm', variant: 'outline', onClick: () => { dateInput.value = todaySh(); loadDay(); } })
-    ),
-    el('section', { class: 'panel' },
-      el('div', { class: 'panel-head' }, el('div', {}, dayTitle, daySub)),
-      el('div', { class: 'filter-bar' },
-        aKw, aSt, aCls, aSex, aMode,
-        btn('重置', {
-          size: 'sm', variant: 'ghost',
-          onClick: () => { aKw.value = ''; aSt.value = ''; aCls.value = ''; aSex.value = ''; aMode.value = ''; renderDay(); },
-        }),
-        aMeta
+    pageHeader('考勤打卡', '支持全局持续监听刷卡、全屏门禁语音核验、迟到标注与缺勤一键代请假/拨号', headerActions),
+    el('div', { class: 'stack' },
+      el('section', { class: 'panel' },
+        el('div', { class: 'scan-bar' }, input, btn('打卡', { iconName: 'fingerprint', size: 'lg', onClick: () => doTap() })),
+        resultWrap
       ),
-      dayBody
+      kpiWrap,
+      el('section', { class: 'panel' },
+        el('div', { class: 'row-between', style: 'margin-bottom:10px' },
+          qpHost,
+          el('div', { class: 'row', style: 'gap:6px' },
+            dateInput,
+            btn('今天', { size: 'sm', variant: 'outline', onClick: () => { dateInput.value = todaySh(); loadDay(false); } })
+          )
+        ),
+        el('div', { class: 'filter-bar' }, aKw, aCls, aSex, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadDay(false) }), countMeta),
+        dt.el
+      )
     )
   );
   input.focus();
-  await loadDay();
+  await loadDay(false);
+  if (hp.get('kiosk') === '1') openKiosk();
 }
 
 export async function leaves(m) {
   const canAdd = has('leave.record');
   const canClose = has('leave.close');
-  const leaveTitle = el('h2', { class: 'panel-title' }, '请假单');
-  const leaveBody = el('div');
+  const hp = getHashParams();
+  let lvQuick = hp.get('overdue') === '1' ? 'overdue' : (hp.get('open') === '1' ? 'open' : 'all');
 
-  const lKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索学生、班级、事由或经办人…', 'aria-label': '搜索请假单' });
-  const lSt = el('select', { class: 'select select-sm', 'aria-label': '按请假状态筛选' },
-    el('option', { value: '' }, '全部状态'),
-    el('option', { value: 'open' }, '未销假'),
-    el('option', { value: 'closed' }, '已销假')
-  );
-  const lCls = el('select', { class: 'select select-sm', 'aria-label': '按班级筛选' }, el('option', { value: '' }, '全部班级'));
-  const lSex = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
-    el('option', { value: '' }, '全部性别'),
-    el('option', { value: '男' }, '男'),
-    el('option', { value: '女' }, '女')
-  );
-  const lMeta = el('span', { class: 'filter-meta num' }, '');
+  const qpHost = el('div');
+  const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const lKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索学生、班级、事由或经办人…' });
+  const lCls = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
   let allLeaves = [];
 
   let selected = null;
   const echo = el('strong', {}, '未选择');
-  const from = el('input', { type: 'date', class: 'input', value: todaySh(), 'aria-label': '开始日期' });
-  const to = el('input', { type: 'date', class: 'input', value: todaySh(), 'aria-label': '结束日期' });
-  const reason = el('input', { class: 'input', placeholder: '请假事由', style: 'min-width:220px;flex:1', 'aria-label': '请假事由' });
+  const from = el('input', { type: 'date', class: 'input input-sm', value: todaySh(), 'aria-label': '开始日期' });
+  const to = el('input', { type: 'date', class: 'input input-sm', value: todaySh(), 'aria-label': '结束日期' });
+  const reason = el('input', { class: 'input input-sm', placeholder: '请假事由', style: 'min-width:200px;flex:1' });
 
-  function renderLeaves() {
-    const kw = lKw.value;
-    const sv = lSt.value;
-    const cl = lCls.value;
-    const sx = lSex.value;
-    const rows = allLeaves.filter(l => {
-      if (sv && l.status !== sv) return false;
-      if (cl === '__none__' && l.class_name) return false;
-      if (cl && cl !== '__none__' && l.class_name !== cl) return false;
-      if (sx && l.sex !== sx) return false;
-      return matchKw(kw, l.name, l.class_name, l.reason, l.from_d, l.to_d, l.by_name, l.by, l.closed_by_name, l.closed_by);
-    });
-    lMeta.textContent = allLeaves.length
-      ? (rows.length === allLeaves.length ? `共 ${allLeaves.length} 条` : `显示 ${rows.length} / ${allLeaves.length} 条`)
-      : '';
-
-    const body = rows.length
-      ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-          el('thead', {}, el('tr', {},
-            el('th', {}, '学生'), el('th', {}, '性别'), el('th', {}, '班级'), el('th', {}, '起止日期'),
-            el('th', {}, '事由'), el('th', {}, '状态'), el('th', {}, '经办人'), el('th', {}, '销假时间 / 销假人'),
-            canClose ? el('th', {}, '操作') : null
-          )),
-          el('tbody', {}, rows.map(l => el('tr', {},
-            el('td', {}, el('strong', {}, l.name)),
-            el('td', {}, l.sex || ''),
-            el('td', {}, l.class_name || el('span', { class: 'muted' }, '未分班')),
-            el('td', { class: 'num nowrap' }, `${l.from_d} 至 ${l.to_d}`),
-            el('td', {}, l.reason || el('span', { class: 'muted' }, '未填')),
-            el('td', { class: 'nowrap' }, l.status === 'open' ? pill('未销假', 'warn') : pill('已销假', 'ok')),
-            el('td', { class: 'muted nowrap' }, opText(l)),
-            el('td', { class: 'num muted nowrap' }, l.closed_at
-              ? `${fmtDT(l.closed_at)}${l.closed_by_name ? `（${l.closed_by_name}）` : ''}`
-              : '—'),
-            canClose ? el('td', { class: 'nowrap' }, l.status === 'open' ? btn('销假', {
-              size: 'sm',
-              onClick: async () => {
-                const ok = await askConfirm('确认销假？', `${l.name}（${l.from_d} 至 ${l.to_d}）`, { ok: '确认销假' });
-                if (!ok) return;
-                try { await api('/api/leave/close', { id: l.id }); toast('已销假', 'ok'); reload(); }
-                catch (e) { toast(e.message, 'err'); }
-              },
-            }) : el('span', { class: 'muted' }, '已完结')) : null
-          )))))
-      : emptyState(
-          'calendar-minus',
-          allLeaves.length ? '没有匹配的请假记录' : '暂无请假记录',
-          allLeaves.length ? '尝试清空或调整筛选条件' : (canAdd ? '可在上方为学生登记请假' : '当前数据范围内没有请假单')
-        );
-
-    leaveTitle.textContent = `请假单（${allLeaves.length} 条）`;
-    leaveBody.replaceChildren(body);
+  function setSpan(offsetStart, days) {
+    from.value = todaySh(offsetStart);
+    to.value = todaySh(offsetStart + days - 1);
   }
 
-  async function reload() {
+  function openEditLeave(l) {
+    const f = el('input', { type: 'date', class: 'input', value: l.from_d });
+    const t = el('input', { type: 'date', class: 'input', value: l.to_d });
+    const r = el('input', { class: 'input', value: l.reason || '' });
+    openDialog({
+      title: `修改请假：${l.name}`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'grid-2' }, el('div', { class: 'field' }, el('label', {}, '开始日期'), f), el('div', { class: 'field' }, el('label', {}, '结束日期'), t)),
+        el('div', { class: 'field' }, el('label', {}, '事由'), r)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '保存修改', variant: 'primary',
+          onClick: async () => {
+            try { await api('/api/leave/edit', { id: l.id, from: f.value, to: t.value, reason: r.value.trim() }); toast('已修改', 'ok'); reload(true); }
+            catch (e) { toast(e.message, 'err'); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  const dt = createDataTable({
+    columns: [
+      { key: 'name', label: '学生', sortable: true, render: l => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(l.student_id, { tab: 'att' }) }, l.name) },
+      { key: 'sex', label: '性别', sortable: true },
+      { key: 'class_name', label: '班级', sortable: true, render: l => l.class_name || el('span', { class: 'muted' }, '未分班') },
+      { key: 'from_d', label: '起止日期', sortable: true, class: 'num nowrap', render: l => `${l.from_d} ~ ${l.to_d}` },
+      { key: 'reason', label: '事由', render: l => l.reason || el('span', { class: 'muted' }, '未填') },
+      {
+        key: 'status', label: '状态', sortable: true, class: 'nowrap',
+        render: l => l.status === 'open' ? (l.overdue ? pill('超期未销假', 'danger') : pill('未销假', 'warn')) : pill('已销假', 'ok'),
+      },
+      { key: 'by_name', label: '经办人', class: 'muted nowrap', render: l => opText(l) },
+      { key: 'closed_at', label: '销假信息', class: 'num muted nowrap', render: l => l.closed_at ? `${fmtDT(l.closed_at).slice(5, 16)}${l.closed_by_name ? ` (${l.closed_by_name})` : ''}` : '—' },
+      {
+        key: 'ops', label: '操作', class: 'nowrap',
+        render: l => l.status !== 'open' ? el('span', { class: 'muted' }, '已完结') : el('div', { class: 'row', style: 'gap:4px' },
+          canClose ? btn('销假', {
+            size: 'sm',
+            onClick: async () => {
+              if (!(await askConfirm('确认销假？', `${l.name}（${l.from_d} ~ ${l.to_d}）`))) return;
+              await api('/api/leave/close', { id: l.id });
+              toast('已销假', 'ok');
+              reload(true);
+            },
+          }) : null,
+          canAdd ? btn('改期', { size: 'sm', variant: 'outline', onClick: () => openEditLeave(l) }) : null,
+          canAdd ? btn('撤销', {
+            size: 'sm', variant: 'destructive-outline',
+            onClick: async () => {
+              if (!(await askConfirm('撤销误录请假？', `${l.name}（${l.from_d} ~ ${l.to_d}）`, { danger: true }))) return;
+              await api('/api/leave/delete', { id: l.id });
+              toast('已撤销', 'ok');
+              reload(true);
+            },
+          }) : null
+        ),
+      },
+    ],
+    emptyIcon: 'calendar-minus',
+    emptyTitle: '暂无匹配的请假记录',
+  });
+
+  function renderPills() {
+    qpHost.replaceChildren(quickPillsBar([
+      { key: 'all', label: '全部', count: allLeaves.length },
+      { key: 'open', label: '未销假', tone: 'warn', count: allLeaves.filter(l => l.status === 'open').length },
+      { key: 'overdue', label: '超期未销假', tone: 'danger', count: allLeaves.filter(l => l.overdue).length },
+      { key: 'closed', label: '已销假', tone: 'ok', count: allLeaves.filter(l => l.status === 'closed').length },
+    ], lvQuick, k => { lvQuick = k; renderLeaves(true); }));
+  }
+
+  function renderLeaves(resetPage = false) {
+    const rows = allLeaves.filter(l => {
+      if (lvQuick === 'open' && l.status !== 'open') return false;
+      if (lvQuick === 'overdue' && !l.overdue) return false;
+      if (lvQuick === 'closed' && l.status !== 'closed') return false;
+      if (lCls.value === '__none__' && l.class_name) return false;
+      if (lCls.value && lCls.value !== '__none__' && l.class_name !== lCls.value) return false;
+      return matchKw(lKw.value, l.name, l.class_name, l.reason, l.from_d, l.to_d, l.by_name, l.closed_by_name);
+    });
+    countMeta.textContent = `显示 ${rows.length} / ${allLeaves.length} 条`;
+    dt.setRows(rows, { resetPage });
+  }
+
+  async function reload(silent = false) {
     try {
-      const j = await api('/api/leaves');
+      const j = await api('/api/leaves', undefined, 'GET', { silent });
       allLeaves = j.leaves || [];
       fillSelect(lCls, '全部班级', [...new Set(allLeaves.map(l => l.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
-      renderLeaves();
-    } catch (e) {
-      leaveBody.replaceChildren(el('div', { class: 'text-danger' }, e.message));
-    }
+      renderPills();
+      renderLeaves(false);
+    } catch (e) { toast(e.message, 'err'); }
   }
 
-  lKw.addEventListener('input', renderLeaves);
-  [lSt, lCls, lSex].forEach(s => s.addEventListener('change', renderLeaves));
+  lKw.addEventListener('input', () => renderLeaves(true));
+  lCls.addEventListener('change', () => renderLeaves(true));
+  const unsub = onDataChange(['leaves', 'students'], () => reload(true));
+  state.cleanup = () => unsub();
 
   const addPanel = canAdd ? el('section', { class: 'panel stack-sm' },
-    el('h2', { class: 'panel-title' }, '登记请假'),
-    el('div', { class: 'row' },
-      pickStudent('搜索请假学生…', s => { selected = s; echo.textContent = `${s.name}（${s.class_name || '未分班'}）`; }),
-      el('span', { class: 'muted' }, '已选：', echo)
+    el('div', { class: 'row-between' },
+      el('h2', { class: 'panel-title' }, '登记请假'),
+      el('div', { class: 'row', style: 'gap:4px' },
+        btn('今天', { size: 'sm', variant: 'ghost', onClick: () => setSpan(0, 1) }),
+        btn('明天', { size: 'sm', variant: 'ghost', onClick: () => setSpan(1, 1) }),
+        btn('3 天', { size: 'sm', variant: 'ghost', onClick: () => setSpan(0, 3) }),
+        btn('7 天', { size: 'sm', variant: 'ghost', onClick: () => setSpan(0, 7) })
+      )
     ),
-    el('div', { class: 'row' }, from, el('span', { class: 'muted' }, '至'), to, reason,
+    el('div', { class: 'row' },
+      pickStudent('搜索请假学生…', s => { selected = s; echo.textContent = `${s.name}（${s.class_name || '未分班'}）`; }, { width: '280px' }),
+      el('span', { class: 'muted' }, '已选：', echo),
+      from, el('span', { class: 'muted' }, '至'), to, reason,
       btn('提交请假', {
         onClick: async () => {
           if (!selected) { toast('请先选择学生', 'warn'); return; }
-          if (!from.value || !to.value) { toast('请选择起止日期', 'warn'); return; }
-          if (to.value < from.value) { toast('结束日期不能早于开始日期', 'warn'); return; }
           try {
             await api('/api/leave/add', { student_id: selected.id, from: from.value, to: to.value, reason: reason.value.trim() });
             reason.value = '';
             toast('请假已登记', 'ok');
-            reload();
+            reload(true);
           } catch (e) { toast(e.message, 'err'); }
         },
       })
     ),
-    el('p', { class: 'field-hint', style: 'margin:0' }, '仅当请假区间覆盖今天时，学生状态会立即切换为「请假中」；未来日期请假不影响今日考勤。')
+    el('p', { class: 'field-hint', style: 'margin:0' }, '系统每日自动将进入请假区间的在训生同步为「请假中」；已过结束日仍未销假会标红提醒。')
   ) : null;
 
-  const listPanel = el('section', { class: 'panel' },
-    el('div', { class: 'panel-head' }, leaveTitle),
-    el('div', { class: 'filter-bar' },
-      lKw, lSt, lCls, lSex,
-      btn('重置', {
-        size: 'sm', variant: 'ghost',
-        onClick: () => { lKw.value = ''; lSt.value = ''; lCls.value = ''; lSex.value = ''; renderLeaves(); },
-      }),
-      lMeta
+  m.append(...[
+    pageHeader('请假销假', '支持快捷天数、改期、撤销误录与超期未销假红标提醒；重叠请假单自动拦截'),
+    addPanel,
+    el('section', { class: 'panel' },
+      qpHost,
+      el('div', { class: 'filter-bar' }, lKw, lCls, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => reload(false) }), countMeta),
+      dt.el
     ),
-    leaveBody
-  );
-
-  m.append(...[pageHeader('请假销假', '员工代学生登记请假与返校销假，同一学生日期重叠的未销假单会自动拦截'), addPanel, listPanel].filter(Boolean));
-  await reload();
+  ].filter(Boolean));
+  await reload(false);
 }

@@ -1,25 +1,30 @@
-// 应用入口：壳布局、分组侧栏、主题无损切换、命令面板与路由调度
-import { api, state, has, navigate } from './api.js?v=21';
-import { icon } from './icons.js?v=21';
-import { el, btn, $, $$, openCommandPalette, toast } from './ui.js?v=21';
-import { pageEnter, isSfxEnabled, toggleSfx } from './fx.js?v=21';
+// 应用入口：4 组可折叠侧栏、实时待办角标、SSE 状态指示、移动端底栏、命令面板与路由调度（零 innerHTML）
+import {
+  api, state, has, navigate, applySettings, connectEvents, disconnectEvents, onDataChange, fmtBytes,
+} from './api.js';
+import { icon } from './icons.js';
+import { el, btn, $, $$, openCommandPalette, openDialog, toast } from './ui.js';
+import { closeDrawer } from './drawer.js';
+import { openStudentDrawer } from './student_drawer.js';
+import { pageEnter, isSfxEnabled, toggleSfx } from './fx.js';
 
-import { renderLogin, renderChangePW } from './pages/auth.js?v=21';
-import { dash } from './pages/dash.js?v=21';
-import { students } from './pages/students.js?v=21';
-import { checkin } from './pages/checkin.js?v=21';
-import { fees } from './pages/fees.js?v=21';
-import { dorm } from './pages/dorm.js?v=21';
-import { supplies, books } from './pages/supplies_books.js?v=21';
-import { attendance, leaves } from './pages/attendance_leaves.js?v=21';
-import { scores, importStudents } from './pages/scores_import.js?v=21';
-import { departure } from './pages/departure.js?v=21';
-import { reports } from './pages/reports.js?v=21';
-import { users, positions, audit } from './pages/admin.js?v=21';
+import { renderLogin, renderChangePW } from './pages/auth.js';
+import { dash } from './pages/dash.js';
+import { students } from './pages/students.js';
+import { checkin } from './pages/checkin.js';
+import { fees } from './pages/fees.js';
+import { dorm } from './pages/dorm.js';
+import { supplies, books } from './pages/supplies_books.js';
+import { attendance, leaves } from './pages/attendance_leaves.js';
+import { scores, importStudents } from './pages/scores_import.js';
+import { departure } from './pages/departure.js';
+import { reports } from './pages/reports.js';
+import { users, positions, audit } from './pages/admin.js';
+import { settings } from './pages/settings.js';
 
 const NAV_GROUPS = [
   {
-    group: '日常教务',
+    group: '接待与日常',
     items: [
       { key: 'dash', label: '概览', perm: null, ico: 'layout-dashboard', fn: dash },
       { key: 'checkin', label: '报到', perm: 'student.view', ico: 'scan-line', fn: checkin },
@@ -29,7 +34,7 @@ const NAV_GROUPS = [
     ],
   },
   {
-    group: '费用与后勤',
+    group: '费用与宿管',
     items: [
       { key: 'fees', label: '缴费', perm: 'fee.record', ico: 'wallet', fn: fees },
       { key: 'dorm', label: '宿舍', perm: 'dorm.assign', ico: 'bed-double', fn: dorm },
@@ -39,14 +44,20 @@ const NAV_GROUPS = [
     ],
   },
   {
-    group: '成绩与管理',
+    group: '教学与数据',
     items: [
       { key: 'scores', label: '成绩', perm: 'score.view', ico: 'clipboard-list', fn: scores },
       { key: 'import', label: '学生导入', perm: 'student.import', ico: 'file-spreadsheet', fn: importStudents },
       { key: 'reports', label: '报表', perm: 'report.view', ico: 'bar-chart-3', fn: reports },
+    ],
+  },
+  {
+    group: '系统管理',
+    items: [
       { key: 'users', label: '员工', perm: 'admin.users', ico: 'user-cog', fn: users },
       { key: 'positions', label: '岗位权限', perm: 'admin.positions', ico: 'shield-check', fn: positions },
       { key: 'audit', label: '审计日志', perm: 'audit.view', ico: 'scroll-text', fn: audit },
+      { key: 'settings', label: '系统设置', perm: null, system: true, ico: 'settings', fn: settings },
     ],
   },
 ];
@@ -54,12 +65,30 @@ const NAV_GROUPS = [
 const ALL_NAV = NAV_GROUPS.flatMap(g => g.items.map(it => ({ ...it, group: g.group })));
 const app = document.getElementById('app');
 
+let shellEl = null;
 let themeBtn = null;
 let sfxBtn = null;
 let sidebarEl = null;
 let scrimEl = null;
 let topbarEl = null;
+let sseDotEl = null;
+let sseLabelEl = null;
+let brandMarkEl = null;
+let brandNameEl = null;
+let brandSubEl = null;
+let avatarEl = null;
+let userNameEl = null;
+let badgeEls = new Map();
 let lastHash = '#dash';
+let activeRouteKey = '';
+let sidebarCollapsed = false;
+try { sidebarCollapsed = localStorage.getItem('lenen-sidebar') === '1'; } catch {}
+
+function canAccess(item) {
+  if (item.system && !(state.me && state.me.system)) return false;
+  if (item.perm && !has(item.perm)) return false;
+  return true;
+}
 
 function isDark() {
   return document.documentElement.classList.contains('dark');
@@ -78,57 +107,204 @@ function toggleTheme() {
   }
 }
 
-function setDrawer(open) {
+function toggleSidebar() {
+  sidebarCollapsed = !sidebarCollapsed;
+  try { localStorage.setItem('lenen-sidebar', sidebarCollapsed ? '1' : '0'); } catch {}
+  if (shellEl) shellEl.classList.toggle('is-collapsed', sidebarCollapsed);
+}
+
+function setNavDrawer(open) {
   if (!sidebarEl || !scrimEl) return;
   sidebarEl.classList.toggle('open', open);
   scrimEl.classList.toggle('on', open);
 }
 
 function permittedNav() {
-  return ALL_NAV.filter(n => !n.perm || has(n.perm));
+  return ALL_NAV.filter(canAccess);
+}
+
+function updateBranding(cfg = state.settings) {
+  const org = (cfg && cfg.org_name) || '乐恩教育';
+  const camp = (cfg && cfg.camp_name) || '报道管理系统';
+  if (brandMarkEl) brandMarkEl.textContent = org.slice(0, 1) || '乐';
+  if (brandNameEl) brandNameEl.textContent = org;
+  if (brandSubEl) brandSubEl.textContent = camp;
+}
+
+function updateUserDisplay() {
+  if (!state.me) return;
+  const initial = (state.me.name || state.me.username || '员').slice(0, 1);
+  if (avatarEl) avatarEl.textContent = initial;
+  if (userNameEl) userNameEl.textContent = state.me.name || state.me.username;
+}
+
+function openSelfRename() {
+  if (!state.me) return;
+  const inp = el('input', { class: 'input', value: state.me.name || '', maxlength: 50, placeholder: '输入真实姓名' });
+  openDialog({
+    title: '修改我的显示姓名',
+    description: `当前登录账号：${state.me.username}`,
+    content: el('div', { class: 'field' }, el('label', {}, '显示姓名'), inp),
+    actions: [
+      { label: '取消', variant: 'outline' },
+      {
+        label: '保存',
+        variant: 'primary',
+        onClick: async () => {
+          const v = inp.value.trim();
+          if (!v) { toast('姓名不能为空', 'warn'); return false; }
+          try {
+            const r = await api('/api/users/rename', { name: v });
+            state.me.name = r.name;
+            updateUserDisplay();
+            toast('显示姓名已更新', 'ok');
+          } catch (e) { toast(e.message, 'err'); return false; }
+        },
+      },
+    ],
+  });
+  setTimeout(() => { inp.focus(); inp.select(); }, 30);
+}
+
+function updateSseDot(st) {
+  if (!sseDotEl || !sseLabelEl) return;
+  sseDotEl.dataset.st = st || 'off';
+  const textMap = { on: '实时同步', connecting: '重连中', err: '同步断开', off: '离线' };
+  const tipMap = {
+    on: '多端实时同步已连接',
+    connecting: '正在建立多端实时同步连接…',
+    err: '实时同步已断开，点击重连',
+    off: '实时同步未连接',
+  };
+  sseLabelEl.textContent = textMap[st] || '离线';
+  sseDotEl.title = tipMap[st] || '';
+}
+
+function renderBadges(b = state.badges) {
+  const setOne = (key, count, cls = '') => {
+    const node = badgeEls.get(key);
+    if (!node) return;
+    const n = Number(count) || 0;
+    node.hidden = n <= 0;
+    node.textContent = n > 99 ? '99+' : String(n);
+    node.className = cls ? `nav-badge ${cls}` : 'nav-badge';
+  };
+  setOne('checkin', b.checkin, '');
+  setOne('dorm', b.dormReady, 'is-info');
+  setOne('leaves', b.leaves, (b.overdueLeaves || 0) > 0 ? 'is-danger' : '');
+  setOne('departure', b.departing, '');
+  setOne('users', b.pendingUsers, 'is-danger');
+}
+
+let badgeTimer = null;
+function scheduleRefreshBadges(immediate = false) {
+  if (!state.me || state.me.must_change) return;
+  const run = async () => {
+    badgeTimer = null;
+    if (!state.me || state.me.must_change) return;
+    try {
+      const b = await api('/api/badges', undefined, 'GET', { silent: true });
+      state.badges = b || {};
+      renderBadges(state.badges);
+    } catch {}
+  };
+  clearTimeout(badgeTimer);
+  if (immediate) run();
+  else badgeTimer = setTimeout(run, 350);
+}
+
+function buildQuickActions() {
+  const list = [];
+  if (has('student.edit')) list.push({ ico: 'scan-line', label: '打开刷卡报到工作台', keywords: 'baodao checkin', hint: '5步流水线', run: () => navigate('#checkin') });
+  if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏门禁打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
+  if (has('dorm.assign')) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
+  if (has('report.view')) list.push({ ico: 'receipt', label: '查看收银日结对账', keywords: 'reconcile duizhang fee', run: () => navigate('#reports', { tab: 'reconcile' }) });
+  list.push({
+    ico: isDark() ? 'sun' : 'moon',
+    label: isDark() ? '切换到亮色主题' : '切换到暗色主题',
+    keywords: 'theme dark light zhuti',
+    run: () => toggleTheme(),
+  });
+  if (state.me && state.me.system) {
+    list.push({
+      ico: 'database',
+      label: '立即创建数据库热备份',
+      keywords: 'backup beifen db',
+      run: async () => {
+        try {
+          const r = await api('/api/backups/create', {});
+          toast(`备份已生成：${r.name}（${fmtBytes(r.size)}）`, 'ok');
+        } catch (e) { toast(e.message, 'err'); }
+      },
+    });
+  }
+  return list;
 }
 
 function runCommandPalette() {
   if (!state.me || state.me.must_change) return;
   openCommandPalette(
     permittedNav(),
-    (key) => { setDrawer(false); navigate('#' + key); },
+    (key) => { setNavDrawer(false); navigate('#' + key); },
     (stu) => {
-      setDrawer(false);
-      sessionStorage.setItem('open_student_id', String(stu.id));
-      navigate('#students');
-    }
+      setNavDrawer(false);
+      openStudentDrawer(stu.id);
+    },
+    buildQuickActions()
   );
 }
 
 function buildLayout() {
+  badgeEls = new Map();
   const navNodes = [];
   for (const g of NAV_GROUPS) {
-    const visible = g.items.filter(n => !n.perm || has(n.perm));
+    const visible = g.items.filter(canAccess);
     if (!visible.length) continue;
     navNodes.push(el('div', { class: 'nav-group' },
       el('div', { class: 'nav-group-label' }, g.group),
-      ...visible.map(n => el('a', {
-        href: '#' + n.key,
-        class: 'nav-link',
-        'data-k': n.key,
-        onclick: () => setDrawer(false),
-      }, icon(n.ico, 16), el('span', {}, n.label)))
+      ...visible.map(n => {
+        const badge = el('span', { class: 'nav-badge', hidden: true });
+        badgeEls.set(n.key, badge);
+        return el('a', {
+          href: '#' + n.key,
+          class: 'nav-link',
+          'data-k': n.key,
+          title: n.label,
+          onclick: () => setNavDrawer(false),
+        }, icon(n.ico, 16), el('span', { class: 'nav-label' }, n.label), badge);
+      })
     ));
   }
 
-  const initial = (state.me.name || state.me.username || '员').slice(0, 1);
+  brandMarkEl = el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '乐');
+  brandNameEl = el('div', { class: 'brand-name' }, '乐恩教育');
+  brandSubEl = el('div', { class: 'brand-sub' }, '报道管理系统');
+  avatarEl = el('div', { class: 'avatar', 'aria-hidden': 'true' }, '');
+  userNameEl = el('button', {
+    type: 'button',
+    class: 'user-name',
+    style: 'border:0;background:transparent;padding:0;text-align:left;cursor:pointer;color:inherit;font:inherit;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+    title: '点击修改我的显示姓名',
+    onclick: openSelfRename,
+  }, '');
+
   sidebarEl = el('aside', { class: 'app-sidebar', 'aria-label': '主导航' },
     el('div', { class: 'brand' },
-      el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '乐'),
-      el('span', { class: 'brand-name' }, '乐恩报道管理')
+      el('div', { class: 'brand-left' },
+        brandMarkEl,
+        el('div', { class: 'brand-text', style: 'min-width:0' }, brandNameEl, brandSubEl)
+      ),
+      el('button', {
+        type: 'button', class: 'btn brand-collapse', 'data-variant': 'ghost', 'data-size': 'icon-sm',
+        title: '收起侧栏', 'aria-label': '收起侧栏', onclick: toggleSidebar,
+      }, icon('panel-left-close', 16))
     ),
     el('nav', { class: 'nav-scroll' }, ...navNodes),
     el('div', { class: 'user-box' },
       el('div', { class: 'user-meta' },
-        el('div', { class: 'avatar', 'aria-hidden': 'true' }, initial),
-        el('div', { style: 'min-width:0' },
-          el('div', { class: 'user-name' }, state.me.name),
+        avatarEl,
+        el('div', { class: 'user-text', style: 'min-width:0' },
+          userNameEl,
           el('div', { class: 'user-role' }, state.me.position || '未分配岗位')
         )
       ),
@@ -138,6 +314,8 @@ function buildLayout() {
           size: 'sm', variant: 'ghost', iconName: 'log-out',
           onClick: async () => {
             try { await api('/api/logout', {}); } catch {}
+            disconnectEvents();
+            closeDrawer();
             state.me = null;
             showLogin();
           },
@@ -146,7 +324,18 @@ function buildLayout() {
     )
   );
 
-  scrimEl = el('div', { class: 'scrim', onclick: () => setDrawer(false) });
+  scrimEl = el('div', { class: 'scrim', onclick: () => setNavDrawer(false) });
+
+  sseLabelEl = el('span', { class: 'sse-label' }, '离线');
+  sseDotEl = el('button', {
+    type: 'button',
+    class: 'sse-dot',
+    'data-st': state.sseStatus || 'off',
+    onclick: () => {
+      if (state.sseStatus === 'err' || state.sseStatus === 'off') connectEvents();
+      scheduleRefreshBadges(true);
+    },
+  }, el('i', { 'aria-hidden': 'true' }), sseLabelEl);
 
   const sfxLabel = () => (isSfxEnabled() ? '关闭刷卡提示音' : '开启刷卡提示音');
   sfxBtn = el('button', {
@@ -172,21 +361,54 @@ function buildLayout() {
     el('div', { class: 'topbar-left' },
       el('button', {
         type: 'button', class: 'btn menu-btn', 'data-variant': 'outline', 'data-size': 'icon',
-        'aria-label': '打开导航菜单', onclick: () => setDrawer(true),
+        'aria-label': '打开导航菜单', onclick: () => setNavDrawer(true),
       }, icon('menu', 18)),
+      el('button', {
+        type: 'button', class: 'btn sidebar-expand', 'data-variant': 'ghost', 'data-size': 'icon',
+        title: '展开侧栏', 'aria-label': '展开侧栏', onclick: toggleSidebar,
+      }, icon('panel-left-open', 17)),
       el('button', { type: 'button', class: 'cmd-trigger', onclick: runCommandPalette },
-        icon('search', 15), el('span', {}, '快速跳转或搜索学生…'), el('kbd', {}, 'Ctrl K')
+        icon('search', 15), el('span', {}, '快速跳转或搜索学生/宿舍…'), el('kbd', {}, 'Ctrl K')
       )
     ),
     el('div', { class: 'topbar-right' },
+      sseDotEl,
       state.version ? el('span', { class: 'ver-label num' }, 'v' + state.version) : null,
       sfxBtn,
       themeBtn
     )
   );
 
+  // 移动端底部 4+1 快捷栏
+  const preferredMob = ['dash', 'checkin', 'attendance', 'dorm', 'students', 'fees', 'leaves', 'reports'];
+  const mobItems = [];
+  for (const key of preferredMob) {
+    if (mobItems.length >= 4) break;
+    const it = ALL_NAV.find(x => x.key === key && canAccess(x));
+    if (it) mobItems.push(it);
+  }
+  const mobNav = el('nav', { class: 'mob-nav no-print', 'aria-label': '快捷导航' },
+    ...mobItems.map(it => el('a', {
+      href: '#' + it.key,
+      class: 'mob-nav-btn',
+      'data-k': it.key,
+      onclick: () => setNavDrawer(false),
+    }, icon(it.ico, 18), el('span', {}, it.label.slice(0, 2)))),
+    el('button', {
+      type: 'button', class: 'mob-nav-btn', onclick: () => setNavDrawer(true),
+    }, icon('menu', 18), el('span', {}, '更多'))
+  );
+
   const main = el('main', { class: 'main', id: 'main', tabindex: '-1' });
-  app.replaceChildren(el('div', { class: 'shell' }, sidebarEl, scrimEl, el('div', { class: 'workspace' }, topbarEl, main)));
+  shellEl = el('div', { class: sidebarCollapsed ? 'shell is-collapsed' : 'shell' },
+    sidebarEl, scrimEl, el('div', { class: 'workspace' }, topbarEl, main), mobNav
+  );
+  app.replaceChildren(shellEl);
+
+  updateBranding();
+  updateUserDisplay();
+  updateSseDot(state.sseStatus);
+  renderBadges();
 }
 
 function runCleanup() {
@@ -198,11 +420,16 @@ function runCleanup() {
 
 function openChangePW(first) {
   runCleanup();
+  closeDrawer();
+  if (first) disconnectEvents();
+  activeRouteKey = '';
   const returnTo = lastHash || '#dash';
   renderChangePW(app, first, {
     onToggleTheme: toggleTheme,
     onDone: () => {
       buildLayout();
+      connectEvents();
+      scheduleRefreshBadges(true);
       if (location.hash === '#pw' || !location.hash) navigate('#dash');
       else route();
     },
@@ -217,25 +444,29 @@ let routeSeq = 0;
 async function route() {
   if (!state.me) { showLogin(); return; }
   if (state.me.must_change) { openChangePW(true); return; }
-  runCleanup();
 
   const rawHash = location.hash || '#dash';
-  const k = rawHash.slice(1).split('?')[0];
+  const k = rawHash.slice(1).split('?')[0] || 'dash';
   if (k === 'pw') { openChangePW(false); return; }
 
   const def = ALL_NAV.find(n => n.key === k);
   if (!def) { navigate('#dash'); return; }
+
+  const switchedPage = activeRouteKey !== k;
+  runCleanup();
+  if (switchedPage) closeDrawer();
+  activeRouteKey = k;
   lastHash = '#' + k;
 
   if (!$('#main')) buildLayout();
-  $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.k === k));
+  $$('.nav-link, .mob-nav-btn[data-k]').forEach(a => a.classList.toggle('active', a.dataset.k === k));
 
   const main = $('#main');
   main.replaceChildren();
-  if (def.perm && !has(def.perm)) {
+  if (!canAccess(def)) {
     main.append(el('section', { class: 'panel' },
       el('h1', { class: 'panel-title' }, '暂无页面权限'),
-      el('p', { class: 'muted' }, '当前岗位未分配该功能权限，如需使用请联系校长。')
+      el('p', { class: 'muted' }, def.system ? '该页面仅限校长系统账号访问。' : '当前岗位未分配该功能权限，如需使用请联系校长。')
     ));
     return;
   }
@@ -253,7 +484,12 @@ async function route() {
 
 function showLogin() {
   runCleanup();
-  sidebarEl = null; scrimEl = null; topbarEl = null; themeBtn = null; sfxBtn = null;
+  closeDrawer();
+  disconnectEvents();
+  activeRouteKey = '';
+  shellEl = null; sidebarEl = null; scrimEl = null; topbarEl = null; themeBtn = null; sfxBtn = null;
+  sseDotEl = null; sseLabelEl = null; brandMarkEl = null; brandNameEl = null; brandSubEl = null;
+  avatarEl = null; userNameEl = null; badgeEls.clear();
   renderLogin(app, {
     onToggleTheme: toggleTheme,
     onSuccess: () => afterLogin(),
@@ -264,20 +500,37 @@ function afterLogin() {
   if (!state.me) { showLogin(); return; }
   if (state.me.must_change) { openChangePW(true); return; }
   buildLayout();
+  connectEvents();
+  scheduleRefreshBadges(true);
   if (!location.hash || location.hash === '#' || location.hash === '#reg' || location.hash === '#pw') {
     history.replaceState(null, '', '#dash');
   }
   route();
 }
 
-state.onNavigate = route;
+state.openStudentDrawer = openStudentDrawer;
+state.onNavigate = () => route();
+state.onSseStatus = updateSseDot;
+state.onBranding = updateBranding;
+state.onUserUpdated = updateUserDisplay;
+state.refreshBadges = () => scheduleRefreshBadges(false);
 state.onUnauthorized = () => {
+  disconnectEvents();
+  closeDrawer();
   state.me = null;
   toast('登录已过期，请重新登录', 'warn');
   showLogin();
 };
 
-window.addEventListener('hashchange', route);
+onDataChange(['settings'], async () => {
+  if (!state.me || state.me.must_change) return;
+  try {
+    const r = await api('/api/settings', undefined, 'GET', { silent: true });
+    if (r && r.settings) applySettings(r.settings);
+  } catch {}
+});
+
+window.addEventListener('hashchange', () => route());
 window.addEventListener('scroll', () => {
   if (topbarEl) topbarEl.classList.toggle('scrolled', window.scrollY > 4);
 }, { passive: true });
@@ -286,7 +539,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     runCommandPalette();
   } else if (e.key === 'Escape') {
-    setDrawer(false);
+    setNavDrawer(false);
   }
 });
 window.addEventListener('unhandledrejection', (e) => {
@@ -297,6 +550,7 @@ async function boot() {
   try {
     const j = await api('/api/me');
     state.version = j.version || '';
+    if (j.settings) applySettings(j.settings);
     state.me = j.user || null;
     if (state.me) afterLogin();
     else showLogin();

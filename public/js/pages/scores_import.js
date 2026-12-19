@@ -1,7 +1,14 @@
-// 成绩管理与学生批量导入页面
-import { api, has, downloadFile, readFileB64 } from '../api.js?v=21';
-import { el, btn, pageHeader, emptyState, toast, fillSelect, opText, matchKw } from '../ui.js?v=21';
-import { celebrate } from '../fx.js?v=21';
+// 成绩管理（多科目宽表导入 + 统计条 + 总分视图 + 手动补录）与可视化 3 步学生导入向导
+import { api, state, has, downloadFile, downloadCsvRows, readFileB64, onDataChange } from '../api.js';
+import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl } from '../ui.js';
+import { createDataTable, densityButton } from '../table.js';
+import { celebrate } from '../fx.js';
+
+function excelCol(idx) {
+  let s = '', n = idx + 1;
+  while (n > 0) { s = String.fromCharCode(65 + (n - 1) % 26) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
 
 function bindDropzone(zone, fileInput, onFile) {
   ['dragenter', 'dragover'].forEach(ev => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add('drag'); }));
@@ -10,224 +17,416 @@ function bindDropzone(zone, fileInput, onFile) {
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (f) onFile(f);
   });
-  fileInput.addEventListener('change', () => {
-    if (fileInput.files[0]) onFile(fileInput.files[0]);
-  });
+  fileInput.addEventListener('change', () => { if (fileInput.files[0]) onFile(fileInput.files[0]); });
 }
 
+function previewTable(headers, sampleRows) {
+  return el('div', { class: 'table-wrap', style: 'max-height:220px' }, el('table', { class: 'tbl' },
+    el('thead', {}, el('tr', {}, ...headers.map((h, i) => el('th', { class: 'nowrap' }, `${excelCol(i)} · ${h || '(空)'}`)))),
+    el('tbody', {}, sampleRows.slice(0, 6).map(r => el('tr', {}, ...headers.map((_, i) => el('td', { class: 'num muted nowrap' }, r[i] ?? '')))))
+  ));
+}
+
+function colSelect(headers, autoIdx, allowNone = false) {
+  return el('select', { class: 'select select-sm' },
+    allowNone ? el('option', { value: '-1', selected: autoIdx < 0 }, '（不导入此列）') : el('option', { value: '-1', selected: autoIdx < 0 }, '请选择列…'),
+    ...headers.map((h, i) => el('option', { value: String(i), selected: i === autoIdx }, `${excelCol(i)} 列 · ${h || '(空表头)'}`))
+  );
+}
+
+/* ---- 学生批量导入：可视化 3 步向导 ---- */
+export async function importStudents(m) {
+  const stepBar = el('div', { class: 'stepper' });
+  const stage = el('section', { class: 'panel stack' });
+  let chosen = null; // { name, size, b64, preview }
+
+  function renderStep(n) {
+    stepBar.replaceChildren(
+      ...['上传表格文件', '列映射与预校验', '导入结果'].map((t, i) =>
+        el('div', { class: `step-btn ${i + 1 === n ? 'is-active' : (i + 1 < n ? 'is-done' : '')}` },
+          el('span', { class: 'step-num' }, i + 1 < n ? '✓' : String(i + 1)),
+          el('span', {}, t)
+        )
+      )
+    );
+  }
+
+  function showStep1() {
+    renderStep(1);
+    const fi = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only' });
+    const label = el('span', { class: 'muted' }, '将 .xlsx / .csv / .txt 拖到此处，或点击选择（自动识别表头与 GBK 编码）');
+    const zone = el('div', { class: 'dropzone' }, label, el('div', { class: 'row' }, fi, btn('选择文件', { iconName: 'upload', onClick: () => fi.click() })));
+    bindDropzone(zone, fi, async (f) => {
+      label.textContent = `正在解析 ${f.name}…`;
+      try {
+        const b64 = await readFileB64(f);
+        const preview = await api('/api/students/import/preview', { filename: f.name, b64 });
+        chosen = { name: f.name, size: f.size, b64, preview };
+        showStep2();
+      } catch (e) {
+        label.textContent = '解析失败：' + e.message;
+        toast(e.message, 'err');
+      }
+    });
+    stage.replaceChildren(
+      zone,
+      el('p', { class: 'field-hint', style: 'margin:0' }, '无需担心列顺序不一致，下一步支持可视化下拉映射与导入前预校验；也可先点击右上角下载标准模板。')
+    );
+  }
+
+  function showStep2() {
+    renderStep(2);
+    const { headers, sampleRows, totalRows, autoMap } = chosen.preview;
+    const sId = colSelect(headers, autoMap.idcard, false);
+    const sName = colSelect(headers, autoMap.name, false);
+    const sPhone = colSelect(headers, autoMap.phone, true);
+    const sCls = colSelect(headers, autoMap.class_name, true);
+    const dupSel = el('select', { class: 'select select-sm' },
+      el('option', { value: 'skip' }, '重复身份证：跳过并提示'),
+      el('option', { value: 'update' }, '重复身份证：更新手机和班级')
+    );
+    const dryBox = el('div');
+
+    const getMap = () => ({
+      idcard: Number(sId.value), name: Number(sName.value),
+      phone: Number(sPhone.value), class_name: Number(sCls.value),
+    });
+
+    async function run(dryRun) {
+      const mp = getMap();
+      if (mp.idcard < 0 || mp.name < 0) { toast('请先指定「身份证号」和「姓名」列', 'warn'); return; }
+      dryBox.replaceChildren(el('p', { class: 'muted' }, dryRun ? '正在预校验全部数据行…' : '正在正式写入数据库…'));
+      try {
+        const r = await api('/api/students/import', {
+          filename: chosen.name, b64: chosen.b64, map: mp, dup_mode: dupSel.value, dry_run: dryRun,
+        });
+        if (!dryRun) {
+          if (r.ok + (r.updated || 0) > 0 && !r.errors.length) celebrate();
+          showStep3(r);
+          return;
+        }
+        dryBox.replaceChildren(...[
+          el('div', { class: 'row', style: 'gap:8px;margin-bottom:8px' },
+            pill(`可新增 ${r.ok} 人`, 'ok'),
+            r.updated ? pill(`可更新 ${r.updated} 人`, 'info') : null,
+            r.errors.length ? pill(`错误 ${r.errors.length} 行`, 'danger') : pill('零错误', 'ok')
+          ),
+          ...r.errors.slice(0, 30).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)),
+          r.errors.length > 30 ? el('div', { class: 'muted' }, `…其余 ${r.errors.length - 30} 条错误可在导入后一键下载完整错误表`) : null,
+        ].filter(Boolean));
+      } catch (e) { dryBox.replaceChildren(el('div', { class: 'text-danger' }, e.message)); }
+    }
+
+    stage.replaceChildren(
+      el('div', { class: 'row-between' },
+        el('div', {}, el('strong', {}, `${chosen.name}`), el('span', { class: 'muted num', style: 'margin-left:8px' }, `共 ${totalRows} 行 · ${headers.length} 列`)),
+        btn('重选文件', { size: 'sm', variant: 'outline', onClick: showStep1 })
+      ),
+      el('div', { class: 'grid-3' },
+        el('div', { class: 'field' }, el('label', {}, '身份证号列（必填）'), sId),
+        el('div', { class: 'field' }, el('label', {}, '姓名列（必填）'), sName),
+        el('div', { class: 'field' }, el('label', {}, '手机号列（可选）'), sPhone),
+        el('div', { class: 'field' }, el('label', {}, '班级列（可选）'), sCls),
+        el('div', { class: 'field' }, el('label', {}, '重复处理策略'), dupSel)
+      ),
+      el('div', {}, el('div', { class: 'muted', style: 'margin-bottom:6px' }, '前 6 行数据预览'), previewTable(headers, sampleRows)),
+      el('div', { class: 'row', style: 'gap:8px' },
+        btn('先预校验（不入库）', { variant: 'outline', iconName: 'shield-check', onClick: () => run(true) }),
+        btn('确认正式导入', { iconName: 'check', onClick: () => run(false) })
+      ),
+      dryBox
+    );
+  }
+
+  function showStep3(r) {
+    renderStep(3);
+    stage.replaceChildren(...[
+      el('div', { class: 'row', style: 'gap:10px' },
+        pill(`成功新增 ${r.ok} 人`, 'ok'),
+        r.updated ? pill(`已更新 ${r.updated} 人`, 'info') : null,
+        r.errors.length ? pill(`跳过错误 ${r.errors.length} 行`, 'danger') : pill('全部导入成功', 'ok')
+      ),
+      r.errors.length ? el('div', { class: 'stack-sm' },
+        el('div', { class: 'row' },
+          btn('下载错误行 CSV（改完重导）', {
+            size: 'sm', variant: 'outline', iconName: 'download',
+            onClick: () => downloadCsvRows([r.errorHeaders || ['行号', '原因'], ...(r.errorRows || r.errors.map(x => [x.row, x.msg]))], '学生导入错误行.csv'),
+          })
+        ),
+        el('div', { style: 'max-height:240px;overflow-y:auto' },
+          ...r.errors.slice(0, 200).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)))
+      ) : null,
+      el('div', { class: 'row' }, btn('继续导入下一份', { variant: 'outline', onClick: showStep1 })),
+    ].filter(Boolean));
+  }
+
+  const tplBtn = el('a', { href: '/api/students/template', class: 'btn', 'data-variant': 'outline', style: 'text-decoration:none' }, '下载 Excel 模板');
+  m.append(
+    pageHeader('学生批量导入', '三步可视化向导：自动识别表头、下拉映射列、导入前预校验、支持更新已有记录与导出错误行', tplBtn),
+    stepBar,
+    stage
+  );
+  showStep1();
+}
+
+/* ---- 成绩管理 ---- */
 export async function scores(m) {
   const canImport = has('score.import');
   const canEdit = has('score.edit');
   const canExport = has('report.view') && has('report.export');
 
-  const listWrap = el('div');
   let activeExam = '';
+  let viewMode = 'detail'; // detail | total
+  let allExams = [];
+  let allRows = [];
+  let allStats = [];
 
-  async function reload(targetExam) {
-    const j = await api('/api/scores/list' + (targetExam ? '?exam=' + encodeURIComponent(targetExam) : ''));
-    const exams = j.exams || [];
-    activeExam = targetExam || j.exam || exams[0] || '';
+  const examSel = el('select', { class: 'select select-sm', 'aria-label': '选择考试' });
+  const statStrip = el('div', { class: 'stat-strip' });
+  const tblHost = el('div');
+  const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、班级、科目或经办人…' });
+  const subSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部科目'));
+  const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
+  const minInp = el('input', { type: 'number', class: 'input input-sm filter-num num', placeholder: '最低分' });
+  const maxInp = el('input', { type: 'number', class: 'input input-sm filter-num num', placeholder: '最高分' });
+  const countMeta = el('span', { class: 'filter-meta num' }, '');
 
-    const examSel = el('select', { class: 'select', 'aria-label': '选择考试' },
-      exams.length
-        ? exams.map(x => el('option', { value: x, selected: x === activeExam }, x))
-        : el('option', { value: '' }, '暂无考试')
-    );
-    const tblWrap = el('div');
-    const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索学生姓名、班级、科目或经办人…', 'aria-label': '搜索成绩' });
-    const subSel = el('select', { class: 'select select-sm', 'aria-label': '按科目筛选' }, el('option', { value: '' }, '全部科目'));
-    const clsSel = el('select', { class: 'select select-sm', 'aria-label': '按班级筛选' }, el('option', { value: '' }, '全部班级'));
-    const minInp = el('input', { type: 'number', class: 'input input-sm filter-num num', placeholder: '最低分', 'aria-label': '最低分' });
-    const maxInp = el('input', { type: 'number', class: 'input input-sm filter-num num', placeholder: '最高分', 'aria-label': '最高分' });
-    const countMeta = el('span', { class: 'filter-meta num' }, '');
-    let allRows = [];
-
-    function renderRows() {
-      const kw = kwInput.value;
-      const sv = subSel.value;
-      const cl = clsSel.value;
-      const minV = minInp.value === '' ? null : Number(minInp.value);
-      const maxV = maxInp.value === '' ? null : Number(maxInp.value);
-      const rows = allRows.filter(r => {
-        if (sv && r.subject !== sv) return false;
-        if (cl === '__none__' && r.class_name) return false;
-        if (cl && cl !== '__none__' && r.class_name !== cl) return false;
-        if (minV !== null && Number.isFinite(minV) && Number(r.value) < minV) return false;
-        if (maxV !== null && Number.isFinite(maxV) && Number(r.value) > maxV) return false;
-        return matchKw(kw, r.name, r.class_name, r.subject, r.by_name, r.by);
-      });
-      countMeta.textContent = allRows.length
-        ? (rows.length === allRows.length ? `共 ${allRows.length} 条` : `显示 ${rows.length} / ${allRows.length} 条`)
-        : '';
-      if (!rows.length) {
-        tblWrap.replaceChildren(emptyState(
-          'clipboard-list',
-          allRows.length ? '没有匹配的成绩记录' : '该考试暂无成绩',
-          allRows.length ? '尝试清空或调整筛选条件' : '你的数据范围内没有匹配记录'
-        ));
-        return;
-      }
-      tblWrap.replaceChildren(el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-        el('thead', {}, el('tr', {},
-          el('th', {}, '班级'), el('th', {}, '姓名'), el('th', {}, '科目'),
-          el('th', {}, '当前分数'), el('th', {}, '经办人'), canEdit ? el('th', {}, '修改分数') : null
-        )),
-        el('tbody', {}, rows.map(r => {
-          const inp = el('input', {
-            type: 'number', min: '0', max: '1000', step: '0.5',
-            value: r.value, class: 'input input-sm num', style: 'width:88px',
-            'aria-label': `${r.name} ${r.subject} 分数`,
-          });
-          const save = btn('保存', {
-            size: 'sm', variant: 'outline',
-            onClick: async () => {
-              try {
-                await api('/api/score/edit', { student_id: r.student_id, exam: r.exam, subject: r.subject, value: inp.value === '' ? '' : Number(inp.value) });
-                toast(`已将 ${r.name} ${r.subject} 改为 ${inp.value}`, 'ok');
-                loadRows(activeExam);
-              } catch (e) { toast(e.message, 'err'); }
-            },
-          });
-          return el('tr', {},
-            el('td', {}, r.class_name || el('span', { class: 'muted' }, '未分班')),
-            el('td', {}, el('strong', {}, r.name)),
-            el('td', {}, r.subject),
-            el('td', { class: 'num' }, el('strong', {}, String(r.value))),
-            el('td', { class: 'muted nowrap' }, opText(r)),
-            canEdit ? el('td', {}, el('div', { class: 'row', style: 'gap:6px' }, inp, save)) : null
-          );
-        }))
-      )));
-    }
-
-    async function loadRows(ex) {
-      activeExam = ex;
-      if (!ex) {
-        allRows = [];
-        countMeta.textContent = '';
-        tblWrap.replaceChildren(emptyState('clipboard-list', '暂无成绩记录', canImport ? '可在上方导入阅卷机导出的 Excel 或 CSV 成绩文件' : '等待教务导入成绩'));
-        return;
-      }
-      const rj = await api('/api/scores/list?exam=' + encodeURIComponent(ex));
-      allRows = rj.rows || [];
-      fillSelect(subSel, '全部科目', [...new Set(allRows.map(r => r.subject).filter(Boolean))].sort());
-      fillSelect(clsSel, '全部班级', [...new Set(allRows.map(r => r.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
-      renderRows();
-    }
-
-    examSel.addEventListener('change', () => loadRows(examSel.value));
-    [kwInput, minInp, maxInp].forEach(i => i.addEventListener('input', renderRows));
-    [subSel, clsSel].forEach(s => s.addEventListener('change', renderRows));
-
-    listWrap.replaceChildren(el('section', { class: 'panel' },
-      el('div', { class: 'panel-head' },
-        el('div', { class: 'row' }, el('h2', { class: 'panel-title' }, '成绩查询'), examSel),
-        canExport && exams.length ? btn('导出 CSV', {
-          size: 'sm', variant: 'outline', iconName: 'download',
-          onClick: async () => {
-            try {
-              await downloadFile(`/api/report/scores?format=csv&exam=${encodeURIComponent(activeExam)}`, `成绩总表_${activeExam}.csv`);
-              toast('已开始下载', 'ok');
-            } catch (e) { toast(e.message, 'err'); }
-          },
-        }) : null
+  function openManualAdd() {
+    let stu = null;
+    const echo = el('strong', {}, '未选择');
+    const exInp = el('input', { class: 'input', value: activeExam, placeholder: '考试名（如 摸底考）' });
+    const sbInp = el('input', { class: 'input', placeholder: '科目（如 英语）' });
+    const vlInp = el('input', { type: 'number', step: '0.5', min: '0', max: '1000', class: 'input num', placeholder: '分数' });
+    openDialog({
+      title: '单人补录 / 修改成绩',
+      content: el('div', { class: 'stack-sm' },
+        pickStudent('搜索学生…', s => { stu = s; echo.textContent = `${s.name}（${s.class_name || '未分班'}）`; }),
+        el('div', { class: 'muted' }, '已选：', echo),
+        el('div', { class: 'grid-3' },
+          el('div', { class: 'field' }, el('label', {}, '考试名'), exInp),
+          el('div', { class: 'field' }, el('label', {}, '科目'), sbInp),
+          el('div', { class: 'field' }, el('label', {}, '分数'), vlInp)
+        )
       ),
-      exams.length ? el('div', { class: 'filter-bar' },
-        kwInput, subSel, clsSel, minInp, maxInp,
-        btn('重置', {
-          size: 'sm', variant: 'ghost',
-          onClick: () => { kwInput.value = ''; subSel.value = ''; clsSel.value = ''; minInp.value = ''; maxInp.value = ''; renderRows(); },
-        }),
-        countMeta
-      ) : null,
-      tblWrap
-    ));
-    await loadRows(activeExam);
-  }
-
-  let importPanel = null;
-  if (canImport) {
-    const exam = el('input', { class: 'input', placeholder: '考试名（如 入学模考一）' });
-    const subject = el('input', { class: 'input', placeholder: '科目（如 行测）' });
-    const c1 = el('input', { class: 'input num', placeholder: '身份证列号（可空）', style: 'width:155px' });
-    const c2 = el('input', { class: 'input num', placeholder: '成绩列号（可空）', style: 'width:145px' });
-    const fileInput = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only' });
-    const pickedLabel = el('span', { class: 'muted' }, '未选择文件（支持拖拽 .xlsx / .csv，兼容 GBK）');
-    const rep = el('div');
-    let chosenFile = null;
-
-    const pickBtn = btn('选择文件', { variant: 'outline', iconName: 'upload', onClick: () => fileInput.click() });
-    const runBtn = btn('开始导入', {
-      onClick: async () => {
-        if (!chosenFile) { toast('请先选择文件', 'warn'); return; }
-        if (!exam.value.trim() || !subject.value.trim()) { toast('请填写考试名和科目', 'warn'); return; }
-        runBtn.disabled = true;
-        rep.replaceChildren(el('p', { class: 'muted' }, '正在导入成绩…'));
-        try {
-          const b64 = await readFileB64(chosenFile);
-          const j = await api('/api/scores/import', {
-            filename: chosenFile.name, b64,
-            exam: exam.value.trim(), subject: subject.value.trim(),
-            idcard_col: c1.value.trim(), value_col: c2.value.trim(),
-          });
-          if (j.ok > 0 && !j.errors.length) celebrate();
-          rep.replaceChildren(
-            el('p', { style: 'margin:0 0 6px' }, el('strong', {}, `成功导入 ${j.ok} 条 / 共 ${j.total} 行`)),
-            ...j.errors.slice(0, 100).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`))
-          );
-          await reload(j.exam);
-        } catch (e) { rep.replaceChildren(el('div', { class: 'text-danger' }, e.message)); }
-        finally { runBtn.disabled = false; }
-      },
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '保存成绩', variant: 'primary',
+          onClick: async () => {
+            if (!stu) { toast('请先选择学生', 'warn'); return false; }
+            try {
+              await api('/api/score/edit', { student_id: stu.id, exam: exInp.value.trim(), subject: sbInp.value.trim(), value: vlInp.value === '' ? '' : Number(vlInp.value) });
+              toast('成绩已保存', 'ok');
+              loadScores(exInp.value.trim());
+            } catch (e) { toast(e.message, 'err'); return false; }
+          },
+        },
+      ],
     });
-    const zone = el('div', { class: 'dropzone' }, pickedLabel, el('div', { class: 'row' }, fileInput, pickBtn, runBtn));
-    bindDropzone(zone, fileInput, (f) => { chosenFile = f; pickedLabel.textContent = `已选：${f.name}（${Math.max(1, Math.round(f.size / 1024))} KB）`; });
-
-    importPanel = el('section', { class: 'panel stack-sm' },
-      el('h2', { class: 'panel-title' }, '导入成绩'),
-      el('div', { class: 'row' }, exam, subject, c1, c2),
-      el('p', { class: 'field-hint', style: 'margin:0' }, '列号从 0 开始；留空时自动按表头查找「身份证号」与「成绩/分数」列。'),
-      zone,
-      rep
-    );
   }
 
-  m.append(...[pageHeader('成绩管理', '支持导入阅卷机导出的 Excel/CSV 成绩单，同科目重复导入会自动覆盖并写入审计'), importPanel, listWrap].filter(Boolean));
-  await reload();
-}
-
-export async function importStudents(m) {
-  const fileInput = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only' });
-  const pickedLabel = el('span', { class: 'muted' }, '将 .xlsx / .csv 文件拖到此处，或点击右侧选择（兼容 GBK 编码）');
-  const rep = el('div', { class: 'stack-sm' });
-  let chosenFile = null;
-
-  const pickBtn = btn('选择文件', { variant: 'outline', iconName: 'upload', onClick: () => fileInput.click() });
-  const runBtn = btn('开始导入', {
-    onClick: async () => {
-      if (!chosenFile) { toast('请先选择文件', 'warn'); return; }
-      runBtn.disabled = true;
-      rep.replaceChildren(el('p', { class: 'muted' }, '正在校验并导入…'));
-      try {
-        const b64 = await readFileB64(chosenFile);
-        const j = await api('/api/students/import', { filename: chosenFile.name, b64 });
-        if (j.ok > 0 && !j.errors.length) celebrate();
+  function openImportDialog() {
+    const body = el('div', { class: 'stack' });
+    let chosen = null;
+    const renderPick = () => {
+      const fi = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only' });
+      const lb = el('span', { class: 'muted' }, '拖入阅卷机导出的 .xlsx / .csv 成绩单（支持多科目宽表一次导入）');
+      const zone = el('div', { class: 'dropzone' }, lb, el('div', { class: 'row' }, fi, btn('选择文件', { iconName: 'upload', onClick: () => fi.click() })));
+      bindDropzone(zone, fi, async (f) => {
+        lb.textContent = `解析 ${f.name}…`;
+        try {
+          const b64 = await readFileB64(f);
+          const preview = await api('/api/scores/import/preview', { filename: f.name, b64 });
+          chosen = { name: f.name, b64, preview };
+          renderMap();
+        } catch (e) { lb.textContent = e.message; toast(e.message, 'err'); }
+      });
+      body.replaceChildren(zone);
+    };
+    const renderMap = () => {
+      const { headers, sampleRows, totalRows, autoIdCol } = chosen.preview;
+      const exInp = el('input', { class: 'input input-sm', value: activeExam, placeholder: '考试名（必填）' });
+      const idSel = colSelect(headers, autoIdCol, false);
+      const subChecks = headers.map((h, i) => {
+        const isGuess = i !== autoIdCol && h && !/^(姓名|名字|班级|学号|序号|性别|手机|电话|考号|总分|排名)$/.test(h);
+        const chk = el('input', { type: 'checkbox', checked: isGuess });
+        const nameInp = el('input', { class: 'input input-sm', value: h || `科目${i + 1}`, style: 'width:110px' });
+        return { i, chk, nameInp };
+      });
+      const rep = el('div', { class: 'stack-sm' });
+      const run = async (dryRun) => {
+        const subjects = subChecks.filter(x => x.chk.checked && x.i !== Number(idSel.value)).map(x => ({ col: x.i, subject: x.nameInp.value.trim() })).filter(x => x.subject);
+        if (!exInp.value.trim()) { toast('请填写考试名', 'warn'); return; }
+        if (Number(idSel.value) < 0) { toast('请选择身份证号列', 'warn'); return; }
+        if (!subjects.length) { toast('请至少勾选 1 个科目列', 'warn'); return; }
+        const r = await api('/api/scores/import', {
+          filename: chosen.name, b64: chosen.b64, exam: exInp.value.trim(),
+          idcard_col: Number(idSel.value), subjects, dry_run: dryRun,
+        });
+        if (!dryRun) {
+          if (r.ok > 0 && !r.errors.length) celebrate();
+          toast(`成功导入 ${r.ok} 条成绩`, 'ok');
+          loadScores(r.exam);
+        }
         rep.replaceChildren(
-          el('div', {}, el('strong', {}, `成功导入 ${j.ok} 人（文件共 ${j.total} 行${j.errors.length ? `，失败 ${j.errors.length} 行` : ''}）`)),
-          ...j.errors.slice(0, 200).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`))
+          el('div', { class: 'row', style: 'gap:8px' },
+            pill(`${dryRun ? '预计导入' : '已导入'} ${r.ok} 条`, 'ok'),
+            r.overwrites ? pill(`覆盖 ${r.overwrites} 条`, 'warn') : null,
+            r.errors.length ? pill(`错误 ${r.errors.length} 条`, 'danger') : pill('零错误', 'ok'),
+            r.errors.length ? btn('下载错误行', { size: 'sm', variant: 'outline', onClick: () => downloadCsvRows([r.errorHeaders || ['行号', '原因'], ...(r.errorRows || r.errors.map(x => [x.row, x.msg]))], '成绩导入错误.csv') }) : null
+          ),
+          ...r.errors.slice(0, 20).map(x => el('div', { class: 'text-danger', style: 'font-size:12px' }, `第 ${x.row} 行：${x.msg}`))
         );
-      } catch (e) { rep.replaceChildren(el('div', { class: 'text-danger' }, e.message)); }
-      finally { runBtn.disabled = false; }
-    },
-  });
+      };
+      body.replaceChildren(
+        el('div', { class: 'row-between' }, el('strong', {}, `${chosen.name}（${totalRows} 行）`), btn('重选文件', { size: 'sm', variant: 'outline', onClick: renderPick })),
+        el('div', { class: 'grid-2' },
+          el('div', { class: 'field' }, el('label', {}, '考试名'), exInp),
+          el('div', { class: 'field' }, el('label', {}, '身份证号列'), idSel)
+        ),
+        el('div', {},
+          el('div', { class: 'muted', style: 'margin-bottom:6px' }, '勾选要导入的科目列（支持一次多科宽表，可修改科目名）：'),
+          el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, ...subChecks.map(x => el('label', { class: 'chip', style: 'cursor:pointer' }, x.chk, el('span', { class: 'muted' }, excelCol(x.i)), x.nameInp)))
+        ),
+        previewTable(headers, sampleRows),
+        el('div', { class: 'row', style: 'gap:8px' },
+          btn('先预校验', { variant: 'outline', onClick: () => run(true) }),
+          btn('确认导入', { iconName: 'check', onClick: () => run(false) })
+        ),
+        rep
+      );
+    };
+    openDialog({ title: '可视化导入成绩（支持多科目）', size: 'lg', content: body, actions: [{ label: '关闭', variant: 'outline' }] });
+    renderPick();
+  }
 
-  const zone = el('div', { class: 'dropzone' }, pickedLabel, el('div', { class: 'row' }, fileInput, pickBtn, runBtn));
-  bindDropzone(zone, fileInput, (f) => { chosenFile = f; pickedLabel.textContent = `已选：${f.name}（${Math.max(1, Math.round(f.size / 1024))} KB）`; });
+  function renderTable() {
+    if (!activeExam || !allRows.length) {
+      tblHost.replaceChildren(emptyState('clipboard-list', allExams.length ? '该考试暂无成绩' : '暂无成绩记录', canImport ? '点击右上角「导入成绩」支持多科目一键导入' : ''));
+      countMeta.textContent = '';
+      return;
+    }
+    const minV = minInp.value === '' ? null : Number(minInp.value);
+    const maxV = maxInp.value === '' ? null : Number(maxInp.value);
 
-  const tplBtn = el('a', { href: '/api/students/template', class: 'btn', 'data-variant': 'outline', style: 'text-decoration:none' }, '下载 Excel 模板');
+    if (viewMode === 'total') {
+      const subs = [...new Set(allRows.map(r => r.subject))].sort();
+      const map = new Map();
+      for (const r of allRows) {
+        let row = map.get(r.student_id);
+        if (!row) { row = { student_id: r.student_id, name: r.name, class_name: r.class_name, total: 0, count: 0, map: {} }; map.set(r.student_id, row); }
+        row.map[r.subject] = Number(r.value);
+        row.total += Number(r.value) || 0;
+        row.count += 1;
+      }
+      const list = [...map.values()].map(x => ({ ...x, total: Math.round(x.total * 100) / 100 }))
+        .sort((a, b) => b.total - a.total)
+        .map((x, i) => ({ ...x, rank: i + 1 }))
+        .filter(x => {
+          if (clsSel.value === '__none__' && x.class_name) return false;
+          if (clsSel.value && clsSel.value !== '__none__' && x.class_name !== clsSel.value) return false;
+          if (minV !== null && x.total < minV) return false;
+          if (maxV !== null && x.total > maxV) return false;
+          return matchKw(kwInput.value, x.name, x.class_name);
+        });
+      countMeta.textContent = `共 ${list.length} 人（按总分降序）`;
+      const dt = createDataTable({
+        rowId: x => x.student_id,
+        columns: [
+          { key: 'rank', label: '名次', sortable: true, class: 'num' },
+          { key: 'class_name', label: '班级', sortable: true, render: x => x.class_name || '未分班' },
+          { key: 'name', label: '姓名', sortable: true, render: x => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(x.student_id, { tab: 'scores' }) }, x.name) },
+          ...subs.map(sb => ({ key: 's_' + sb, label: sb, sortable: true, align: 'right', class: 'num', sortVal: x => x.map[sb] ?? -1, render: x => x.map[sb] !== undefined ? String(x.map[sb]) : '—' })),
+          { key: 'total', label: '总分', sortable: true, align: 'right', class: 'num', render: x => el('strong', {}, String(x.total)) },
+        ],
+      });
+      dt.setRows(list);
+      tblHost.replaceChildren(dt.el);
+      return;
+    }
+
+    const rows = allRows.filter(r => {
+      if (subSel.value && r.subject !== subSel.value) return false;
+      if (clsSel.value === '__none__' && r.class_name) return false;
+      if (clsSel.value && clsSel.value !== '__none__' && r.class_name !== clsSel.value) return false;
+      if (minV !== null && Number.isFinite(minV) && Number(r.value) < minV) return false;
+      if (maxV !== null && Number.isFinite(maxV) && Number(r.value) > maxV) return false;
+      return matchKw(kwInput.value, r.name, r.class_name, r.subject, r.by_name, r.by);
+    });
+    countMeta.textContent = `显示 ${rows.length} / ${allRows.length} 条`;
+    const dt = createDataTable({
+      rowId: r => `${r.student_id}-${r.subject}`,
+      columns: [
+        { key: 'class_name', label: '班级', sortable: true, render: r => r.class_name || '未分班' },
+        { key: 'name', label: '姓名', sortable: true, render: r => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(r.student_id, { tab: 'scores' }) }, r.name) },
+        { key: 'subject', label: '科目', sortable: true },
+        { key: 'value', label: '分数', sortable: true, align: 'right', class: 'num', render: r => el('strong', {}, String(r.value)) },
+        { key: 'by_name', label: '经办人', class: 'muted nowrap', render: r => opText(r) },
+        ...(canEdit ? [{
+          key: 'edit', label: '修改',
+          render: r => {
+            const inp = el('input', { type: 'number', min: '0', max: '1000', step: '0.5', value: String(r.value), class: 'input input-sm num', style: 'width:84px' });
+            return el('div', { class: 'row', style: 'gap:4px' }, inp, btn('保存', {
+              size: 'sm', variant: 'outline',
+              onClick: async () => {
+                await api('/api/score/edit', { student_id: r.student_id, exam: r.exam, subject: r.subject, value: Number(inp.value) });
+                toast('已保存', 'ok');
+                loadScores(activeExam, true);
+              },
+            }));
+          },
+        }] : []),
+      ],
+    });
+    dt.setRows(rows);
+    tblHost.replaceChildren(dt.el);
+  }
+
+  async function loadScores(targetExam, silent = false) {
+    const j = await api('/api/scores/list' + (targetExam ? '?exam=' + encodeURIComponent(targetExam) : ''), undefined, 'GET', { silent });
+    allExams = j.exams || [];
+    activeExam = targetExam || j.exam || allExams[0] || '';
+    allRows = j.rows || [];
+    allStats = j.stats || [];
+    examSel.replaceChildren(...(allExams.length ? allExams.map(x => el('option', { value: x, selected: x === activeExam }, x)) : [el('option', { value: '' }, '暂无考试')]));
+    fillSelect(subSel, '全部科目', [...new Set(allRows.map(r => r.subject).filter(Boolean))].sort());
+    fillSelect(clsSel, '全部班级', [...new Set(allRows.map(r => r.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
+    statStrip.replaceChildren(...allStats.map(st => el('div', { class: 'stat-tile' },
+      el('strong', { style: 'font-size:var(--text-sm)' }, st.subject),
+      el('div', { class: 'num', style: 'font-size:1.15rem;font-weight:700' }, `均 ${st.avg}`),
+      el('div', { class: 'muted num', style: 'font-size:12px' }, `高 ${st.max} · 低 ${st.min} · ${st.count} 人`)
+    )));
+    renderTable();
+  }
+
+  examSel.addEventListener('change', () => loadScores(examSel.value));
+  [kwInput, minInp, maxInp].forEach(i => i.addEventListener('input', renderTable));
+  [subSel, clsSel].forEach(s => s.addEventListener('change', renderTable));
+  const unsub = onDataChange(['scores'], () => loadScores(activeExam, true));
+  state.cleanup = () => unsub();
+
+  const viewSeg = segControl([
+    { value: 'detail', label: '单科明细' },
+    { value: 'total', label: '总分汇总排名' },
+  ], viewMode, v => { viewMode = v; renderTable(); }, 'seg-sm');
 
   m.append(
-    pageHeader('学生批量导入', '模板中身份证列已设为文本格式以防科学计数法截断；错误行逐条提示，不会静默跳过', tplBtn),
-    el('section', { class: 'panel stack' }, zone, rep)
+    pageHeader('成绩管理', '支持多科目宽表可视化导入、科目均分统计、总分汇总排名与单人补录改分', [
+      viewSeg,
+      canEdit ? btn('单人补录', { variant: 'outline', iconName: 'plus', onClick: openManualAdd }) : null,
+      canImport ? btn('导入成绩', { iconName: 'upload', onClick: openImportDialog }) : null,
+      canExport ? btn('导出 Excel', {
+        variant: 'outline', iconName: 'download',
+        onClick: () => activeExam && downloadFile(`/api/report/scores?format=xlsx&exam=${encodeURIComponent(activeExam)}`, `成绩_${activeExam}.xlsx`).catch(e => toast(e.message, 'err')),
+      }) : null,
+    ].filter(Boolean)),
+    el('div', { class: 'stack' },
+      statStrip,
+      el('section', { class: 'panel' },
+        el('div', { class: 'filter-bar' }, examSel, kwInput, subSel, clsSel, minInp, maxInp, densityButton(), countMeta),
+        tblHost
+      )
+    )
   );
+  await loadScores();
 }

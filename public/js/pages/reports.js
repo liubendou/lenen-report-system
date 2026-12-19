@@ -1,33 +1,44 @@
-// 统计报表与 CSV 导出（带 seq 竞态保护、成绩考试筛选与权限收敛）
-import { api, has, downloadFile, fmtDT, fmtMoney, todaySh } from '../api.js?v=21';
-import { el, btn, pageHeader, emptyState, skeletonRows, toast, opText, matchKw } from '../ui.js?v=21';
+// 统计报表：缴费汇总、收银日结对账、报到、宿舍、物资教材、成绩、缺勤（支持 Excel/CSV 导出与打印）
+import {
+  api, state, has, downloadFile, fmtDT, fmtMoney, todaySh, getHashParams, setHashParams,
+} from '../api.js';
+import { el, btn, pill, pageHeader, emptyState, skeletonRows, toast, opText, matchKw } from '../ui.js';
+import { printTableSheet } from '../print.js';
 
 export async function reports(m) {
   const canExport = has('report.export');
+  const hp = getHashParams();
   const tabs = [
     { key: 'fees', label: '缴费汇总', url: '/api/report/fees' },
+    { key: 'reconcile', label: '收银对账', url: '/api/report/reconcile' },
     { key: 'checkin', label: '报到情况', url: '/api/report/checkin' },
     { key: 'dorm', label: '宿舍占用', url: '/api/report/dorm' },
     { key: 'dorm-assign', label: '分宿名单', url: '/api/report/dorm-assign' },
+    { key: 'supplies', label: '物资教材统计', url: '/api/report/supplies' },
     ...(has('score.view') ? [{ key: 'scores', label: '成绩总表', url: '/api/report/scores' }] : []),
     { key: 'attendance', label: '缺勤名单', url: '/api/report/attendance' },
   ];
 
-  let cur = tabs[0];
+  const initKey = hp.get('tab') || '';
+  let cur = tabs.find(t => t.key === initKey) || tabs[0];
   let seq = 0;
-  let selectedExam = '';
+  let selectedExam = hp.get('exam') || '';
   let lastHeads = [];
   let lastRows = [];
+  let lastPayload = null;
 
-  const dateInput = el('input', { type: 'date', class: 'input input-sm', value: todaySh(), 'aria-label': '缺勤查询日期' });
-  const examSel = el('select', { class: 'select select-sm', 'aria-label': '筛选考试' }, el('option', { value: '' }, '全部考试'));
+  const dateInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('date') || todaySh(), style: 'width:150px', 'aria-label': '缺勤查询日期' });
+  const fromInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('from') || todaySh(), style: 'width:150px', 'aria-label': '开始日期' });
+  const toInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('to') || todaySh(), style: 'width:150px', 'aria-label': '结束日期' });
+  const examSel = el('select', { class: 'select select-sm', style: 'width:auto;min-width:150px', 'aria-label': '筛选考试' }, el('option', { value: '' }, '全部考试'));
   const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '筛选当前报表（支持空格多词）…', 'aria-label': '筛选报表' });
   const countMeta = el('span', { class: 'filter-meta num' }, '');
-  const filterBar = el('div', { class: 'row' });
+  const filterBar = el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' });
   const statWrap = el('div', { class: 'grid-kpi' });
+  const extraWrap = el('div');
   const tableWrap = el('div');
 
-  const tabBar = el('div', { class: 'seg-tabs', role: 'tablist', 'aria-label': '报表类别' },
+  const tabBar = el('div', { class: 'seg-tabs', role: 'tablist', 'aria-label': '报表类别', style: 'flex-wrap:wrap' },
     ...tabs.map(t => el('button', {
       type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(t.key === cur.key),
       'data-key': t.key,
@@ -35,47 +46,135 @@ export async function reports(m) {
     }, t.label))
   );
 
-  function buildUrl(t, isCsv) {
+  function buildUrl(t, fmt) {
     const qs = new URLSearchParams();
-    if (isCsv) qs.set('format', 'csv');
+    if (fmt) qs.set('format', fmt);
     if (t.key === 'attendance' && dateInput.value) qs.set('date', dateInput.value);
+    if (t.key === 'reconcile') {
+      if (fromInput.value) qs.set('from', fromInput.value);
+      if (toInput.value) qs.set('to', toInput.value);
+    }
     if (t.key === 'scores' && selectedExam) qs.set('exam', selectedExam);
     const s = qs.toString();
     return s ? `${t.url}?${s}` : t.url;
   }
 
+  function setRecRange(days) {
+    const end = todaySh();
+    if (days === 0) {
+      fromInput.value = end;
+      toInput.value = end;
+    } else if (days === 'month') {
+      fromInput.value = end.slice(0, 8) + '01';
+      toInput.value = end;
+    } else {
+      fromInput.value = todaySh(-days + 1);
+      toInput.value = end;
+    }
+    if (cur.key === 'reconcile') show(cur);
+  }
+
+  function renderSimpleTable(heads, rows, opts = {}) {
+    return el('div', { class: 'table-wrap is-sticky' }, el('table', { class: 'tbl' },
+      el('thead', {}, el('tr', {}, ...heads.map(h => el('th', {}, h)))),
+      el('tbody', {}, ...rows.map((r, ri) => el('tr', { class: opts.totalRow && ri === rows.length - 1 ? 'is-dirty' : '' },
+        ...r.map(c => el('td', { class: 'num nowrap' }, c && c.nodeType ? c : String(c ?? '')))
+      )))
+    ));
+  }
+
   async function show(t) {
     cur = t;
+    setHashParams({ tab: t.key === 'fees' ? '' : t.key });
     tabBar.querySelectorAll('.seg-tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.key === t.key)));
     filterBar.replaceChildren();
     if (t.key === 'attendance') filterBar.append(el('label', { class: 'muted' }, '日期：'), dateInput);
     if (t.key === 'scores') filterBar.append(el('label', { class: 'muted' }, '考试：'), examSel);
+    if (t.key === 'reconcile') {
+      filterBar.append(
+        el('label', { class: 'muted' }, '日期：'), fromInput, el('span', { class: 'muted' }, '至'), toInput,
+        btn('今天', { size: 'sm', variant: 'outline', onClick: () => setRecRange(0) }),
+        btn('近7天', { size: 'sm', variant: 'outline', onClick: () => setRecRange(7) }),
+        btn('本月', { size: 'sm', variant: 'outline', onClick: () => setRecRange('month') })
+      );
+    }
 
     const my = ++seq;
     tableWrap.replaceChildren(skeletonRows(4));
+    extraWrap.replaceChildren();
     statWrap.replaceChildren();
     statWrap.hidden = true;
 
     try {
-      const j = await api(buildUrl(t, false));
+      const j = await api(buildUrl(t, ''));
       if (my !== seq) return;
+      lastPayload = j;
       let heads = [];
       let rows = [];
       let stats = [];
 
       if (t.key === 'fees') {
+        const items = j.items || [];
+        const sumN = items.reduce((a, x) => a + (Number(x.paid_sum) || 0), 0);
+        const paidCnt = items.reduce((a, x) => a + (Number(x.paid_n) || 0), 0);
         heads = ['费用项目', '登记人数', '已缴人数', '已缴金额'];
-        rows = (j.items || []).map(x => [x.item, x.n, x.paid_n, fmtMoney(x.paid_sum)]);
-        stats = (j.byStatus || []).map(x => [x.status, x.n]);
+        rows = items.map(x => [x.item, x.n, x.paid_n, fmtMoney(x.paid_sum)]);
+        if (rows.length) rows.push(['合计', '', paidCnt, fmtMoney(sumN)]);
+        stats = [['已收总额', fmtMoney(sumN)], ...(j.byStatus || []).map(x => [x.status, x.n])];
+      } else if (t.key === 'reconcile') {
+        const logs = j.logs || [];
+        stats = [
+          ['实收合计', fmtMoney(j.totalIn)],
+          ['退押金合计', fmtMoney(j.totalRefund)],
+          ['净收入', fmtMoney(j.net)],
+          ['流水笔数', String(logs.length)],
+        ];
+        const mRows = (j.byMethod || []).map(x => [x.key, x.count, fmtMoney(x.in_sum), fmtMoney(x.refund_sum)]);
+        const oRows = (j.byOperator || []).map(x => [x.key, x.count, fmtMoney(x.in_sum), fmtMoney(x.refund_sum), fmtMoney((x.in_sum || 0) - (x.refund_sum || 0))]);
+        extraWrap.replaceChildren(el('div', { class: 'grid-2', style: 'margin-bottom:14px' },
+          el('section', { class: 'panel' },
+            el('h3', { class: 'panel-title', style: 'margin-bottom:10px' }, '按收款方式汇总'),
+            mRows.length ? renderSimpleTable(['方式', '笔数', '实收', '退还'], mRows) : emptyState('wallet', '该时段无收款方式记录')
+          ),
+          el('section', { class: 'panel' },
+            el('h3', { class: 'panel-title', style: 'margin-bottom:10px' }, '按经办人交班汇总'),
+            oRows.length ? renderSimpleTable(['经办人', '笔数', '实收', '退还', '净收'], oRows) : emptyState('users', '该时段无经办记录')
+          )
+        ));
+        heads = ['时间（北京时间）', '学生', '班级', '项目', '动作', '方式', '金额', '经办人'];
+        rows = logs.map(l => ({
+          raw: [fmtDT(l.at), l.name, l.class_name || '未分班', l.item, l.action, l.method || '未填', fmtMoney(l.amount), l.by_name || l.by || '—'],
+          cells: [
+            fmtDT(l.at),
+            el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(l.student_id, { tab: 'fees' }) }, l.name),
+            l.class_name || '未分班',
+            l.item,
+            String(l.action || '').startsWith('退还') ? pill(l.action, 'warn') : l.action,
+            l.method || '未填',
+            fmtMoney(l.amount),
+            l.by_name || l.by || '—',
+          ],
+        }));
       } else if (t.key === 'checkin') {
         heads = ['班级', '状态', '人数'];
         rows = (j.rows || []).map(r => [r.class_name || '未分班', r.status, r.n]);
       } else if (t.key === 'dorm') {
+        const list = j.rows || [];
+        const totalBeds = list.reduce((a, r) => a + (r.beds || 0), 0);
+        const usedBeds = list.reduce((a, r) => a + (r.used || 0), 0);
+        stats = [['总房间', list.length], ['总床位', totalBeds], ['已住', usedBeds], ['空床', Math.max(0, totalBeds - usedBeds)]];
         heads = ['楼栋', '楼层', '宿舍', '性别', '已住 / 床位', '状态'];
-        rows = (j.rows || []).map(r => [r.building, `${r.floor} 层`, r.room, r.sex, `${r.used} / ${r.beds}`, r.bad ? '坏' : '好']);
+        rows = list.map(r => [r.building, `${r.floor} 层`, r.room, r.sex, `${r.used} / ${r.beds}`, r.bad ? '坏' : '好']);
       } else if (t.key === 'dorm-assign') {
         heads = ['姓名', '性别', '班级', '手机号', '楼栋', '楼层', '宿舍号', '状态', '分配时间', '经办人'];
         rows = (j.rows || []).map(r => [r.name, r.sex, r.class_name || '未分班', r.phone || '', r.building, `${r.floor} 层`, r.room, r.status, fmtDT(r.at) || '—', opText(r)]);
+      } else if (t.key === 'supplies') {
+        stats = [['在营未离校学生', j.activeTotal || 0], ['物资品类', (j.supplies || []).length], ['教材品类', (j.books || []).length]];
+        heads = ['类别', '名称', '已领 / 已发人数', '总本数', '缺项人数', '已还人数', '未领人数'];
+        rows = [
+          ...(j.supplies || []).map(r => ['物资', r.name, r.got, '—', r.lack, r.ret, r.unissued]),
+          ...(j.books || []).map(r => ['教材', r.name, r.student_count, r.total_count, '—', '—', '—']),
+        ];
       } else if (t.key === 'scores') {
         const exams = j.exams || [];
         examSel.replaceChildren(el('option', { value: '' }, '全部考试'), ...exams.map(e => el('option', { value: e, selected: e === selectedExam }, e)));
@@ -104,9 +203,13 @@ export async function reports(m) {
     }
   }
 
+  function rowText(r) {
+    return Array.isArray(r) ? r : r.raw;
+  }
+
   function renderTable() {
     const filtered = kwInput.value.trim()
-      ? lastRows.filter(r => matchKw(kwInput.value, ...r))
+      ? lastRows.filter(r => matchKw(kwInput.value, ...rowText(r)))
       : lastRows;
     countMeta.textContent = lastRows.length
       ? (filtered.length === lastRows.length ? `共 ${lastRows.length} 条` : `显示 ${filtered.length} / ${lastRows.length} 条`)
@@ -119,31 +222,53 @@ export async function reports(m) {
       ));
       return;
     }
-    tableWrap.replaceChildren(el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-      el('thead', {}, el('tr', {}, lastHeads.map(h => el('th', {}, h)))),
-      el('tbody', {}, filtered.map(r => el('tr', {}, r.map(c => el('td', { class: 'num nowrap' }, String(c))))))
-    )));
+    const displayRows = filtered.map(r => (Array.isArray(r) ? r : r.cells));
+    tableWrap.replaceChildren(renderSimpleTable(lastHeads, displayRows, {
+      totalRow: cur.key === 'fees' && !kwInput.value.trim(),
+    }));
   }
 
   kwInput.addEventListener('input', renderTable);
   dateInput.addEventListener('change', () => { if (cur.key === 'attendance') show(cur); });
+  [fromInput, toInput].forEach(i => i.addEventListener('change', () => { if (cur.key === 'reconcile') show(cur); }));
   examSel.addEventListener('change', () => { selectedExam = examSel.value; if (cur.key === 'scores') show(cur); });
 
-  const exportBtn = canExport ? btn('导出当前 CSV', {
-    variant: 'outline', iconName: 'download',
-    onClick: async () => {
-      try {
-        const suffix = cur.key === 'attendance' ? `_${dateInput.value}` : (cur.key === 'scores' && selectedExam ? `_${selectedExam}` : '');
-        await downloadFile(buildUrl(cur, true), `${cur.label}${suffix}.csv`);
-        toast('已开始下载 CSV', 'ok');
-      } catch (e) { toast(e.message, 'err'); }
-    },
-  }) : null;
+  function fileSuffix() {
+    if (cur.key === 'attendance') return `_${dateInput.value}`;
+    if (cur.key === 'reconcile') return `_${fromInput.value}_${toInput.value}`;
+    if (cur.key === 'scores' && selectedExam) return `_${selectedExam}`;
+    return '';
+  }
+
+  async function doExport(fmt) {
+    try {
+      const ext = fmt === 'xlsx' ? 'xlsx' : 'csv';
+      await downloadFile(buildUrl(cur, fmt), `${cur.label}${fileSuffix()}.${ext}`);
+      toast(`已开始下载 ${ext.toUpperCase()}`, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  const headRight = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+    btn('打印', {
+      variant: 'outline', iconName: 'printer',
+      onClick: () => {
+        const filtered = kwInput.value.trim() ? lastRows.filter(r => matchKw(kwInput.value, ...rowText(r))) : lastRows;
+        if (!filtered.length) { toast('当前没有可打印的数据', 'warn'); return; }
+        const sub = cur.key === 'reconcile' && lastPayload
+          ? `日期：${lastPayload.from} 至 ${lastPayload.to} · 实收 ${fmtMoney(lastPayload.totalIn)} · 退押金 ${fmtMoney(lastPayload.totalRefund)} · 净收 ${fmtMoney(lastPayload.net)}`
+          : `导出条数：${filtered.length}`;
+        printTableSheet(cur.label, sub, lastHeads, filtered.map(rowText));
+      },
+    }),
+    canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'file-spreadsheet', onClick: () => doExport('xlsx') }) : null,
+    canExport ? btn('导出 CSV', { variant: 'ghost', iconName: 'download', onClick: () => doExport('csv') }) : null
+  );
 
   m.append(
-    pageHeader('统计报表', '所有报表按你的数据范围统计；支持表内关键词筛选与 CSV 导出（内置公式注入防护与 UTF-8 BOM）', exportBtn),
-    el('div', { class: 'row-between', style: 'margin-bottom:14px' }, tabBar, filterBar),
+    pageHeader('统计报表', '按当前账号数据范围统计；支持收银日结对账、表内多词筛选、Excel/CSV 导出与打印（内置公式注入防护）', headRight),
+    el('div', { class: 'stack-sm', style: 'margin-bottom:14px' }, tabBar, filterBar),
     el('div', { style: 'margin-bottom:14px' }, statWrap),
+    extraWrap,
     el('section', { class: 'panel' },
       el('div', { class: 'filter-bar' },
         kwInput,

@@ -6,8 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 
-const VERSION = '2.0.1';
-const GZ_CACHE = new Map(); // path -> { mtimeMs, size, gz, etag }
+const VERSION = '3.0.0';
+const ASSET_VER = '30';
+const ASSET_CACHE = new Map(); // path -> { mtimeMs, size, raw, gz, etag }
 const GZ_TYPES = new Set([
   'text/css',
   'text/javascript',
@@ -42,9 +43,10 @@ const INDEX_FILE = path.join(PUBLIC_DIR, 'index.html');
 
 const dbm = require('./lib/db');
 const A = require('./lib/auth');
+const events = require('./lib/events');
 const { PERMS, PERM_KEYS, GROUPS, maskIdcard } = require('./lib/perm');
 const { ApiError, isPlainObject } = require('./lib/util');
-const { parseSpreadsheet } = require('./lib/xlsxmini');
+const { parseSpreadsheet, toCsv, makeXlsx } = require('./lib/xlsxmini');
 
 dbm.init(DATA_DIR);
 const { q, audit } = dbm;
@@ -53,17 +55,36 @@ const D = {
   q,
   audit,
   ping: dbm.ping,
+  backupTo: dbm.backupTo,
+  getBackupKeep: dbm.getBackupKeep,
+  dataDir: DATA_DIR,
   auth: A,
   tx: dbm.tx,
+  events,
+  emit: events.emit,
   allPerms: PERM_KEYS,
   permList: PERMS,
   groups: GROUPS,
   parseSpreadsheet,
+  sendTable: (c, rows, baseName, sheetName = '数据', needPerm = 'report.export') => {
+    const fmt = String((c.query && c.query.format) || '').toLowerCase();
+    if (fmt !== 'csv' && fmt !== 'xlsx') return null;
+    if (needPerm && (!c.user || !c.user.perms.includes(needPerm))) {
+      throw new ApiError(403, `导出需要「${needPerm}」权限`);
+    }
+    if (fmt === 'xlsx') {
+      c.rawOut(200, makeXlsx(rows, sheetName), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', `${baseName}.xlsx`);
+    } else {
+      c.rawOut(200, toCsv(rows), 'text/csv; charset=utf-8', `${baseName}.csv`);
+    }
+    return { __done: true };
+  },
   version: VERSION,
+  assetVer: ASSET_VER,
 };
 
 const ROUTES = new Map();
-for (const mod of ['./lib/routes_core', './lib/routes_ops', './lib/routes_admin']) {
+for (const mod of ['./lib/routes_core', './lib/routes_ops', './lib/routes_admin', './lib/routes_settings']) {
   for (const r of require(mod)(D)) {
     const key = r.m + ' ' + r.p;
     if (ROUTES.has(key)) throw new Error('路由重复: ' + key);
@@ -219,6 +240,18 @@ const server = http.createServer(async (req, res) => {
         }
       }
       const route = ROUTES.get(req.method + ' ' + pathname);
+      if (req.method === 'GET' && pathname === '/api/events') {
+        const cookies = A.parseCookies(req);
+        const sid = cookies.lenen_sid || '';
+        const sess = A.getSession(sid);
+        const u = sess ? q.one('SELECT id, status, must_change FROM users WHERE id=?', sess.uid) : null;
+        if (!u || u.status !== 'active') throw new ApiError(401, '请先登录');
+        if (u.must_change) throw new ApiError(403, '请先修改初始密码');
+        if (!events.subscribe(req, res, u.id, VERSION)) {
+          throw new ApiError(503, '实时连接数已达上限，请稍后刷新');
+        }
+        return;
+      }
       if (!route) throw new ApiError(404, '接口不存在: ' + pathname);
 
       const cookies = A.parseCookies(req);
@@ -269,6 +302,8 @@ const server = http.createServer(async (req, res) => {
         query,
         sid,
         ip,
+        secure,
+        emit: events.emit,
         setCookie: (v) => res.setHeader('Set-Cookie', `lenen_sid=${v}; ${cookieFlags}; Max-Age=${A.SESSION_MS / 1000}`),
         clearCookie: () => res.setHeader('Set-Cookie', `lenen_sid=; ${cookieFlags}; Max-Age=0`),
         rawOut: (status, text, type, download, extraHeaders = {}) => {
@@ -332,38 +367,49 @@ const server = http.createServer(async (req, res) => {
 
     const type = isIndex ? MIME['.html'] : (MIME[path.extname(real).toLowerCase()] || 'application/octet-stream');
     const entryPage = isIndex || real === INDEX_FILE;
+    const isAppJs = !entryPage && real.startsWith(path.join(PUBLIC_DIR, 'js') + path.sep) && real.endsWith('.js');
     const hasVer = u.searchParams.has('v');
     const cacheCtl = entryPage
       ? 'no-cache'
       : (hasVer ? 'public, max-age=2592000, immutable' : 'public, max-age=3600');
-    const etag = `W/"${st.size}-${Math.trunc(st.mtimeMs)}"`;
 
-    const headers = { 'Content-Type': type, 'Cache-Control': cacheCtl, ETag: etag };
+    let asset = ASSET_CACHE.get(real);
+    if (!asset || asset.mtimeMs !== st.mtimeMs || asset.size !== st.size) {
+      let raw = fs.readFileSync(real);
+      if (entryPage) {
+        const html = raw.toString('utf8').replace(/\?v=(?:__V__|\d+)/g, `?v=${ASSET_VER}`);
+        raw = Buffer.from(html, 'utf8');
+      } else if (isAppJs) {
+        // 统一为 ES Module 相对导入与 /vendor/ 动态导入注入版本号，避免多文件手写 ?v=
+        const js = raw.toString('utf8').replace(
+          /(\bfrom\s*['"]|\bimport\s*\(\s*['"]|\bimport\s*['"])(\.\.?\/[^'"?]+\.(?:js|mjs)|\/vendor\/[^'"?]+\.(?:js|mjs))(?:\?v=[^'"]*)?(['"])/g,
+          `$1$2?v=${ASSET_VER}$3`
+        );
+        raw = Buffer.from(js, 'utf8');
+      }
+      const gz = (gzable(type) && raw.length > 1024) ? zlib.gzipSync(raw) : null;
+      const etag = `W/"${ASSET_VER}-${raw.length}-${Math.trunc(st.mtimeMs)}"`;
+      asset = { mtimeMs: st.mtimeMs, size: st.size, raw, gz, etag };
+      ASSET_CACHE.set(real, asset);
+      if (ASSET_CACHE.size > 120) ASSET_CACHE.delete(ASSET_CACHE.keys().next().value);
+    }
+
+    const headers = { 'Content-Type': type, 'Cache-Control': cacheCtl, ETag: asset.etag };
     if (entryPage) headers['Content-Security-Policy'] = CSP;
 
-    if (req.headers['if-none-match'] === etag) {
+    if (req.headers['if-none-match'] === asset.etag) {
       res.writeHead(304, headers);
       res.end();
       return;
     }
 
-    let body;
-    const wantGz = res.__gz && gzable(type) && st.size > 1024;
+    const wantGz = res.__gz && !!asset.gz;
+    const body = wantGz ? asset.gz : asset.raw;
     if (wantGz) {
-      const hit = GZ_CACHE.get(real);
-      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
-        body = hit.gz;
-      } else {
-        body = zlib.gzipSync(fs.readFileSync(real));
-        GZ_CACHE.set(real, { mtimeMs: st.mtimeMs, size: st.size, gz: body });
-        if (GZ_CACHE.size > 80) GZ_CACHE.delete(GZ_CACHE.keys().next().value);
-      }
       headers['Content-Encoding'] = 'gzip';
       headers.Vary = 'Accept-Encoding';
-    } else {
-      body = req.method === 'HEAD' ? Buffer.alloc(0) : fs.readFileSync(real);
     }
-    headers['Content-Length'] = req.method === 'HEAD' && !wantGz ? st.size : body.length;
+    headers['Content-Length'] = body.length;
     res.writeHead(200, headers);
     res.end(req.method === 'HEAD' ? undefined : body);
   } catch (e) {
@@ -388,6 +434,7 @@ function shutdown(sig, code = 0) {
   if (closing) return;
   closing = true;
   console.log(`[lenen] 收到 ${sig}，正在关闭…`);
+  events.closeAll();
   server.close(() => {
     dbm.close();
     process.exit(code);

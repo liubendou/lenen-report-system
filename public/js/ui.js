@@ -1,7 +1,7 @@
 // 通用可访问 UI 组件原语（Basecoat 语义类 + 原生 HTML + Anime.js / AutoAnimate）
-import { icon } from './icons.js?v=21';
-import { api, state } from './api.js?v=21';
-import { autoList, popIn, shake } from './fx.js?v=21';
+import { icon } from './icons.js';
+import { api, state, has, navigate } from './api.js';
+import { autoList, popIn, shake } from './fx.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -382,14 +382,15 @@ export function svgRing(pct, valueText, label) {
   return svg;
 }
 
-/* ---- 快捷命令面板（Ctrl/⌘ + K） ---- */
-export function openCommandPalette(navItems, onGo, onPickStudent) {
-  const input = el('input', { type: 'text', placeholder: '输入页面名称，或搜索学生姓名 / 手机号 / 身份证后4位…', 'aria-label': '快捷搜索' });
+/* ---- 快捷命令面板（Ctrl/⌘ + K）：搜页面、搜学生（含子动作）、搜宿舍、快捷命令 ---- */
+export function openCommandPalette(navItems, onGo, onPickStudent, quickActions = []) {
+  const input = el('input', { type: 'text', placeholder: '搜学生（姓名/手机/后4位）、宿舍号、页面或动作…', 'aria-label': '快捷搜索' });
   const list = el('div', { class: 'cmd-list' });
   let results = [];
   let activeIdx = 0;
   let seq = 0;
   let timer = null;
+  let dormCache = null;
 
   const { close } = openDialog({
     size: 'cmd',
@@ -403,7 +404,7 @@ export function openCommandPalette(navItems, onGo, onPickStudent) {
   function render() {
     list.replaceChildren();
     if (!results.length) {
-      list.append(el('div', { class: 'picker-msg' }, '无匹配页面或学生'));
+      list.append(el('div', { class: 'picker-msg' }, '无匹配页面、学生或宿舍'));
       return;
     }
     let lastSec = '';
@@ -412,54 +413,107 @@ export function openCommandPalette(navItems, onGo, onPickStudent) {
         lastSec = it.sec;
         list.append(el('div', { class: 'cmd-sec' }, it.sec));
       }
-      list.append(el('button', {
-        type: 'button',
+      const row = el('div', {
         class: idx === activeIdx ? 'cmd-item sel' : 'cmd-item',
+        role: 'button',
+        tabindex: '0',
         onmouseenter: () => { activeIdx = idx; updateSel(); },
-        onclick: () => { close(); it.run(); },
+        onclick: (e) => {
+          if (e.target.closest('.cmd-sub-btn')) return;
+          close();
+          it.run();
+        },
       },
         el('span', { class: 'cmd-item-left' }, icon(it.ico, 16), el('span', {}, it.label)),
-        it.hint ? el('span', { class: 'muted num' }, it.hint) : null
-      ));
+        el('span', { class: 'cmd-item-right' },
+          ...(it.subs || []).map(sub => el('button', {
+            type: 'button', class: 'cmd-sub-btn',
+            onclick: (e) => { e.stopPropagation(); close(); sub.run(); },
+          }, sub.label)),
+          it.hint ? el('span', { class: 'muted num' }, it.hint) : null
+        )
+      );
+      list.append(row);
     });
   }
 
   function updateSel() {
     $$('.cmd-item', list).forEach((b, i) => b.classList.toggle('sel', i === activeIdx));
+    const act = list.querySelector('.cmd-item.sel');
+    if (act && typeof act.scrollIntoView === 'function') act.scrollIntoView({ block: 'nearest' });
   }
 
-  function buildPages(q) {
+  function buildStatic(q) {
     const kw = q.toLowerCase();
-    return navItems
+    const out = [];
+    const matchedActions = quickActions
+      .filter(a => !kw || a.label.toLowerCase().includes(kw) || (a.keywords || '').toLowerCase().includes(kw))
+      .slice(0, kw ? 6 : 4)
+      .map(a => ({ sec: '快捷操作', ico: a.ico || 'sparkles', label: a.label, hint: a.hint || '', run: a.run }));
+    const matchedPages = navItems
       .filter(n => !kw || n.label.toLowerCase().includes(kw) || n.key.includes(kw))
       .slice(0, 8)
       .map(n => ({ sec: '页面导航', ico: n.ico, label: n.label, hint: n.group, run: () => onGo(n.key) }));
+    out.push(...matchedActions, ...matchedPages);
+    return out;
   }
 
   async function refresh() {
     const q = input.value.trim();
-    results = buildPages(q);
+    results = buildStatic(q);
     activeIdx = 0;
     render();
-    if (!q || !state.me || !state.me.perms.includes('student.view')) return;
+    if (!q || !state.me) return;
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const my = ++seq;
-      try {
-        const j = await api(`/api/students?q=${encodeURIComponent(q)}&limit=6`);
-        if (my !== seq) return;
-        const stuItems = (j.students || []).map(s => ({
-          sec: '学生档案',
+      const tasks = [];
+      if (has('student.view')) tasks.push(api(`/api/students?q=${encodeURIComponent(q)}&limit=6`, undefined, 'GET', { silent: true }).catch(() => null));
+      else tasks.push(Promise.resolve(null));
+      if (has('dorm.assign')) {
+        tasks.push(dormCache ? Promise.resolve(dormCache) : api('/api/dorms', undefined, 'GET', { silent: true }).then(r => { dormCache = r; return r; }).catch(() => null));
+      } else {
+        tasks.push(Promise.resolve(null));
+      }
+      const [sj, dj] = await Promise.all(tasks);
+      if (my !== seq) return;
+      const stuItems = ((sj && sj.students) || []).map(s => {
+        const subs = [];
+        if (has('student.edit') && ['已导入', '报到中'].includes(s.status)) {
+          subs.push({ label: '报到', run: () => navigate('#checkin', { sid: s.id }) });
+        }
+        if (has('fee.record')) {
+          subs.push({ label: '缴费', run: () => { sessionStorage.setItem('fee_sid', String(s.id)); navigate('#fees'); } });
+        }
+        if (has('dorm.assign') && !s.dorm_label && !['离校办理中', '已离校'].includes(s.status)) {
+          subs.push({ label: '分宿', run: () => navigate('#dorm', { assign: s.id }) });
+        }
+        return {
+          sec: '学生档案（回车打开 360° 抽屉）',
           ico: 'user',
           label: `${s.name}（${s.class_name || '未分班'}）`,
-          hint: `${s.status} · ${s.idcard_mask || ''}`,
+          hint: `${s.status}${s.dorm_label ? ' · ' + s.dorm_label : ''}`,
+          subs,
           run: () => onPickStudent(s),
+        };
+      });
+      const dormItems = ((dj && dj.dorms) || [])
+        .filter(d => matchKw(q, d.building, d.room, `${d.building}${d.room}`, `${d.floor}层`))
+        .slice(0, 5)
+        .map(d => ({
+          sec: '宿舍房间',
+          ico: 'bed-double',
+          label: `${d.building} ${d.floor}层 ${d.room}`,
+          hint: d.bad ? '坏宿舍' : `${d.sex} · ${d.used}/${d.beds}`,
+          run: () => {
+            if (state.openDormDrawer) state.openDormDrawer(d.id);
+            else navigate('#dorm', { room: d.id });
+          },
         }));
-        results = [...stuItems, ...buildPages(q)];
-        activeIdx = 0;
-        render();
-      } catch {}
-    }, 180);
+      results = [...stuItems, ...dormItems, ...buildStatic(q)];
+      activeIdx = 0;
+      render();
+    }, 170);
   }
 
   input.addEventListener('input', refresh);
@@ -498,6 +552,91 @@ export function matchKw(kw, ...fields) {
   if (!tokens.length) return true;
   const hay = fields.map(v => String(v || '').toLowerCase()).join(' ');
   return tokens.every(t => hay.includes(t));
+}
+
+/* ---- 分段切换控件 ---- */
+export function segControl(options, value, onChange, cls = '') {
+  let cur = value;
+  const wrap = el('div', { class: cls ? `seg-tabs ${cls}` : 'seg-tabs', role: 'tablist' });
+  const render = () => {
+    wrap.replaceChildren(...options.map(o => el('button', {
+      type: 'button',
+      class: 'seg-tab',
+      role: 'tab',
+      'aria-selected': String(o.value === cur),
+      'data-tone': o.tone || '',
+      disabled: !!o.disabled,
+      onclick: () => {
+        if (o.disabled || o.value === cur) return;
+        cur = o.value;
+        render();
+        if (onChange) onChange(cur);
+      },
+    }, o.iconName ? icon(o.iconName, 14) : null, el('span', {}, o.label))));
+  };
+  render();
+  wrap.setValue = (v) => { cur = v; render(); };
+  return wrap;
+}
+
+/* ---- 快捷筛选胶囊栏 ---- */
+export function quickPillsBar(items, activeKey, onSelect) {
+  const wrap = el('div', { class: 'qp-bar' },
+    ...items.map(it => el('button', {
+      type: 'button',
+      class: it.key === activeKey ? 'qp-btn is-active' : 'qp-btn',
+      'data-tone': it.tone || '',
+      onclick: () => onSelect(it.key),
+    },
+      el('span', {}, it.label),
+      it.count !== undefined && it.count !== null ? el('span', { class: 'qp-cnt num' }, String(it.count)) : null
+    ))
+  );
+  return wrap;
+}
+
+/* ---- 班级输入/下拉联想框 ---- */
+let comboSeq = 0;
+export function classCombo(value = '', classes = [], placeholder = '选已有班级或输入新班级', cls = 'input') {
+  const dlId = 'cls-dl-' + (++comboSeq);
+  const inp = el('input', { class: cls, value: value || '', placeholder, list: dlId, autocomplete: 'off' });
+  const dl = el('datalist', { id: dlId }, ...(classes || []).map(c => el('option', { value: c })));
+  const box = el('span', { class: 'combo-wrap' }, inp, dl);
+  box.input = inp;
+  box.setClasses = (list) => dl.replaceChildren(...(list || []).map(c => el('option', { value: c })));
+  return box;
+}
+
+/* ---- 审计日志 JSON 明细转易读中文摘要 ---- */
+export function formatAuditDetail(action, raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '—';
+  if (!s.startsWith('{')) return s;
+  try {
+    const o = JSON.parse(s);
+    if (!o || typeof o !== 'object') return s;
+    const labels = {
+      student_id: '学生#', id: '#', item: '项目', amount: '金额 ¥', paid: '已缴',
+      method: '方式', name: '姓名', phone: '手机', class: '班级', class_name: '班级',
+      building: '楼栋', floor: '层', room: '房号', sex: '性别', beds: '床位',
+      status: '状态', note: '备注', reason: '事由', from: '起', to: '止',
+      exam: '考试', subject: '科目', value: '分数', refund: '退押金 ¥',
+      refund_note: '扣损备注', pass: '通过', action: '动作', position_id: '岗位#',
+      dorm_id: '宿舍#', delta: '增减', date: '日期',
+    };
+    const parts = [];
+    for (const [k, v] of Object.entries(o)) {
+      if (v === '' || v === null || v === undefined) continue;
+      const lb = labels[k] || k;
+      if (typeof v === 'boolean') parts.push(`${lb}:${v ? '是' : '否'}`);
+      else if (Array.isArray(v)) parts.push(`${lb}(${v.length}项)`);
+      else if (typeof v === 'object') parts.push(`${lb}:${JSON.stringify(v).slice(0, 60)}`);
+      else parts.push(`${lb}${lb.endsWith('#') || lb.endsWith('¥') ? '' : ':'}${v}`);
+    }
+    return parts.join(' · ') || s;
+  } catch {
+    return s;
+  }
 }
 
 export { shake };

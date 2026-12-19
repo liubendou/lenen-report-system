@@ -1,11 +1,29 @@
-// 请求层、会话状态与公共格式化工具
+// 请求层、会话状态、SSE 实时同步、路由参数与公共格式化工具
 
 export const state = {
   me: null,
   version: '',
+  settings: {
+    org_name: '乐恩教育',
+    camp_name: '报道管理系统',
+    late_time: '',
+    print_paper: 'a4',
+    print_footer: '请妥善保管本回执，凭此办理入住与核对。',
+    backup_keep: '30',
+    checkin_auto_next: '0',
+  },
+  badges: {},
+  sseStatus: 'off', // off | connecting | on | err
   cleanup: null,
   onNavigate: null,
   onUnauthorized: null,
+  onSseStatus: null,
+  onBadges: null,
+  onBranding: null,
+  openStudentDrawer: null,
+  openDormDrawer: null,
+  refreshBadges: null,
+  photoBust: new Map(), // sid -> counter
 };
 
 export const has = (p) => {
@@ -21,21 +39,22 @@ export function loadbar(on) {
   if (b) b.classList.toggle('on', inflight > 0);
 }
 
-export async function api(path, body, method) {
+export async function api(path, body, method, opts = {}) {
   const opt = { method: method || (body !== undefined ? 'POST' : 'GET'), headers: {} };
   if (body !== undefined) {
     opt.headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
   }
-  loadbar(true);
+  const silent = !!opts.silent;
+  if (!silent) loadbar(true);
   let r;
   try {
     r = await fetch(path, opt);
   } catch {
-    loadbar(false);
+    if (!silent) loadbar(false);
     throw new Error('网络连接失败，请检查服务器状态后重试');
   }
-  loadbar(false);
+  if (!silent) loadbar(false);
 
   const ct = r.headers.get('content-type') || '';
   if (ct.includes('json')) {
@@ -81,7 +100,26 @@ export async function downloadFile(path, fallbackName) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = fallbackName || 'export.csv';
+  a.download = fallbackName || 'export.xlsx';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/* 客户端导出 CSV（用于导出导入错误行等无需二次往返的场景） */
+export function downloadCsvRows(rows, filename) {
+  const esc = (c) => {
+    let s = String(c ?? '');
+    if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const text = '\uFEFF' + rows.map(r => r.map(esc).join(',')).join('\r\n');
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'export.csv';
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -101,6 +139,132 @@ export function readFileB64(file) {
   });
 }
 
+/* ---- SSE 实时同步（带 900ms 防抖合并 + 后台标签页暂停刷新） ---- */
+let es = null;
+const listeners = new Set(); // { domains: Set|null, fn }
+let pendingDomains = new Set();
+let flushTimer = null;
+
+function setSseStatus(st) {
+  state.sseStatus = st;
+  if (state.onSseStatus) state.onSseStatus(st);
+}
+
+function dispatchChanges() {
+  flushTimer = null;
+  if (!pendingDomains.size) return;
+  if (document.hidden) return; // 等切回前台再统一刷新，省带宽
+  const domains = [...pendingDomains];
+  pendingDomains.clear();
+  if (domains.includes('students')) invalidateMetaCache('classes');
+  if (domains.includes('settings')) invalidateMetaCache();
+  if (state.refreshBadges) state.refreshBadges();
+  for (const l of [...listeners]) {
+    if (!l.domains || domains.some(d => l.domains.has(d))) {
+      try { l.fn(domains); } catch {}
+    }
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && pendingDomains.size) dispatchChanges();
+});
+
+export function onDataChange(domains, fn) {
+  const entry = { domains: domains ? new Set(Array.isArray(domains) ? domains : String(domains).split(',').map(x => x.trim()).filter(Boolean)) : null, fn };
+  listeners.add(entry);
+  return () => listeners.delete(entry);
+}
+
+export function notifyLocalChange(domains) {
+  const list = Array.isArray(domains) ? domains : String(domains || '').split(',');
+  for (const d of list) {
+    const s = String(d || '').trim();
+    if (s) pendingDomains.add(s);
+  }
+  if (state.refreshBadges) state.refreshBadges();
+}
+
+export function connectEvents() {
+  disconnectEvents();
+  if (!state.me || state.me.must_change || typeof EventSource === 'undefined') return;
+  setSseStatus('connecting');
+  try {
+    es = new EventSource('/api/events');
+    es.addEventListener('hello', () => setSseStatus('on'));
+    es.onopen = () => setSseStatus('on');
+    es.addEventListener('change', (ev) => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        if (Array.isArray(d.domains)) {
+          for (const x of d.domains) pendingDomains.add(x);
+          clearTimeout(flushTimer);
+          flushTimer = setTimeout(dispatchChanges, 900);
+        }
+      } catch {}
+    });
+    es.onerror = () => {
+      if (!es) return;
+      if (es.readyState === EventSource.CLOSED) setSseStatus('err');
+      else setSseStatus('connecting');
+    };
+  } catch {
+    setSseStatus('err');
+  }
+}
+
+export function disconnectEvents() {
+  clearTimeout(flushTimer);
+  flushTimer = null;
+  pendingDomains.clear();
+  if (es) {
+    try { es.close(); } catch {}
+    es = null;
+  }
+  setSseStatus('off');
+}
+
+/* ---- 元数据短缓存（班级/收费方案） ---- */
+const metaCache = { classes: null, classesAt: 0, presets: null, presetsAt: 0 };
+export function invalidateMetaCache(key) {
+  if (!key || key === 'classes') { metaCache.classes = null; metaCache.classesAt = 0; }
+  if (!key || key === 'presets') { metaCache.presets = null; metaCache.presetsAt = 0; }
+}
+export async function getClasses(force = false) {
+  if (!force && metaCache.classes && Date.now() - metaCache.classesAt < 15_000) return metaCache.classes;
+  const j = await api('/api/classes', undefined, 'GET', { silent: true });
+  metaCache.classes = j.classes || [];
+  metaCache.classesAt = Date.now();
+  return metaCache.classes;
+}
+export async function getFeePresets(force = false) {
+  if (!force && metaCache.presets && Date.now() - metaCache.presetsAt < 15_000) return metaCache.presets;
+  if (!has(['fee.record', 'fee.edit', 'student.view'])) return [];
+  const j = await api('/api/fee-presets', undefined, 'GET', { silent: true });
+  metaCache.presets = j.presets || [];
+  metaCache.presetsAt = Date.now();
+  return metaCache.presets;
+}
+
+export function applySettings(s) {
+  if (!s || typeof s !== 'object') return;
+  state.settings = { ...state.settings, ...s };
+  const title = `${state.settings.org_name || '乐恩教育'}${state.settings.camp_name ? ' · ' + state.settings.camp_name : ''}`;
+  document.title = title;
+  if (state.onBranding) state.onBranding(state.settings);
+}
+
+/* ---- 照片缓存版本 ---- */
+export function bumpPhoto(sid) {
+  state.photoBust.set(Number(sid), (state.photoBust.get(Number(sid)) || 0) + 1);
+}
+export function photoUrl(sid, ver) {
+  const b = state.photoBust.get(Number(sid)) || 0;
+  const tag = ver ? `${ver}-${b}` : String(b || '1');
+  return `/api/photo?sid=${encodeURIComponent(sid)}&t=${encodeURIComponent(tag)}`;
+}
+
+/* ---- 格式化工具 ---- */
 export function fmtDT(iso) {
   if (!iso) return '';
   try {
@@ -116,8 +280,9 @@ export function fmtTime(iso) {
   return fmtDT(iso).slice(11, 19);
 }
 
-export function todaySh() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+export function todaySh(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86_400_000);
+  return d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
 }
 
 export function idmask(s) {
@@ -128,6 +293,24 @@ export function idmask(s) {
 export function fmtMoney(n) {
   const v = Number(n) || 0;
   return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: v % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 });
+}
+
+export function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / 1048576).toFixed(2)} MB`;
+  return `${(v / 1073741824).toFixed(2)} GB`;
+}
+
+export function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d} 天 ${h} 小时`;
+  if (h > 0) return `${h} 小时 ${m} 分钟`;
+  return `${m} 分钟 ${s % 60} 秒`;
 }
 
 export function statusTone(st) {
@@ -141,10 +324,36 @@ export function statusTone(st) {
   }[st] || 'neutral';
 }
 
-export function navigate(hash) {
-  const target = hash.startsWith('#') ? hash : '#' + hash;
+/* ---- URL Hash 路由与查询参数 ---- */
+export function getHashParams() {
+  const raw = location.hash || '';
+  const idx = raw.indexOf('?');
+  return new URLSearchParams(idx >= 0 ? raw.slice(idx + 1) : '');
+}
+
+export function setHashParams(obj) {
+  const raw = location.hash || '#dash';
+  const base = raw.split('?')[0] || '#dash';
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+  }
+  const next = qs.toString() ? `${base}?${qs.toString()}` : base;
+  if (location.hash !== next) history.replaceState(null, '', next);
+}
+
+export function navigate(hash, params) {
+  const base = (hash.startsWith('#') ? hash : '#' + hash).split('?')[0];
+  let target = hash.startsWith('#') ? hash : '#' + hash;
+  if (params && typeof params === 'object') {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    }
+    target = qs.toString() ? `${base}?${qs.toString()}` : base;
+  }
   if (location.hash === target) {
-    if (state.onNavigate) state.onNavigate();
+    if (state.onNavigate) state.onNavigate(true);
   } else {
     location.hash = target;
   }

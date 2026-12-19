@@ -1,102 +1,254 @@
-// 学生档案浏览、搜索、分页与详情编辑
-import { api, has, fmtDT, fmtMoney, statusTone, navigate } from '../api.js?v=21';
-import { icon } from '../icons.js?v=21';
+// 学生管理：多词搜索 + 排序 + 勾选批量分班 + 单个新增 + 右侧 360° 抽屉 + 双格式导出
+import {
+  api, state, has, fmtDT, statusTone, downloadFile,
+  getClasses, getHashParams, setHashParams, onDataChange, navigate,
+} from '../api.js';
 import {
   el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, toast,
-  STUDENT_STATUSES, fillSelect, opText,
-} from '../ui.js?v=21';
-import { autoList } from '../fx.js?v=21';
+  STUDENT_STATUSES, fillSelect, quickPillsBar, classCombo,
+} from '../ui.js';
+import { densityButton } from '../table.js';
 
 const PAGE_SIZE = 50;
 
-function stuOperatorLabel(s) {
+function stuOp(s) {
   if (s.checkin_at) return s.checkin_by_name || s.checkin_by || s.created_by_name || '—';
   const c = s.created_by_name || s.created_by || '';
   return c ? `${c}（导入）` : '—';
 }
 
 export async function students(m) {
-  const initStatus = sessionStorage.getItem('stu_filter_status') || '';
+  const hp = getHashParams();
+  const initStatus = hp.get('status') || sessionStorage.getItem('stu_filter_status') || '';
   sessionStorage.removeItem('stu_filter_status');
-  const openSid = sessionStorage.getItem('open_student_id');
+  const openSid = Number(hp.get('sid') || sessionStorage.getItem('open_student_id') || 0);
   sessionStorage.removeItem('open_student_id');
 
-  const qInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、身份证后4位、手机号、班级、宿舍或经办人…', 'aria-label': '搜索学生' });
-  const stSel = el('select', { class: 'select select-sm', 'aria-label': '按状态筛选' },
-    el('option', { value: '' }, '全部状态'),
-    ...STUDENT_STATUSES.map(s => el('option', { value: s, selected: s === initStatus }, s))
-  );
+  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 手机 / 后4位 / 班级 / 1号楼 201 / 经办人…', 'aria-label': '搜索学生' });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
     el('option', { value: '' }, '全部性别'),
-    el('option', { value: '男' }, '男'),
-    el('option', { value: '女' }, '女')
+    el('option', { value: '男', selected: hp.get('sex') === '男' }, '男'),
+    el('option', { value: '女', selected: hp.get('sex') === '女' }, '女')
   );
-  const clsSel = el('select', { class: 'select select-sm', 'aria-label': '按班级筛选' },
-    el('option', { value: '' }, '全部班级')
-  );
+  const clsSel = el('select', { class: 'select select-sm', 'aria-label': '按班级筛选' }, el('option', { value: '' }, '全部班级'));
   const dormSel = el('select', { class: 'select select-sm', 'aria-label': '按分宿筛选' },
-    el('option', { value: '' }, '全部分宿状态'),
-    el('option', { value: 'yes' }, '已分宿'),
-    el('option', { value: 'no' }, '未分宿')
+    el('option', { value: '' }, '全部分宿'),
+    el('option', { value: 'yes', selected: hp.get('dorm') === 'yes' }, '已分宿'),
+    el('option', { value: 'no', selected: hp.get('dorm') === 'no' }, '未分宿')
   );
-  const countMeta = el('span', { class: 'filter-meta num' }, '');
-  const drawer = el('div');
-  const listWrap = el('div');
-  const pager = el('div', { class: 'row-between', style: 'margin-top:12px' });
-  autoList(drawer, 190);
+  const feeSel = el('select', { class: 'select select-sm', 'aria-label': '按缴费筛选' },
+    el('option', { value: '' }, '全部缴费'),
+    el('option', { value: 'ok', selected: hp.get('fee') === 'ok' }, '必缴已齐'),
+    el('option', { value: 'unpaid', selected: hp.get('fee') === 'unpaid' }, '必缴未齐')
+  );
+  const sortSel = el('select', { class: 'select select-sm', 'aria-label': '排序方式' },
+    el('option', { value: 'id_desc' }, '最新录入优先'),
+    el('option', { value: 'checkin' }, '最近报到优先'),
+    el('option', { value: 'name_asc' }, '按姓名 A→Z'),
+    el('option', { value: 'class_asc' }, '按班级排序'),
+    el('option', { value: 'dorm_asc' }, '按宿舍排序')
+  );
+  sortSel.value = hp.get('sort') || 'id_desc';
 
-  let offset = 0;
+  let statusFilter = initStatus;
+  let initCls = hp.get('class_name') || '';
+  let offset = Math.max(0, Number(hp.get('offset')) || 0);
   let seq = 0;
   let timer = null;
+  let currentRows = [];
+  let cachedClasses = [];
+  const selected = new Set();
 
-  async function reload(resetPage = false) {
-    if (resetPage) offset = 0;
-    const my = ++seq;
-    listWrap.replaceChildren(skeletonRows(5));
-    try {
-      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
-      if (qInput.value.trim()) qs.set('q', qInput.value.trim());
-      if (stSel.value) qs.set('status', stSel.value);
-      if (sexSel.value) qs.set('sex', sexSel.value);
-      if (clsSel.value) qs.set('class_name', clsSel.value);
-      if (dormSel.value) qs.set('dorm', dormSel.value);
-      const j = await api('/api/students?' + qs.toString());
-      if (my !== seq) return;
-      fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
-      const rows = j.students || [];
-      const total = j.total ?? rows.length;
-      countMeta.textContent = `共 ${total} 人`;
-      const hasFilter = !!(qInput.value.trim() || stSel.value || sexSel.value || clsSel.value || dormSel.value);
-      if (!rows.length) {
-        listWrap.replaceChildren(emptyState('users', '没有符合条件的学生', hasFilter ? '尝试清空筛选条件或更换关键字' : '可以先在「学生导入」页面批量导入，或在「报到」页刷卡建档'));
-        pager.replaceChildren();
-        return;
-      }
-      const tbl = el('table', { class: 'tbl' },
-        el('thead', {}, el('tr', {},
-          el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '身份证号'),
-          el('th', {}, '班级'), el('th', {}, '宿舍'), el('th', {}, '状态'),
-          el('th', {}, '手机号'), el('th', {}, '报到时间'), el('th', {}, '经办人')
-        )),
-        el('tbody', {}, rows.map(s => el('tr', {},
-          el('td', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => showDetail(s.id) }, s.name)),
+  const qpHost = el('div');
+  const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const listWrap = el('div');
+  const pager = el('div', { class: 'dt-pager' });
+  const bulkBar = el('div', { class: 'bulk-bar', hidden: true });
+  const canEdit = has('student.edit');
+  const canExport = has('report.export');
+
+  function updateBulkBar() {
+    if (!canEdit || !selected.size) { bulkBar.hidden = true; bulkBar.replaceChildren(); return; }
+    bulkBar.hidden = false;
+    bulkBar.replaceChildren(
+      el('div', { class: 'bulk-info' }, el('strong', { class: 'num' }, `已选 ${selected.size} 名学生`)),
+      el('div', { class: 'bulk-actions' },
+        btn('批量分班 / 调班', { size: 'sm', variant: 'outline', onClick: openBatchClass }),
+        btn('取消', { size: 'sm', variant: 'ghost', onClick: () => { selected.clear(); renderCurrent(); } })
+      )
+    );
+  }
+
+  function openBatchClass() {
+    const combo = classCombo('', cachedClasses, '留空表示设为「未分班」');
+    openDialog({
+      title: `批量分班（已选 ${selected.size} 人）`,
+      content: el('div', { class: 'field' }, el('label', {}, '目标班级'), combo),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认调整', variant: 'primary',
+          onClick: async () => {
+            try {
+              const r = await api('/api/students/batch-class', { ids: [...selected], class_name: combo.input.value.trim() });
+              toast(`已调整 ${r.updated} 名学生班级`, 'ok');
+              selected.clear();
+              reload(false);
+            } catch (e) { toast(e.message, 'err'); return false; }
+          },
+        },
+      ],
+    });
+    setTimeout(() => combo.input.focus(), 30);
+  }
+
+  function openAddStudent() {
+    const idInp = el('input', { class: 'input num', placeholder: '18 位身份证号（必填）' });
+    const nmInp = el('input', { class: 'input', placeholder: '真实姓名（必填）' });
+    const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（可选）' });
+    const cl = classCombo('', cachedClasses, '选已有班级或输入新班级');
+    const ckChk = el('input', { type: 'checkbox' });
+    openDialog({
+      title: '新增单个学生',
+      description: '性别将自动从身份证号第 17 位推导',
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp),
+        el('div', { class: 'field' }, el('label', {}, '真实姓名'), nmInp),
+        el('div', { class: 'field' }, el('label', {}, '手机号'), phInp),
+        el('div', { class: 'field' }, el('label', {}, '班级'), cl),
+        el('label', { class: 'check-label' }, ckChk, '同时标记为「报到中」（需填手机号）')
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认添加', variant: 'primary',
+          onClick: async () => {
+            try {
+              const r = await api('/api/student/add', {
+                idcard: idInp.value.trim(), name: nmInp.value.trim(),
+                phone: phInp.value.trim(), class_name: cl.input.value.trim(),
+                checkin: ckChk.checked,
+              });
+              toast(`已添加 ${r.student.name}`, 'ok');
+              reload(true);
+            } catch (e) { toast(e.message, 'err'); return false; }
+          },
+        },
+      ],
+    });
+    setTimeout(() => idInp.focus(), 30);
+  }
+
+  function renderPills() {
+    qpHost.replaceChildren(quickPillsBar([
+      { key: '', label: '全部状态' },
+      ...STUDENT_STATUSES.map(st => ({ key: st, label: st })),
+    ], statusFilter, (k) => { statusFilter = k; reload(true); }));
+  }
+
+  function buildQs(extra = {}) {
+    const qs = new URLSearchParams({ sort: sortSel.value, limit: String(PAGE_SIZE), offset: String(offset) });
+    if (qInput.value.trim()) qs.set('q', qInput.value.trim());
+    if (statusFilter) qs.set('status', statusFilter);
+    if (sexSel.value) qs.set('sex', sexSel.value);
+    if (clsSel.value) qs.set('class_name', clsSel.value);
+    if (dormSel.value) qs.set('dorm', dormSel.value);
+    if (feeSel.value) qs.set('fee', feeSel.value);
+    for (const [k, v] of Object.entries(extra)) if (v) qs.set(k, v);
+    return qs;
+  }
+
+  function openStu(id) {
+    if (state.openStudentDrawer) {
+      state.openStudentDrawer(id, { listIds: currentRows.map(x => x.id), onChanged: () => reload(false, true) });
+    }
+  }
+
+  function renderCurrent() {
+    const rows = currentRows;
+    if (!rows.length) {
+      listWrap.replaceChildren(emptyState('users', '没有符合条件的学生', '可清空筛选条件，或在上方新增/导入学生'));
+      updateBulkBar();
+      return;
+    }
+    const headChk = canEdit ? el('input', {
+      type: 'checkbox', class: 'dt-chk', 'aria-label': '全选当前页',
+      checked: rows.every(r => selected.has(r.id)),
+      onchange: () => {
+        if (headChk.checked) rows.forEach(r => selected.add(r.id));
+        else rows.forEach(r => selected.delete(r.id));
+        renderCurrent();
+      },
+    }) : null;
+    if (headChk) {
+      const hit = rows.filter(r => selected.has(r.id)).length;
+      headChk.indeterminate = hit > 0 && hit < rows.length;
+    }
+    const tbl = el('table', { class: 'tbl' },
+      el('thead', {}, el('tr', {},
+        canEdit ? el('th', { class: 'dt-col-chk' }, headChk) : null,
+        el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '身份证号'),
+        el('th', {}, '班级'), el('th', {}, '状态'), el('th', {}, '缴费'),
+        el('th', {}, '宿舍'), el('th', {}, '手机号'), el('th', {}, '报到时间'), el('th', {}, '经办人')
+      )),
+      el('tbody', {}, rows.map(s => {
+        const isSel = selected.has(s.id);
+        return el('tr', {
+          class: isSel ? 'is-sel is-click' : 'is-click',
+          onclick: (e) => { if (!e.target.closest('button,input,a')) openStu(s.id); },
+        },
+          canEdit ? el('td', { class: 'dt-col-chk' }, el('input', {
+            type: 'checkbox', class: 'dt-chk', checked: isSel, 'aria-label': `选择 ${s.name}`,
+            onchange: (e) => { if (e.target.checked) selected.add(s.id); else selected.delete(s.id); renderCurrent(); },
+          })) : null,
+          el('td', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name)),
           el('td', {}, s.sex),
           el('td', { class: 'num muted nowrap' }, s.idcard_mask || ''),
           el('td', {}, s.class_name || el('span', { class: 'muted' }, '未分班')),
-          el('td', { class: 'muted nowrap' }, s.dorm_label || '未分配'),
           el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
+          el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')),
+          el('td', { class: 'muted nowrap' }, s.dorm_label || '未分配'),
           el('td', { class: 'num nowrap' }, s.phone || el('span', { class: 'muted' }, '未填')),
           el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
-          el('td', { class: 'muted nowrap' }, stuOperatorLabel(s))
-        )))
-      );
-      listWrap.replaceChildren(el('div', { class: 'table-wrap' }, tbl));
+          el('td', { class: 'muted nowrap' }, stuOp(s))
+        );
+      }))
+    );
+    const cards = el('div', { class: 'dt-mobile' }, ...rows.map(s => el('article', { class: 'm-card', onclick: () => openStu(s.id) },
+      el('div', { class: 'm-card-head' }, el('span', {}, s.name, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.class_name || '未分班'}`)), pill(s.status, statusTone(s.status))),
+      el('div', { class: 'm-card-grid' },
+        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
+        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${s.dorm_label || '未分'}`))
+      )
+    )));
+    listWrap.replaceChildren(el('div', { class: 'table-wrap dt-desktop is-sticky' }, tbl), cards);
+    updateBulkBar();
+  }
 
+  async function reload(resetPage = false, silent = false) {
+    if (resetPage) offset = 0;
+    const my = ++seq;
+    setHashParams({
+      status: statusFilter, q: qInput.value.trim(), sex: sexSel.value,
+      class_name: clsSel.value, dorm: dormSel.value, fee: feeSel.value,
+      sort: sortSel.value === 'id_desc' ? '' : sortSel.value, offset: offset || '',
+    });
+    if (!silent) listWrap.replaceChildren(skeletonRows(5));
+    try {
+      const j = await api('/api/students?' + buildQs().toString(), undefined, 'GET', { silent });
+      if (my !== seq) return;
+      cachedClasses = j.classes || [];
+      fillSelect(clsSel, '全部班级', cachedClasses, [['__none__', '未分班']]);
+      if (initCls) { clsSel.value = initCls; initCls = ''; }
+      currentRows = j.students || [];
+      const total = j.total ?? currentRows.length;
+      countMeta.textContent = `共 ${total} 人`;
+      renderCurrent();
       const pageNo = Math.floor(offset / PAGE_SIZE) + 1;
       const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
       pager.replaceChildren(...[
         el('span', { class: 'muted num' }, `共 ${total} 人 · 第 ${pageNo} / ${pageCount} 页`),
-        pageCount > 1 ? el('div', { class: 'row' },
+        pageCount > 1 ? el('div', { class: 'row', style: 'gap:6px' },
           btn('上一页', { size: 'sm', variant: 'outline', disabled: offset <= 0, onClick: () => { offset = Math.max(0, offset - PAGE_SIZE); reload(); } }),
           btn('下一页', { size: 'sm', variant: 'outline', disabled: offset + PAGE_SIZE >= total, onClick: () => { offset += PAGE_SIZE; reload(); } })
         ) : null,
@@ -107,116 +259,37 @@ export async function students(m) {
     }
   }
 
-  async function showDetail(sid) {
-    let j;
-    try { j = await api('/api/student/detail', { id: sid }); }
-    catch (e) { toast(e.message, 'err'); return; }
-    const s = j.student;
-
-    const feeTbl = j.fees.length
-      ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-          el('thead', {}, el('tr', {}, el('th', {}, '费用项目'), el('th', {}, '金额'), el('th', {}, '状态'), el('th', {}, '方式'), el('th', {}, '时间'), el('th', {}, '经办人'))),
-          el('tbody', {}, j.fees.map(f => el('tr', {},
-            el('td', {}, f.item),
-            el('td', { class: 'num' }, fmtMoney(f.amount)),
-            el('td', {}, pill(f.paid ? '已缴' : '未缴', f.paid ? 'ok' : 'danger')),
-            el('td', {}, f.method || '未填'),
-            el('td', { class: 'num muted nowrap' }, fmtDT(f.at) || '—'),
-            el('td', { class: 'muted nowrap' }, opText(f))
-          )))))
-      : el('p', { class: 'muted' }, '暂无缴费登记记录');
-
-    const ledCount = j.supplies.filter(x => x.status === '已领').length;
-    const bookCount = j.books.reduce((a, b) => a + (b.count || 0), 0);
-
-    const openEdit = () => {
-      const nm = el('input', { class: 'input', value: s.name });
-      const ph = el('input', { class: 'input num', value: s.phone || '', placeholder: '11 位手机号' });
-      const cl = el('input', { class: 'input', value: s.class_name || '', placeholder: '留空为未分班' });
-      openDialog({
-        title: `编辑学生：${s.name}`,
-        content: el('div', { class: 'stack-sm' },
-          el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
-          el('div', { class: 'field' }, el('label', {}, '手机号'), ph),
-          el('div', { class: 'field' }, el('label', {}, '班级'), cl)
-        ),
-        actions: [
-          { label: '取消', variant: 'outline' },
-          {
-            label: '保存修改',
-            variant: 'primary',
-            onClick: async () => {
-              try {
-                await api('/api/student/edit', { id: s.id, name: nm.value, phone: ph.value, class_name: cl.value });
-                toast('学生信息已更新', 'ok');
-                reload();
-                showDetail(s.id);
-              } catch (e2) { toast(e2.message, 'err'); return false; }
-            },
-          },
-        ],
-      });
-    };
-
-    const card = el('section', { class: 'panel', style: 'margin-bottom:16px' },
-      el('div', { class: 'panel-head' },
-        el('div', { class: 'row' },
-          el('h2', { class: 'panel-title' }, s.name),
-          pill(s.status, statusTone(s.status)),
-          pill(j.fee_ok ? '缴费已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn')
-        ),
-        el('div', { class: 'row' },
-          has('fee.record') ? btn('登记缴费', { size: 'sm', variant: 'outline', onClick: () => { sessionStorage.setItem('fee_sid', String(s.id)); navigate('#fees'); } }) : null,
-          has('student.edit') ? btn('编辑资料', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: openEdit }) : null,
-          btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => drawer.replaceChildren() })
-        )
-      ),
-      el('div', { class: 'row', style: 'align-items:flex-start;gap:18px' },
-        j.has_photo
-          ? el('img', { class: 'photo-box', src: `/api/photo?sid=${s.id}`, alt: `${s.name}的报到照片` })
-          : el('div', { class: 'photo-empty' }, icon('user', 24), el('span', {}, '无照片')),
-        el('div', { class: 'stack-sm', style: 'flex:1;min-width:220px' },
-          el('div', { class: 'row muted num' },
-            `身份证 ${s.idcard_mask || ''} · ${s.sex} · 班级 ${s.class_name || '未分班'} · 手机 ${s.phone || '未填'}`
-          ),
-          el('div', { class: 'row muted num' },
-            `宿舍：${j.dorm ? `${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}（经办：${opText(j.dorm)}）` : '未分配'} · 录入：${fmtDT(s.created_at).slice(0, 10)}${s.created_by_name ? `（${s.created_by_name}）` : ''} · 报到：${s.checkin_at ? `${fmtDT(s.checkin_at)}（${s.checkin_by_name || s.created_by_name || '—'}）` : '未报到'}`
-          ),
-          el('div', { class: 'row muted num' },
-            `物资已领 ${ledCount} 项 · 发书 ${bookCount} 本 · 请假 ${j.leaves.length} 条 · 考勤 ${j.att.length} 条`
-          ),
-          j.scores && j.scores.length
-            ? el('div', { class: 'num' }, el('strong', {}, '成绩：'), j.scores.map(x => `${x.exam}/${x.subject} ${x.value}`).join('，'))
-            : null,
-          j.departure && j.departure.done
-            ? el('div', { class: 'muted num' }, `已办结离校：退押金 ${fmtMoney(j.departure.refund)}${j.departure.refund_note ? '（' + j.departure.refund_note + '）' : ''} · 经办：${opText(j.departure)}`)
-            : null
-        )
-      ),
-      el('hr', { class: 'divider' }),
-      el('h3', { class: 'panel-title', style: 'margin-bottom:8px' }, '缴费明细'),
-      feeTbl
-    );
-    drawer.replaceChildren(card);
-    drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }
-
   qInput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
-  [stSel, sexSel, clsSel, dormSel].forEach(sel => sel.addEventListener('change', () => reload(true)));
+  [sexSel, clsSel, dormSel, feeSel, sortSel].forEach(s => s.addEventListener('change', () => reload(true)));
 
-  const right = has('student.import') ? btn('导入学生', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null;
+  const unsub = onDataChange(['students', 'fees', 'dorms', 'leaves'], () => reload(false, true));
+  state.cleanup = () => { clearTimeout(timer); unsub(); };
+
+  const right = [
+    canEdit ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
+    has('student.import') ? btn('批量导入', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null,
+    canExport ? btn('导出 Excel', {
+      variant: 'outline', iconName: 'download',
+      onClick: () => downloadFile('/api/students?' + buildQs({ format: 'xlsx' }).toString(), '学生名单.xlsx').catch(e => toast(e.message, 'err')),
+    }) : null,
+  ].filter(Boolean);
+
+  renderPills();
   m.append(
-    pageHeader('学生管理', '浏览、多条件搜索全部学生档案，点击姓名查看完整记录与编辑资料', right),
-    drawer,
+    pageHeader('学生管理', '点击任意行从右侧滑出 360° 档案抽屉（支持 ↑/↓ 切换）；勾选可批量分班，筛选状态自动同步 URL', right),
     el('section', { class: 'panel' },
-      el('div', { class: 'filter-bar' }, qInput, stSel, sexSel, clsSel, dormSel,
-        btn('重置', { variant: 'ghost', size: 'sm', onClick: () => { qInput.value = ''; stSel.value = ''; sexSel.value = ''; clsSel.value = ''; dormSel.value = ''; reload(true); } }),
+      qpHost,
+      el('div', { class: 'filter-bar' },
+        qInput, sexSel, clsSel, dormSel, feeSel, sortSel,
+        btn('重置', { variant: 'ghost', size: 'sm', onClick: () => { qInput.value = ''; statusFilter = ''; sexSel.value = ''; clsSel.value = ''; dormSel.value = ''; feeSel.value = ''; sortSel.value = 'id_desc'; renderPills(); reload(true); } }),
+        densityButton(),
         countMeta
       ),
       listWrap,
-      pager
+      pager,
+      bulkBar
     )
   );
-  await reload();
-  if (openSid) showDetail(Number(openSid));
+  await reload(false);
+  if (openSid) openStu(openSid);
 }
