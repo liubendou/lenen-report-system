@@ -1,6 +1,6 @@
 ---
 name: secure-code-review-node
-description: 乐恩报道管理系统专用的代码审查 skill。适配纯 Node 零依赖后端 + 原生 JS 前端。来源：thechandanbhagat/claude-skills 的 code-review SKILL.md 骨架 + OWASP/Node.js 后端安全清单（对象/功能/属性授权、会话、限流、错误泄露），按本项目技术栈裁剪。Use when reviewing this repo before deployment.
+description: 乐恩报到管理系统专用的代码审查 skill。适配纯 Node 零依赖后端 + 原生 JS 前端。来源：thechandanbhagat/claude-skills 的 code-review SKILL.md 骨架 + OWASP/Node.js 后端安全清单（对象/功能/属性授权、会话、限流、错误泄露），按本项目技术栈裁剪。Use when reviewing this repo before deployment.
 ---
 
 # 乐恩系统 · 安全代码审查 Skill（v2 · 2026-12-20）

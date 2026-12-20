@@ -1,4 +1,4 @@
-# 乐恩报道管理系统 · 零 npm 运行时依赖，无需 npm install
+# 乐恩报到管理系统 · 零 npm 运行时依赖，无需 npm install
 FROM node:22.14-alpine
 WORKDIR /app
 ENV NODE_ENV=production TZ=Asia/Shanghai

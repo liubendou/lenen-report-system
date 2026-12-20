@@ -1,5 +1,5 @@
 'use strict';
-// 乐恩报道管理系统 v3.2.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
+// 乐恩报到管理系统 v3.2.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
 const http = require('node:http');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
@@ -425,7 +425,7 @@ server.headersTimeout = 15_000;
 server.keepAliveTimeout = 5_000;
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[lenen] 乐恩报道管理系统 v${VERSION} 已启动: http://0.0.0.0:${PORT}  数据目录: ${DATA_DIR}`);
+  console.log(`[lenen] 乐恩报到管理系统 v${VERSION} 已启动: http://0.0.0.0:${PORT}  数据目录: ${DATA_DIR}`);
   const adminPending = q.one("SELECT must_change FROM users WHERE username='admin'");
   if (adminPending && adminPending.must_change) {
     console.log('[lenen] 默认校长账号 admin / change-me-on-first-login（首次登录后请立即改密码）');

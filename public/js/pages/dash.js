@@ -280,7 +280,7 @@ export async function dash(m) {
 
     if (!blocks.length) {
       blocks.push(el('section', { class: 'panel' },
-        emptyState('layout-dashboard', '欢迎使用乐恩报道管理系统', '当前账号暂无统计模块权限，请从左侧菜单进入你负责的业务页面，或联系校长补充权限。')
+        emptyState('layout-dashboard', '欢迎使用乐恩报到管理系统', '当前账号暂无统计模块权限，请从左侧菜单进入你负责的业务页面，或联系校长补充权限。')
       ));
     }
 

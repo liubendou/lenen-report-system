@@ -5,7 +5,7 @@ export const state = {
   version: '',
   settings: {
     org_name: '乐恩教育',
-    camp_name: '报道管理系统',
+    camp_name: '报到管理系统',
     late_time: '',
     print_paper: 'a4',
     print_footer: '请妥善保管本回执，凭此办理入住与核对。',

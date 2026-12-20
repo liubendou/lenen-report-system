@@ -37,7 +37,7 @@ function themeToggleButton(onToggleTheme) {
 
 export function renderLogin(app, { onSuccess, onToggleTheme }) {
   const org = state.settings.org_name || '乐恩教育';
-  const camp = state.settings.camp_name || '报道管理系统';
+  const camp = state.settings.camp_name || '报到管理系统';
   const mark = org.slice(0, 1) || '乐';
   const u = textField({ name: 'username', label: '账号', placeholder: '员工账号或手机号', autocomplete: 'username', autofocus: true, required: true });
   const p = pwField({ name: 'password', label: '密码', placeholder: '区分大小写，注意输入法', autocomplete: 'current-password', required: true });

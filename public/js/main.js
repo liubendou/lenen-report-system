@@ -133,7 +133,7 @@ function permittedNav() {
 
 function updateBranding(cfg = state.settings) {
   const org = (cfg && cfg.org_name) || '乐恩教育';
-  const camp = (cfg && cfg.camp_name) || '报道管理系统';
+  const camp = (cfg && cfg.camp_name) || '报到管理系统';
   if (brandMarkEl) brandMarkEl.textContent = org.slice(0, 1) || '乐';
   if (brandNameEl) brandNameEl.textContent = org;
   if (brandSubEl) brandSubEl.textContent = camp;
@@ -296,7 +296,7 @@ function buildLayout() {
 
   brandMarkEl = el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '乐');
   brandNameEl = el('div', { class: 'brand-name' }, '乐恩教育');
-  brandSubEl = el('div', { class: 'brand-sub' }, '报道管理系统');
+  brandSubEl = el('div', { class: 'brand-sub' }, '报到管理系统');
   avatarEl = el('div', { class: 'avatar', 'aria-hidden': 'true' }, '');
   userNameEl = el('button', {
     type: 'button',
