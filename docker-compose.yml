@@ -1,7 +1,7 @@
 services:
   lenen:
     build: .
-    image: lenen-checkin:2.0.0
+    image: lenen-checkin:3.2.0
     container_name: lenen
     restart: unless-stopped
     ports:

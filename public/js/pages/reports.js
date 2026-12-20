@@ -2,7 +2,7 @@
 import {
   api, state, has, downloadFile, fmtDT, fmtMoney, todaySh, getHashParams, setHashParams,
 } from '../api.js';
-import { el, btn, pill, pageHeader, emptyState, skeletonRows, toast, opText, matchKw } from '../ui.js';
+import { el, btn, pill, pageHeader, emptyState, skeletonRows, toast, opText, matchKw, runAction, truncatedNotice } from '../ui.js';
 import { printTableSheet } from '../print.js';
 
 export async function reports(m) {
@@ -36,6 +36,7 @@ export async function reports(m) {
   const filterBar = el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' });
   const statWrap = el('div', { class: 'grid-kpi' });
   const extraWrap = el('div');
+  const truncHost = el('div');
   const tableWrap = el('div');
 
   const tabBar = el('div', { class: 'seg-tabs', role: 'tablist', 'aria-label': '报表类别', style: 'flex-wrap:wrap' },
@@ -101,6 +102,7 @@ export async function reports(m) {
 
     const my = ++seq;
     tableWrap.replaceChildren(skeletonRows(4));
+    truncHost.replaceChildren();
     extraWrap.replaceChildren();
     statWrap.replaceChildren();
     statWrap.hidden = true;
@@ -196,6 +198,17 @@ export async function reports(m) {
 
       lastHeads = heads;
       lastRows = rows;
+      const notices = [];
+      const tn = truncatedNotice(j);
+      if (tn) {
+        notices.push(tn);
+      } else if (t.key === 'reconcile' && j.logs_truncated) {
+        const shown = (j.logs || []).length;
+        notices.push(el('div', { class: 'notice trunc-notice', 'data-tone': 'info', role: 'status' },
+          el('span', {}, `共 ${j.logs_total} 条流水，下方明细仅展示前 ${shown} 条；上方汇总为完整数据，导出可查看全量流水`)
+        ));
+      }
+      truncHost.replaceChildren(...notices);
       renderTable();
     } catch (e) {
       if (my !== seq) return;
@@ -240,15 +253,18 @@ export async function reports(m) {
     return '';
   }
 
-  async function doExport(fmt) {
-    try {
-      const ext = fmt === 'xlsx' ? 'xlsx' : 'csv';
-      await downloadFile(buildUrl(cur, fmt), `${cur.label}${fileSuffix()}.${ext}`);
-      toast(`已开始下载 ${ext.toUpperCase()}`, 'ok');
-    } catch (e) { toast(e.message, 'err'); }
+  async function doExport(fmt, btnEl) {
+    const ext = fmt === 'xlsx' ? 'xlsx' : 'csv';
+    await runAction(btnEl, () => downloadFile(buildUrl(cur, fmt), `${cur.label}${fileSuffix()}.${ext}`), {
+      okMsg: `已开始下载 ${ext.toUpperCase()}`,
+    });
   }
 
   const headRight = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+    btn('查询 / 刷新', {
+      variant: 'outline', iconName: 'refresh',
+      onClick: (ev) => runAction(ev.currentTarget, () => show(cur)),
+    }),
     btn('打印', {
       variant: 'outline', iconName: 'printer',
       onClick: () => {
@@ -260,8 +276,8 @@ export async function reports(m) {
         printTableSheet(cur.label, sub, lastHeads, filtered.map(rowText));
       },
     }),
-    canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'file-spreadsheet', onClick: () => doExport('xlsx') }) : null,
-    canExport ? btn('导出 CSV', { variant: 'ghost', iconName: 'download', onClick: () => doExport('csv') }) : null
+    canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'file-spreadsheet', onClick: (ev) => doExport('xlsx', ev.currentTarget) }) : null,
+    canExport ? btn('导出 CSV', { variant: 'ghost', iconName: 'download', onClick: (ev) => doExport('csv', ev.currentTarget) }) : null
   );
 
   m.append(
@@ -272,9 +288,10 @@ export async function reports(m) {
     el('section', { class: 'panel' },
       el('div', { class: 'filter-bar' },
         kwInput,
-        btn('重置', { size: 'sm', variant: 'ghost', onClick: () => { kwInput.value = ''; renderTable(); } }),
+        btn('重置', { size: 'sm', variant: 'ghost', className: 'btn-reset', onClick: () => { kwInput.value = ''; renderTable(); } }),
         countMeta
       ),
+      truncHost,
       tableWrap
     )
   );

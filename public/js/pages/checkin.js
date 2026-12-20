@@ -1,33 +1,25 @@
 // 一站式报到接待大厅：全局刷卡监听 + 5 步按权限流水线向导 + 一键队列胶囊 + 实时列表
 import {
   api, state, has, fmtDT, statusTone, photoUrl, bumpPhoto,
-  getClasses, getCampuses, getFeePresets, getHashParams, setHashParams, onDataChange,
+  getClasses, getCampuses, getFeePresets, invalidateMetaCache,
+  getHashParams, setHashParams, onDataChange,
+  safeGet, safeSet, safeSessionGet, safeSessionRemove,
 } from '../api.js';
 import { icon } from '../icons.js';
 import {
-  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, askConfirm, openDialog,
+  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, askConfirm,
   fillSelect, quickPillsBar, segControl, classCombo, opText,
+  idcardStatusHint, runAction,
 } from '../ui.js';
 import { pageEnter, celebrate, sfx, shake } from '../fx.js';
 import { parseScanInput, attachGlobalScanner } from '../scanner.js';
 import { mountFeeEditor } from '../fee_editor.js';
+import { openCatalogBatchDialog } from '../catalog_dialog.js';
 import { printReceipt } from '../print.js';
 import { densityButton } from '../table.js';
+import { createCamController } from './checkin_cam.js';
 
 const PAGE_SIZE = 50;
-
-function captureCropped3x4(source, sw, sh) {
-  const tw = 360, th = 480;
-  const targetRatio = tw / th;
-  const srcRatio = sw / sh;
-  let sx = 0, sy = 0, cw = sw, ch = sh;
-  if (srcRatio > targetRatio) { cw = sh * targetRatio; sx = (sw - cw) / 2; }
-  else { ch = sw / targetRatio; sy = (sh - ch) / 2; }
-  const cv = document.createElement('canvas');
-  cv.width = tw; cv.height = th;
-  cv.getContext('2d').drawImage(source, sx, sy, cw, ch, 0, 0, tw, th);
-  return cv.toDataURL('image/jpeg', 0.82);
-}
 
 function checkinOp(s) {
   if (s.checkin_at) return s.checkin_by_name || s.checkin_by || s.created_by_name || '—';
@@ -41,7 +33,8 @@ export async function checkin(m) {
   let sortVal = hp.get('sort') || 'checkin';
   let offset = 0;
   let scanLive = true;
-  let autoNext = (localStorage.getItem('lenen-auto-next') ?? state.settings.checkin_auto_next) === '1';
+  const savedAutoNext = safeGet('lenen-auto-next', null);
+  let autoNext = (savedAutoNext !== null ? savedAutoNext : state.settings.checkin_auto_next) === '1';
 
   const input = el('input', {
     class: 'input scan-input',
@@ -69,14 +62,16 @@ export async function checkin(m) {
     el('option', { value: 'class_asc', selected: sortVal === 'class_asc' }, '按班级排序')
   );
   const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const scanHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite', hidden: true });
   const qpHost = el('div');
   const workbench = el('div', { hidden: true });
   const listWrap = el('div');
   const pager = el('div', { class: 'dt-pager' });
 
-  let cam = null;
   let photoB64 = null;
   let searchTimer = null;
+  let countsTimer = null;
+  let lastCountsAt = 0;
   let listSeq = 0;
   let currentIds = [];
   let cachedClasses = [];
@@ -85,14 +80,20 @@ export async function checkin(m) {
   let detachScanner = null;
   let unsubSse = null;
   let onKeyHandler = null;
-  let activeWizard = null; // { step, switchStep }
+  let activeWizard = null; // { switchByIndex }
+
+  const camCtrl = createCamController({
+    onCapture: (b64) => { photoB64 = b64; },
+  });
 
   function releaseCamOnly() {
-    if (cam) { cam.getTracks().forEach(t => t.stop()); cam = null; }
+    camCtrl.release();
   }
 
   function stopCam() {
     clearTimeout(searchTimer);
+    clearTimeout(countsTimer);
+    countsTimer = null;
     releaseCamOnly();
     if (detachScanner) { detachScanner(); detachScanner = null; }
     if (unsubSse) { unsubSse(); unsubSse = null; }
@@ -110,89 +111,7 @@ export async function checkin(m) {
   }
 
   function renderCamControls(area, existingPhotoUrl) {
-    const mountFile = () => {
-      const fi = el('input', {
-        type: 'file', accept: 'image/jpeg,image/png,image/webp', class: 'input input-sm',
-        onchange: (e) => {
-          const f = e.target.files[0];
-          if (!f) return;
-          const r = new FileReader();
-          r.onload = () => {
-            const img = new Image();
-            img.onload = () => {
-              const url = captureCropped3x4(img, img.naturalWidth, img.naturalHeight);
-              photoB64 = url.split(',')[1];
-              showPreview(url);
-              toast('照片已就绪（自动裁剪 3:4）', 'ok');
-            };
-            img.onerror = () => toast('无法解析图片', 'err');
-            img.src = String(r.result || '');
-          };
-          r.readAsDataURL(f);
-        },
-      });
-      area.replaceChildren(el('div', { class: 'stack-sm' },
-        existingPhotoUrl ? el('img', { class: 'photo-box', src: existingPhotoUrl, alt: '当前照片' }) : null,
-        el('div', { class: 'muted' }, '未检测到摄像头或 HTTP 受限，可直接上传照片'),
-        fi
-      ));
-    };
-
-    const showPreview = (url) => {
-      area.replaceChildren(el('div', { class: 'row', style: 'align-items:flex-end' },
-        el('img', { class: 'photo-box', src: url, alt: '新拍摄照片' }),
-        el('div', { class: 'stack-sm' },
-          btn('重拍', { size: 'sm', variant: 'outline', iconName: 'camera', onClick: () => { photoB64 = null; startLiveCam(); } }),
-          btn('清除', { size: 'sm', variant: 'ghost', onClick: () => { photoB64 = null; showIdle(); } })
-        )
-      ));
-    };
-
-    const startLiveCam = async () => {
-      releaseCamOnly();
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { mountFile(); return; }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, facingMode: 'user' } });
-        if (!document.contains(area)) { stream.getTracks().forEach(t => t.stop()); return; }
-        cam = stream;
-        const v = el('video', { class: 'cam-view', autoplay: true, playsinline: true, muted: true });
-        v.srcObject = stream;
-        area.replaceChildren(el('div', { class: 'stack-sm' },
-          el('div', { class: 'cam-frame' }, v, el('div', { class: 'cam-guide', 'aria-hidden': 'true' })),
-          el('div', { class: 'row' },
-            btn('拍照', {
-              iconName: 'camera',
-              onClick: () => {
-                if (!v.videoWidth || !v.videoHeight) { toast('摄像头画面加载中…', 'warn'); return; }
-                const url = captureCropped3x4(v, v.videoWidth, v.videoHeight);
-                photoB64 = url.split(',')[1];
-                releaseCamOnly();
-                showPreview(url);
-                sfx('ok');
-              },
-            }),
-            btn('选图片', { size: 'sm', variant: 'outline', onClick: () => { releaseCamOnly(); mountFile(); } }),
-            btn('取消', { size: 'sm', variant: 'ghost', onClick: () => { releaseCamOnly(); showIdle(); } })
-          )
-        ));
-      } catch {
-        mountFile();
-      }
-    };
-
-    const showIdle = () => {
-      area.replaceChildren(el('div', { class: 'row', style: 'align-items:flex-end' },
-        existingPhotoUrl
-          ? el('img', { class: 'photo-box', src: existingPhotoUrl, alt: '已有照片' })
-          : el('div', { class: 'photo-empty' }, icon('user', 24), el('span', {}, '无照片')),
-        el('div', { class: 'stack-sm' },
-          btn(existingPhotoUrl ? '重新拍照' : '开启拍照', { size: 'sm', variant: 'outline', iconName: 'camera', onClick: startLiveCam }),
-          btn('上传图片', { size: 'sm', variant: 'ghost', iconName: 'upload', onClick: mountFile })
-        )
-      ));
-    };
-
-    showIdle();
+    camCtrl.mount(area, existingPhotoUrl);
   }
 
   /* ---- 新生建档卡 ---- */
@@ -204,6 +123,8 @@ export async function checkin(m) {
       toast('系统无此学生，且当前账号无建档权限', 'warn');
       return;
     }
+    const idHint = idcardStatusHint(idcard);
+    const displaySex = idHint.gender || sex;
     const nm = el('input', { class: 'input', value: prefillName || '', placeholder: '真实姓名（必填）' });
     const ph = el('input', { class: 'input num', placeholder: '11 位手机号（必填）' });
     const cp = classCombo('', cachedCampuses, '选已有校区或输入新校区');
@@ -212,10 +133,9 @@ export async function checkin(m) {
 
     const submit = btn('确认建档并进入下一步', {
       iconName: 'check',
-      onClick: async () => {
-        submit.disabled = true;
+      onClick: () => runAction(submit, async () => {
         try {
-          const r = await api('/api/checkin/confirm', {
+          return await api('/api/checkin/confirm', {
             idcard,
             name: nm.value.trim(),
             phone: ph.value.trim(),
@@ -223,15 +143,24 @@ export async function checkin(m) {
             class_name: cl.input.value.trim(),
             photo_b64: photoB64,
           });
+        } catch (e) {
+          sfx('err');
+          throw e;
+        }
+      }, {
+        onDone: (r) => {
+          if (!r) return;
           photoB64 = null;
+          invalidateMetaCache('classes');
+          invalidateMetaCache('campuses');
           bumpPhoto(r.student.id);
           sfx('ok');
           toast(`${r.student.name} 已建档并完成报到`, 'ok');
+          loadQueueCounts();
           loadList(false, true);
           openWizard(r.student.id, has('fee.record') ? 'fees' : 'info');
-        } catch (e) { sfx('err'); toast(e.message, 'err'); }
-        finally { submit.disabled = false; }
-      },
+        },
+      }),
     });
     const onEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit.click(); } };
     [nm, ph, cp.input, cl.input].forEach(x => x.addEventListener('keydown', onEnter));
@@ -240,7 +169,8 @@ export async function checkin(m) {
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
         el('div', {},
           el('h2', { class: 'panel-title' }, '新学生现场建档'),
-          el('p', { class: 'panel-sub num' }, `身份证校验通过 · ${sex} · ${idcard.slice(0, 4)}**********${idcard.slice(14)}${prefillName ? ` · 已自动识别姓名「${prefillName}」` : ''}`)
+          el('p', { class: 'panel-sub num' }, `身份证 · ${displaySex} · ${idcard.slice(0, 4)}**********${idcard.slice(14)}${prefillName ? ` · 已自动识别姓名「${prefillName}」` : ''}`),
+          idHint.msg ? el('div', { class: idHint.tone === 'ok' ? 'idcard-hint is-ok' : 'idcard-hint is-err' }, idHint.msg) : null
         ),
         btn('取消', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => closeWorkbench(true) })
       ),
@@ -310,9 +240,13 @@ export async function checkin(m) {
     }
 
     async function refreshDetail() {
-      detail = await api('/api/student/detail', { id: sid }, undefined, { silent: true });
-      refreshHeadBadges();
-      renderStepBar();
+      try {
+        detail = await api('/api/student/detail', { id: sid }, undefined, { silent: true });
+        refreshHeadBadges();
+        renderStepBar();
+      } catch (e) {
+        toast(e.message || '刷新档案失败', 'err');
+      }
     }
 
     function renderStepBar() {
@@ -357,10 +291,9 @@ export async function checkin(m) {
 
         const confirmBtn = canConfirm ? btn(stu.status === '已导入' ? '确认报到并下一步' : '保存核对并下一步', {
           iconName: 'check',
-          onClick: async () => {
-            confirmBtn.disabled = true;
+          onClick: () => runAction(confirmBtn, async () => {
             try {
-              const r = await api('/api/checkin/confirm', {
+              return await api('/api/checkin/confirm', {
                 student_id: stu.id,
                 name: nm.value.trim(),
                 phone: ph.value.trim(),
@@ -368,17 +301,26 @@ export async function checkin(m) {
                 class_name: cl.input.value.trim(),
                 photo_b64: photoB64,
               });
+            } catch (e) {
+              sfx('err');
+              throw e;
+            }
+          }, {
+            onDone: async (r) => {
+              if (!r) return;
               photoB64 = null;
+              invalidateMetaCache('classes');
+              invalidateMetaCache('campuses');
               bumpPhoto(stu.id);
               sfx('ok');
               if (r.fee_ok) celebrate();
               toast(`${r.student.name} 报到已确认`, 'ok');
               await refreshDetail();
+              loadQueueCounts();
               loadList(false, true);
               advanceOrFinish();
-            } catch (e) { sfx('err'); toast(e.message, 'err'); }
-            finally { confirmBtn.disabled = false; }
-          },
+            },
+          }),
         }) : null;
         if (canConfirm) {
           [nm, ph, cp.input, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
@@ -402,15 +344,18 @@ export async function checkin(m) {
             ),
             canUndo ? btn('撤销报到', {
               size: 'sm', variant: 'destructive-outline', iconName: 'undo-2',
-              onClick: async () => {
+              onClick: async (e) => {
+                const target = e && e.currentTarget;
                 const ok = await askConfirm('撤销报到？', `将 ${stu.name} 退回「已导入」状态。`, { danger: true, ok: '确认撤销' });
                 if (!ok) return;
-                try {
-                  await api('/api/checkin/undo', { student_id: stu.id });
-                  toast('已撤销报到', 'ok');
-                  loadList(false, true);
-                  closeWorkbench(true);
-                } catch (e) { toast(e.message, 'err'); }
+                await runAction(target, () => api('/api/checkin/undo', { student_id: stu.id }), {
+                  okMsg: '已撤销报到',
+                  onDone: () => {
+                    loadQueueCounts();
+                    loadList(false, true);
+                    closeWorkbench(true);
+                  },
+                });
               },
             }) : null
           )
@@ -426,10 +371,12 @@ export async function checkin(m) {
           student: stu, fees: detail.fees, fee_ok: detail.fee_ok, dorm: detail.dorm, presets: cachedPresets,
           onSaved: async () => {
             await refreshDetail();
+            loadQueueCounts();
             loadList(false, true);
           },
           onAssigned: async () => {
             await refreshDetail();
+            loadQueueCounts();
             loadList(false, true);
           },
         });
@@ -451,16 +398,24 @@ export async function checkin(m) {
             ? avail.map(d => el('option', { value: d.id }, `${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}）`))
             : el('option', { value: '' }, `暂无空的「${stu.sex}」宿舍床位`)
         );
-        const quickAssign = async (strategy) => {
+        const quickAssign = (btnEl, strategy) => runAction(btnEl, async () => {
           try {
-            const r = await api('/api/dorm/quick-assign', { student_id: stu.id, strategy });
+            return await api('/api/dorm/quick-assign', { student_id: stu.id, strategy });
+          } catch (e) {
+            sfx('err');
+            throw e;
+          }
+        }, {
+          onDone: async (r) => {
+            if (!r) return;
             sfx('ok');
             toast(`已分配：${r.dorm.building} ${r.dorm.floor}层 ${r.dorm.room}`, 'ok');
             await refreshDetail();
+            loadQueueCounts();
             loadList(false, true);
             advanceOrFinish();
-          } catch (e) { sfx('err'); toast(e.message, 'err'); }
-        };
+          },
+        });
         stepBody.replaceChildren(el('div', { class: 'stack' },
           !detail.fee_ok ? el('div', { class: 'notice' }, '提示：该生必缴四项费用尚未齐备。自动分配会跳过未缴齐学生；如确需现场安排，可手动指定宿舍。') : null,
           detail.dorm
@@ -471,31 +426,43 @@ export async function checkin(m) {
                 ),
                 btn('退床重分', {
                   size: 'sm', variant: 'outline',
-                  onClick: async () => {
-                    try { await api('/api/dorm/unassign', { student_id: stu.id }); await refreshDetail(); loadList(false, true); switchStep('dorm'); }
-                    catch (e) { toast(e.message, 'err'); }
-                  },
+                  onClick: (e) => runAction(e.currentTarget, () => api('/api/dorm/unassign', { student_id: stu.id }), {
+                    onDone: async () => {
+                      await refreshDetail();
+                      loadQueueCounts();
+                      loadList(false, true);
+                      switchStep('dorm');
+                    },
+                  }),
                 })
               )
             : el('div', { class: 'stack-sm' },
-                el('div', { class: 'row', style: 'gap:8px' },
-                  btn('同班优先一键秒分', { iconName: 'sparkles', disabled: !avail.length, onClick: () => quickAssign('class') }),
-                  btn('顺序紧凑一键秒分', { variant: 'outline', disabled: !avail.length, onClick: () => quickAssign('compact') })
+                el('div', { class: 'row gap-2' },
+                  btn('同班优先一键秒分', { iconName: 'sparkles', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'class') }),
+                  btn('顺序紧凑一键秒分', { variant: 'outline', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'compact') })
                 ),
-                el('div', { class: 'row', style: 'gap:8px' },
+                el('div', { class: 'row gap-2' },
                   sel,
                   btn('分配到选定宿舍', {
                     variant: 'outline', disabled: !avail.length,
-                    onClick: async () => {
+                    onClick: (e) => runAction(e.currentTarget, async () => {
                       try {
-                        await api('/api/dorm/assign', { student_id: stu.id, dorm_id: Number(sel.value) });
+                        return await api('/api/dorm/assign', { student_id: stu.id, dorm_id: Number(sel.value) });
+                      } catch (err) {
+                        sfx('err');
+                        throw err;
+                      }
+                    }, {
+                      onDone: async (r) => {
+                        if (!r) return;
                         sfx('ok');
                         toast('宿舍已分配', 'ok');
                         await refreshDetail();
+                        loadQueueCounts();
                         loadList(false, true);
                         advanceOrFinish();
-                      } catch (e) { sfx('err'); toast(e.message, 'err'); }
-                    },
+                      },
+                    }),
                   })
                 )
               ),
@@ -505,7 +472,13 @@ export async function checkin(m) {
           )
         ));
       } else if (key === 'supplies') {
-        const sj = await api('/api/supply/list', { student_id: stu.id }, undefined, { silent: true });
+        let sj;
+        try {
+          sj = await api('/api/supply/list', { student_id: stu.id }, undefined, { silent: true });
+        } catch (e) {
+          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载物资失败'));
+          return;
+        }
         const cat = sj.catalog || [];
         const recs = new Map((sj.records || []).map(r => [r.item_id, r]));
         const items = [];
@@ -514,15 +487,14 @@ export async function checkin(m) {
             el('span', { class: 'muted' }, '点击分段按钮一键切换状态，最后点一次保存即可'),
             cat.length ? btn('全套一键标记已领', {
               size: 'sm', variant: 'outline', iconName: 'check-check',
-              onClick: async () => {
-                try {
-                  await api('/api/supply/batch-set', { student_ids: [stu.id], all_items: true, status: '已领' });
+              onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_ids: [stu.id], all_items: true, status: '已领' }), {
+                onDone: async () => {
                   sfx('ok');
                   toast('已全套标记已领', 'ok');
                   await refreshDetail();
                   advanceOrFinish();
-                } catch (e) { toast(e.message, 'err'); }
-              },
+                },
+              }),
             }) : null
           ),
           cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
@@ -540,74 +512,60 @@ export async function checkin(m) {
               items.push({ item_id: it.id, get: () => ({ item_id: it.id, status: st, note: note.value.trim() }) });
               return el('tr', {}, el('td', {}, el('strong', {}, it.name)), el('td', {}, seg), el('td', {}, note));
             }))
-          )) : el('div', { class: 'row', style: 'gap:10px;padding:10px 0' },
+          )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
             el('span', { class: 'muted' }, '暂未维护物资目录'),
             btn('立即添加物资', {
               size: 'sm', iconName: 'plus',
-              onClick: () => {
-                const inp = el('input', { class: 'input', placeholder: '输入物资名（逗号/顿号可一次加多个，如 床单被罩、门禁卡套）' });
-                openDialog({
-                  title: '快速添加物资目录',
-                  content: el('div', { class: 'field' }, el('label', {}, '物资名称'), inp),
-                  actions: [
-                    { label: '取消', variant: 'outline' },
-                    {
-                      label: '确认添加', variant: 'primary',
-                      onClick: async () => {
-                        const names = inp.value.split(/[\n\r,，、;；]+/).map(x => x.trim()).filter(Boolean);
-                        if (!names.length) { toast('请输入物资名称', 'warn'); return false; }
-                        try { await api('/api/supplies/catalog', { names }); toast('物资目录已更新', 'ok'); switchStep('supplies'); }
-                        catch (e) { toast(e.message, 'err'); return false; }
-                      },
-                    },
-                  ],
-                });
-                setTimeout(() => inp.focus(), 30);
-              },
+              onClick: () => openCatalogBatchDialog('supplies', () => switchStep('supplies')),
             })
           ),
           el('div', { class: 'row-between' },
             btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'supplies') - 1].key) }),
-            el('div', { class: 'row', style: 'gap:8px' },
+            el('div', { class: 'row gap-2' },
               cat.length ? btn('保存物资并下一步', {
                 iconName: 'check',
-                onClick: async () => {
-                  try {
-                    await api('/api/supply/batch-set', { student_id: stu.id, items: items.map(x => x.get()) });
+                onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_id: stu.id, items: items.map(x => x.get()) }), {
+                  onDone: async () => {
                     sfx('ok');
                     toast('物资已保存', 'ok');
                     await refreshDetail();
                     advanceOrFinish();
-                  } catch (e) { toast(e.message, 'err'); }
-                },
+                  },
+                }),
               }) : null,
               nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
             )
           )
         ));
       } else if (key === 'books') {
-        const bj = await api('/api/book/list', { student_id: stu.id }, undefined, { silent: true });
+        let bj;
+        try {
+          bj = await api('/api/book/list', { student_id: stu.id }, undefined, { silent: true });
+        } catch (e) {
+          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载书目失败'));
+          return;
+        }
         const cat = bj.catalog || [];
         const counts = new Map((bj.records || []).map(r => [r.book_id, r.count]));
         const tbody = el('tbody');
         const renderBooks = () => {
           tbody.replaceChildren(...cat.map(bk => {
             const cnt = counts.get(bk.id) || 0;
-            const give = async (delta) => {
-              try {
-                const r = await api('/api/book/give', { student_id: stu.id, book_id: bk.id, delta });
+            const give = (btnEl, delta) => runAction(btnEl, () => api('/api/book/give', { student_id: stu.id, book_id: bk.id, delta }), {
+              onDone: (r) => {
+                if (!r) return;
                 counts.set(bk.id, r.count);
                 sfx('ok');
                 renderBooks();
                 refreshDetail();
-              } catch (e) { toast(e.message, 'err'); }
-            };
+              },
+            });
             return el('tr', {},
               el('td', {}, el('strong', {}, bk.name)),
               el('td', { class: 'num' }, pill(cnt > 0 ? `${cnt} 本` : '未发', cnt > 0 ? 'ok' : 'neutral')),
-              el('td', {}, el('div', { class: 'row', style: 'gap:6px' },
-                btn('发一本', { size: 'sm', iconName: 'plus', onClick: () => give(1) }),
-                cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: () => give(-1) }) : null
+              el('td', {}, el('div', { class: 'row gap-1' },
+                btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => give(e.currentTarget, 1) }),
+                cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => give(e.currentTarget, -1) }) : null
               ))
             );
           }));
@@ -618,45 +576,25 @@ export async function checkin(m) {
             el('span', { class: 'muted' }, '点击即发即保存，支持全套一键发放'),
             cat.length ? btn('全套各发 1 本', {
               size: 'sm', variant: 'outline', iconName: 'check-check',
-              onClick: async () => {
-                try {
-                  await api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 });
+              onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 }), {
+                onDone: () => {
                   cat.forEach(bk => counts.set(bk.id, (counts.get(bk.id) || 0) + 1));
                   sfx('ok');
                   toast('已全套发放各 1 本', 'ok');
                   renderBooks();
                   refreshDetail();
-                } catch (e) { toast(e.message, 'err'); }
-              },
+                },
+              }),
             }) : null
           ),
           cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
             el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发'), el('th', {}, '操作'))),
             tbody
-          )) : el('div', { class: 'row', style: 'gap:10px;padding:10px 0' },
+          )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
             el('span', { class: 'muted' }, '暂未维护教材书目'),
             btn('立即添加书目', {
               size: 'sm', iconName: 'plus',
-              onClick: () => {
-                const inp = el('input', { class: 'input', placeholder: '输入书名（逗号/顿号可一次加多本，如 公共英语、高等数学）' });
-                openDialog({
-                  title: '快速添加教材书目',
-                  content: el('div', { class: 'field' }, el('label', {}, '书目名称'), inp),
-                  actions: [
-                    { label: '取消', variant: 'outline' },
-                    {
-                      label: '确认添加', variant: 'primary',
-                      onClick: async () => {
-                        const names = inp.value.split(/[\n\r,，、;；]+/).map(x => x.trim()).filter(Boolean);
-                        if (!names.length) { toast('请输入书名', 'warn'); return false; }
-                        try { await api('/api/books/catalog', { names }); toast('教材书目已更新', 'ok'); switchStep('books'); }
-                        catch (e) { toast(e.message, 'err'); return false; }
-                      },
-                    },
-                  ],
-                });
-                setTimeout(() => inp.focus(), 30);
-              },
+              onClick: () => openCatalogBatchDialog('books', () => switchStep('books')),
             })
           ),
           el('div', { class: 'row-between' },
@@ -731,7 +669,9 @@ export async function checkin(m) {
     ], queueKey, (k) => { queueKey = k; loadList(true); }));
   }
 
-  async function loadQueueCounts() {
+  async function fetchQueueCountsNow() {
+    countsTimer = null;
+    lastCountsAt = Date.now();
     try {
       const d = await api('/api/dash', undefined, 'GET', { silent: true });
       const by = d.byStatus || [];
@@ -746,6 +686,18 @@ export async function checkin(m) {
         enrolled: cnt('在训'),
       });
     } catch { renderQuickPills(); }
+  }
+
+  function loadQueueCounts(force = false) {
+    const elapsed = Date.now() - lastCountsAt;
+    if (force || elapsed >= 1500) {
+      clearTimeout(countsTimer);
+      fetchQueueCountsNow();
+      return;
+    }
+    if (!countsTimer) {
+      countsTimer = setTimeout(fetchQueueCountsNow, Math.max(200, 1500 - elapsed));
+    }
   }
 
   async function loadList(resetPage = false, silent = false) {
@@ -774,7 +726,6 @@ export async function checkin(m) {
       currentIds = rows.map(s => s.id);
       const total = j.total ?? rows.length;
       countMeta.textContent = `共 ${total} 人`;
-      loadQueueCounts();
 
       if (!rows.length) {
         listWrap.replaceChildren(emptyState('scan-line', '没有匹配的学生', '可切换上方队列胶囊或直接刷 18 位身份证现场建档'));
@@ -854,9 +805,26 @@ export async function checkin(m) {
     loadList(true);
   }
 
+  function updateScanHint() {
+    const raw = input.value.trim();
+    const isPhone = /^1[3-9]\d{9}$/.test(raw);
+    const looksLikeId = !isPhone && /^\d{12,17}[\dXx]?$/.test(raw);
+    if (!looksLikeId) {
+      scanHint.hidden = true;
+      scanHint.textContent = '';
+      scanHint.className = 'idcard-hint';
+      return;
+    }
+    const h = idcardStatusHint(raw);
+    scanHint.hidden = !h.msg;
+    scanHint.textContent = h.msg;
+    scanHint.className = h.tone === 'ok' ? 'idcard-hint is-ok' : (h.tone === 'danger' ? 'idcard-hint is-err' : 'idcard-hint');
+  }
+
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit(); } });
   input.addEventListener('input', () => {
     clearTimeout(searchTimer);
+    updateScanHint();
     if (parseScanInput(input.value)) return;
     searchTimer = setTimeout(() => loadList(true), 220);
   });
@@ -875,7 +843,7 @@ export async function checkin(m) {
 
   const autoChk = el('input', {
     type: 'checkbox', checked: autoNext,
-    onchange: () => { autoNext = autoChk.checked; try { localStorage.setItem('lenen-auto-next', autoNext ? '1' : '0'); } catch {} },
+    onchange: () => { autoNext = autoChk.checked; safeSet('lenen-auto-next', autoNext ? '1' : '0'); },
   });
 
   detachScanner = attachGlobalScanner((parsed) => {
@@ -883,8 +851,8 @@ export async function checkin(m) {
   });
 
   unsubSse = onDataChange(['students', 'checkin', 'fees', 'dorms'], () => {
+    loadQueueCounts();
     if (workbench.hidden) loadList(false, true);
-    else loadQueueCounts();
   });
 
   onKeyHandler = (e) => {
@@ -907,8 +875,9 @@ export async function checkin(m) {
         el('div', { class: 'scan-bar' },
           input,
           btn('查询 / 建档', { iconName: 'search', size: 'lg', onClick: handleSubmit }),
-          btn('重置', { variant: 'outline', size: 'lg', onClick: () => { input.value = ''; sexSel.value = ''; clsSel.value = ''; queueKey = 'all'; loadList(true); input.focus(); } })
+          btn('重置', { variant: 'outline', size: 'lg', onClick: () => { input.value = ''; updateScanHint(); sexSel.value = ''; clsSel.value = ''; queueKey = 'all'; loadList(true); input.focus(); } })
         ),
+        scanHint,
         qpHost,
         el('div', { class: 'filter-bar', style: 'margin-bottom:0' }, sexSel, clsSel, sortSel, densityButton(), countMeta)
       ),
@@ -925,9 +894,10 @@ export async function checkin(m) {
   );
 
   renderQuickPills();
+  loadQueueCounts(true);
   await loadList(true);
-  const preSid = Number(hp.get('sid') || sessionStorage.getItem('checkin_sid') || 0);
-  sessionStorage.removeItem('checkin_sid');
+  const preSid = Number(hp.get('sid') || safeSessionGet('checkin_sid', '') || 0);
+  safeSessionRemove('checkin_sid');
   if (preSid) openWizard(preSid, hp.get('step') || 'info');
   else input.focus();
 }

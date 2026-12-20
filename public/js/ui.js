@@ -1,6 +1,6 @@
 // 通用可访问 UI 组件原语（Basecoat 语义类 + 原生 HTML + Anime.js / AutoAnimate）
 import { icon } from './icons.js';
-import { api, state, has, navigate } from './api.js';
+import { api, state, has, navigate, getRecentStudents } from './api.js';
 import { autoList, popIn, shake } from './fx.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -392,12 +392,19 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
   let timer = null;
   let dormCache = null;
 
+  const cmdFooter = el('div', { class: 'cmd-footer', role: 'note', 'aria-label': '快捷键提示' },
+    el('span', {}, el('kbd', {}, '↑'), el('kbd', {}, '↓'), ' 选择'),
+    el('span', {}, el('kbd', {}, 'Enter'), ' 确认'),
+    el('span', {}, el('kbd', {}, 'Esc'), ' 关闭')
+  );
+
   const { close } = openDialog({
     size: 'cmd',
     hideHeader: true,
     content: el('div', {},
       el('div', { class: 'cmd-input-row' }, icon('search', 17), input, el('kbd', { class: 'muted' }, 'Esc')),
-      list
+      list,
+      cmdFooter
     ),
   });
 
@@ -443,9 +450,36 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
     if (act && typeof act.scrollIntoView === 'function') act.scrollIntoView({ block: 'nearest' });
   }
 
+  function buildStudentSubs(s) {
+    const subs = [];
+    if (has('student.edit') && ['已导入', '报到中'].includes(s.status)) {
+      subs.push({ label: '报到', run: () => navigate('#checkin', { sid: s.id }) });
+    }
+    if (has('fee.record')) {
+      subs.push({ label: '缴费', run: () => navigate('#fees', { sid: s.id }) });
+    }
+    if (has('dorm.assign') && !s.dorm_label && !['离校办理中', '已离校'].includes(s.status)) {
+      subs.push({ label: '分宿', run: () => navigate('#dorm', { assign: s.id }) });
+    }
+    return subs;
+  }
+
   function buildStatic(q) {
     const kw = q.toLowerCase();
     const out = [];
+    if (!kw && has('student.view')) {
+      const recents = getRecentStudents();
+      for (const s of recents) {
+        out.push({
+          sec: '最近访问学生',
+          ico: 'history',
+          label: `${s.name}（${s.class_name || '未分班'}）`,
+          hint: [s.campus, s.status].filter(Boolean).join(' · '),
+          subs: buildStudentSubs(s),
+          run: () => onPickStudent(s),
+        });
+      }
+    }
     const matchedActions = quickActions
       .filter(a => !kw || a.label.toLowerCase().includes(kw) || (a.keywords || '').toLowerCase().includes(kw))
       .slice(0, kw ? 6 : 4)
@@ -477,26 +511,14 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
       }
       const [sj, dj] = await Promise.all(tasks);
       if (my !== seq) return;
-      const stuItems = ((sj && sj.students) || []).map(s => {
-        const subs = [];
-        if (has('student.edit') && ['已导入', '报到中'].includes(s.status)) {
-          subs.push({ label: '报到', run: () => navigate('#checkin', { sid: s.id }) });
-        }
-        if (has('fee.record')) {
-          subs.push({ label: '缴费', run: () => { sessionStorage.setItem('fee_sid', String(s.id)); navigate('#fees'); } });
-        }
-        if (has('dorm.assign') && !s.dorm_label && !['离校办理中', '已离校'].includes(s.status)) {
-          subs.push({ label: '分宿', run: () => navigate('#dorm', { assign: s.id }) });
-        }
-        return {
-          sec: '学生档案（回车打开 360° 抽屉）',
-          ico: 'user',
-          label: `${s.name}（${s.class_name || '未分班'}）`,
-          hint: `${s.status}${s.dorm_label ? ' · ' + s.dorm_label : ''}`,
-          subs,
-          run: () => onPickStudent(s),
-        };
-      });
+      const stuItems = ((sj && sj.students) || []).map(s => ({
+        sec: '学生档案（回车打开 360° 抽屉）',
+        ico: 'user',
+        label: `${s.name}（${s.class_name || '未分班'}）`,
+        hint: `${s.status}${s.dorm_label ? ' · ' + s.dorm_label : ''}`,
+        subs: buildStudentSubs(s),
+        run: () => onPickStudent(s),
+      }));
       const dormItems = ((dj && dj.dorms) || [])
         .filter(d => matchKw(q, d.building, d.room, `${d.building}${d.room}`, `${d.floor}层`))
         .slice(0, 5)
@@ -518,9 +540,17 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
 
   input.addEventListener('input', refresh);
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); activeIdx = Math.min(results.length - 1, activeIdx + 1); updateSel(); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); activeIdx = Math.max(0, activeIdx - 1); updateSel(); }
-    else if (e.key === 'Enter' && results[activeIdx]) { e.preventDefault(); close(); results[activeIdx].run(); }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (results.length) { activeIdx = Math.min(results.length - 1, activeIdx + 1); updateSel(); }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (results.length) { activeIdx = Math.max(0, activeIdx - 1); updateSel(); }
+    } else if (e.key === 'Enter' && results[activeIdx]) {
+      e.preventDefault();
+      close();
+      results[activeIdx].run();
+    }
   });
   refresh();
   setTimeout(() => input.focus(), 20);
@@ -637,6 +667,70 @@ export function formatAuditDetail(action, raw) {
   } catch {
     return s;
   }
+}
+
+/* ---- 统一异步操作防重提交与错误提示 ---- */
+export async function runAction(btnEl, fn, opts = {}) {
+  if (btnEl) {
+    if (btnEl.disabled) return undefined;
+    btnEl.disabled = true;
+    btnEl.classList.add('is-loading');
+  }
+  try {
+    const res = await fn();
+    if (opts.okMsg) {
+      const msg = typeof opts.okMsg === 'function' ? opts.okMsg(res) : opts.okMsg;
+      if (msg) toast(msg, 'ok');
+    }
+    if (opts.onDone) await opts.onDone(res);
+    return res;
+  } catch (e) {
+    toast((e && e.message) || '操作失败', 'err');
+    return undefined;
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.classList.remove('is-loading');
+    }
+  }
+}
+
+/* ---- 列表截断友好提示条 ---- */
+export function truncatedNotice(data, extraText = '') {
+  if (!data || !data.truncated) return null;
+  const limit = data.limit || data.pending_limit || '';
+  const head = limit ? `当前仅显示前 ${limit} 条` : '当前仅显示部分记录';
+  const msg = `${head}，请缩小筛选条件或导出查看全量${extraText ? ` · ${extraText}` : ''}`;
+  return el('div', { class: 'notice trunc-notice', 'data-tone': 'info', role: 'status' },
+    el('span', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, icon('info', 15), el('span', {}, msg))
+  );
+}
+
+/* ---- 18 位中国身份证实时校验与性别推断（GB 11643-1999） ---- */
+const ID_WEIGHTS = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+const ID_CHECK = ['1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'];
+
+export function idcardStatusHint(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (!s) return { valid: false, msg: '', gender: '', tone: 'neutral' };
+  if (s.length < 18) return { valid: false, msg: `已输入 ${s.length}/18 位`, gender: '', tone: 'neutral' };
+  if (!/^\d{17}[\dX]$/.test(s)) {
+    return { valid: false, msg: '格式错误：前 17 位须为数字，末位为数字或 X', gender: '', tone: 'danger' };
+  }
+  const y = Number(s.slice(6, 10));
+  const m = Number(s.slice(10, 12));
+  const d = Number(s.slice(12, 14));
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (y < 1900 || y > 2100 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return { valid: false, msg: '出生日期无效，请核对身份证号', gender: '', tone: 'danger' };
+  }
+  let sum = 0;
+  for (let i = 0; i < 17; i++) sum += Number(s[i]) * ID_WEIGHTS[i];
+  if (ID_CHECK[sum % 11] !== s[17]) {
+    return { valid: false, msg: '校验位不匹配，请核对身份证号', gender: '', tone: 'danger' };
+  }
+  const gender = Number(s[16]) % 2 === 1 ? '男' : '女';
+  return { valid: true, msg: `校验通过 · ${gender}`, gender, tone: 'ok' };
 }
 
 export { shake };

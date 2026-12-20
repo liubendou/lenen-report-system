@@ -1,6 +1,8 @@
 // 动效与微互动层：Anime.js + AutoAnimate + canvas-confetti + Web Audio + 可选原生语音播报
 // 全部非阻塞动态加载（server.js 自动注入 ?v= 版本戳）；极端异常时静默降级；尊重 prefers-reduced-motion。
 
+import { safeGet, safeSet } from './api.js';
+
 let animeMod = null;
 let autoAnimateFn = null;
 let confettiFn = null;
@@ -103,13 +105,12 @@ export function celebrate() {
 
 /* ---- Web Audio 提示音 ---- */
 let audioCtx = null;
-let sfxOn = true;
-try { sfxOn = localStorage.getItem('lenen-sfx') !== '0'; } catch {}
+let sfxOn = safeGet('lenen-sfx', '1') !== '0';
 
 export function isSfxEnabled() { return sfxOn; }
 export function toggleSfx() {
   sfxOn = !sfxOn;
-  try { localStorage.setItem('lenen-sfx', sfxOn ? '1' : '0'); } catch {}
+  safeSet('lenen-sfx', sfxOn ? '1' : '0');
   if (sfxOn) sfx('ok');
   return sfxOn;
 }
@@ -143,12 +144,11 @@ export function sfx(kind) {
 }
 
 /* ---- 可选原生中文语音播报（默认关闭，门禁模式可一键开启） ---- */
-let ttsOn = false;
-try { ttsOn = localStorage.getItem('lenen-tts') === '1'; } catch {}
+let ttsOn = safeGet('lenen-tts', '0') === '1';
 export function isTtsEnabled() { return ttsOn; }
 export function toggleTts() {
   ttsOn = !ttsOn;
-  try { localStorage.setItem('lenen-tts', ttsOn ? '1' : '0'); } catch {}
+  safeSet('lenen-tts', ttsOn ? '1' : '0');
   if (ttsOn) speak('语音播报已开启');
   else { try { window.speechSynthesis && window.speechSynthesis.cancel(); } catch {} }
   return ttsOn;

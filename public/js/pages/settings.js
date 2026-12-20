@@ -1,13 +1,13 @@
 // 系统设置、安全健康体检、数据库热备份管理与收费方案模板（仅校长系统账号可见）
 import {
   api, state, applySettings, fmtDT, fmtBytes, fmtUptime, fmtMoney,
-  downloadFile, getClasses, invalidateMetaCache, onDataChange, navigate,
+  downloadFile, onDataChange, navigate,
 } from '../api.js';
 import {
-  el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, askConfirm, toast, classCombo,
+  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, runAction,
 } from '../ui.js';
-
-const FEE_ITEMS = ['报名费', '住宿费', '书费', '学费', '押金'];
+import { FEE_ITEMS } from '../fee_editor.js';
+import { openFeePresetManager } from '../fee_presets.js';
 
 export async function settings(m) {
   if (!state.me || !state.me.system) {
@@ -26,74 +26,12 @@ export async function settings(m) {
     body
   );
 
-  let classes = [];
-
-  function openPresetDialog(preset) {
-    const nameIn = el('input', { class: 'input', value: preset ? preset.name : '', placeholder: '如 2026 标准全科班', maxlength: 40 });
-    const clsBox = classCombo(preset ? preset.class_name : '', classes, '可选：绑定特定班级（留空通用）');
-    const sortIn = el('input', { type: 'number', class: 'input num', value: preset ? String(preset.sort_order || 0) : '0', style: 'width:100px' });
-    const defChk = el('input', { type: 'checkbox', checked: !!(preset && preset.is_default) });
-    const amtInputs = {};
-    const feeGrid = el('div', { class: 'grid-3', style: 'gap:10px' },
-      ...FEE_ITEMS.map(it => {
-        const inp = el('input', {
-          type: 'number', step: '0.01', min: '0', class: 'input num',
-          value: preset && preset.items ? String(preset.items[it] ?? 0) : '0',
-        });
-        amtInputs[it] = inp;
-        return el('div', { class: 'field' }, el('label', {}, `${it}（元）`), inp);
-      })
-    );
-    openDialog({
-      title: preset ? `编辑收费方案：${preset.name}` : '新建收费方案',
-      description: '前台或财务在缴费编辑区可一键套用各项目金额',
-      size: 'lg',
-      content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '方案名称'), nameIn),
-          el('div', { class: 'field' }, el('label', {}, '绑定班级（可选）'), clsBox)
-        ),
-        feeGrid,
-        el('div', { class: 'row', style: 'gap:16px;flex-wrap:wrap' },
-          el('label', { class: 'check-label' }, defChk, '设为默认优先方案'),
-          el('label', { class: 'row', style: 'gap:6px' }, el('span', { class: 'muted' }, '排序权重：'), sortIn)
-        )
-      ),
-      actions: [
-        { label: '取消', variant: 'outline' },
-        {
-          label: '保存方案',
-          variant: 'primary',
-          onClick: async () => {
-            if (!nameIn.value.trim()) { toast('请填写方案名称', 'warn'); return false; }
-            const items = {};
-            for (const it of FEE_ITEMS) items[it] = Number(amtInputs[it].value) || 0;
-            try {
-              await api('/api/fee-presets/save', {
-                id: preset ? preset.id : undefined,
-                name: nameIn.value.trim(),
-                class_name: clsBox.input.value.trim(),
-                items,
-                sort_order: Number(sortIn.value) || 0,
-                is_default: defChk.checked,
-              });
-              invalidateMetaCache('presets');
-              toast('收费方案已保存', 'ok');
-              load(true);
-            } catch (e) { toast(e.message, 'err'); return false; }
-          },
-        },
-      ],
-    });
-  }
-
   async function load(silent = false) {
     let sj, pj;
     try {
-      [sj, pj, classes] = await Promise.all([
+      [sj, pj] = await Promise.all([
         api('/api/settings', undefined, 'GET', { silent }),
         api('/api/fee-presets', undefined, 'GET', { silent }),
-        getClasses(true).catch(() => []),
       ]);
     } catch (e) {
       body.replaceChildren(el('div', { class: 'panel text-danger' }, e.message));
@@ -152,21 +90,18 @@ export async function settings(m) {
       class: 'stack-sm',
       onsubmit: async (e) => {
         e.preventDefault();
-        saveBtn.disabled = true;
-        try {
-          const r = await api('/api/settings/save', {
-            org_name: fOrg.value.trim(),
-            camp_name: fCamp.value.trim(),
-            late_time: fLate.value.trim(),
-            print_paper: fPaper.value,
-            backup_keep: Number(fKeep.value) || 30,
-            print_footer: fFooter.value.trim(),
-            checkin_auto_next: fAutoNext.checked ? '1' : '0',
-          });
-          applySettings(r.settings);
-          toast('系统设置已保存并同步到所有在线终端', 'ok');
-        } catch (err) { toast(err.message, 'err'); }
-        finally { saveBtn.disabled = false; }
+        const r = await runAction(saveBtn, () => api('/api/settings/save', {
+          org_name: fOrg.value.trim(),
+          camp_name: fCamp.value.trim(),
+          late_time: fLate.value.trim(),
+          print_paper: fPaper.value,
+          backup_keep: Number(fKeep.value) || 30,
+          print_footer: fFooter.value.trim(),
+          checkin_auto_next: fAutoNext.checked ? '1' : '0',
+        }), {
+          okMsg: '系统设置已保存并同步到所有在线终端',
+        });
+        if (r && r.settings) applySettings(r.settings);
       },
     },
       el('div', { class: 'grid-2', style: 'gap:12px' },
@@ -192,13 +127,10 @@ export async function settings(m) {
     const bkBtn = btn('立即热备份', {
       iconName: 'database',
       onClick: async () => {
-        bkBtn.disabled = true;
-        try {
-          const r = await api('/api/backups/create', {});
-          toast(`备份已生成：${r.name}（${fmtBytes(r.size)}）`, 'ok');
-          load(true);
-        } catch (e) { toast(e.message, 'err'); }
-        finally { bkBtn.disabled = false; }
+        const r = await runAction(bkBtn, () => api('/api/backups/create', {}), {
+          okMsg: res => `备份已生成：${res.name}（${fmtBytes(res.size)}）`,
+        });
+        if (r !== undefined) load(true);
       },
     });
     const backups = sys.backups || [];
@@ -243,18 +175,10 @@ export async function settings(m) {
               el('td', { class: 'nowrap' }, p.class_name || el('span', { class: 'muted' }, '通用')),
               ...FEE_ITEMS.map(it => el('td', { class: 'num nowrap' }, fmtMoney(p.items[it]))),
               el('td', { class: 'num nowrap' }, el('strong', {}, fmtMoney(sum))),
-              el('td', { class: 'nowrap' }, el('div', { class: 'row', style: 'gap:6px' },
-                btn('编辑', { size: 'sm', variant: 'outline', onClick: () => openPresetDialog(p) }),
-                btn('删除', {
-                  size: 'sm', variant: 'destructive-outline',
-                  onClick: async () => {
-                    const ok = await askConfirm('删除收费方案？', `「${p.name}」删除后不影响已登记的缴费记录。`, { danger: true, ok: '确认删除' });
-                    if (!ok) return;
-                    try { await api('/api/fee-presets/delete', { id: p.id }); invalidateMetaCache('presets'); toast('已删除', 'ok'); load(true); }
-                    catch (e) { toast(e.message, 'err'); }
-                  },
-                })
-              ))
+              el('td', { class: 'nowrap' }, btn('编辑 / 管理', {
+                size: 'sm', variant: 'outline',
+                onClick: () => openFeePresetManager(() => load(true)),
+              }))
             );
           }))
         ))
@@ -265,7 +189,7 @@ export async function settings(m) {
         el('div', {}, el('h2', { class: 'panel-title' }, '收费方案模板'), el('p', { class: 'panel-sub' }, '与缴费页面实时共享，一键填入各项目标准金额')),
         el('div', { class: 'row', style: 'gap:6px' },
           btn('前往缴费页', { size: 'sm', variant: 'outline', onClick: () => navigate('#fees') }),
-          btn('新建方案', { size: 'sm', iconName: 'plus', onClick: () => openPresetDialog(null) })
+          btn('管理收费方案', { size: 'sm', iconName: 'plus', onClick: () => openFeePresetManager(() => load(true)) })
         )
       ),
       prTbl

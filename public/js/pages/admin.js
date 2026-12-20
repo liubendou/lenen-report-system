@@ -3,8 +3,8 @@ import {
   api, state, has, fmtDT, downloadFile, readFileB64, getClasses, getHashParams, onDataChange,
 } from '../api.js';
 import {
-  el, btn, pill, pageHeader, emptyState, askConfirm, showSecretDialog, openDialog,
-  toast, fillSelect, matchKw, formatAuditDetail,
+  el, btn, pill, pageHeader, askConfirm, showSecretDialog, openDialog,
+  toast, fillSelect, matchKw, formatAuditDetail, runAction, truncatedNotice,
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { autoList, pageEnter } from '../fx.js';
@@ -80,18 +80,16 @@ export async function users(m) {
         {
           label: '保存',
           variant: 'primary',
-          onClick: async () => {
+          onClick: async ({ event }) => {
             const v = inp.value.trim();
             if (!v) { toast('姓名不能为空', 'warn'); return false; }
-            try {
-              const r = await api('/api/users/rename', { id: u.id, name: v });
-              toast('姓名已更新', 'ok');
-              if (state.me && u.id === state.me.id) {
-                state.me.name = r.name;
-                if (state.onUserUpdated) state.onUserUpdated();
-              }
-              reload(true);
-            } catch (e) { toast(e.message, 'err'); return false; }
+            const r = await runAction(event && event.currentTarget, () => api('/api/users/rename', { id: u.id, name: v }), { okMsg: '姓名已更新' });
+            if (r === undefined) return false;
+            if (state.me && u.id === state.me.id) {
+              state.me.name = r.name;
+              if (state.onUserUpdated) state.onUserUpdated();
+            }
+            reload(true);
           },
         },
       ],
@@ -164,20 +162,20 @@ export async function users(m) {
           label: '正式导入',
           variant: 'primary',
           iconName: 'upload',
-          onClick: async () => {
+          onClick: async ({ event }) => {
             const mp = getMap();
             if (mp.name < 0 || mp.phone < 0) { toast('请先指定「姓名」和「手机号」列', 'warn'); return false; }
-            try {
-              const rr = await api('/api/users/import', { filename: file.name, b64, map: mp });
-              toast(`成功导入 ${rr.ok} 人（直接激活 ${rr.activated} 人）`, 'ok');
-              rep.replaceChildren(
-                el('strong', {}, `上次导入：成功 ${rr.ok} 人（直接激活 ${rr.activated} 人 / 共 ${rr.total} 行）`),
-                el('div', { class: 'muted', style: 'font-size:12.5px' }, rr.msg || ''),
-                ...(rr.warnings || []).slice(0, 10).map(x => el('div', { class: 'text-warn', style: 'font-size:12.5px' }, `第 ${x.row} 行：${x.msg}`)),
-                ...(rr.errors || []).slice(0, 20).map(x => el('div', { class: 'text-danger', style: 'font-size:12.5px' }, `第 ${x.row} 行：${x.msg}`))
-              );
-              reload(true);
-            } catch (e) { toast(e.message, 'err'); return false; }
+            const rr = await runAction(event && event.currentTarget, () => api('/api/users/import', { filename: file.name, b64, map: mp }), {
+              okMsg: res => `成功导入 ${res.ok} 人（直接激活 ${res.activated} 人）`,
+            });
+            if (rr === undefined) return false;
+            rep.replaceChildren(
+              el('strong', {}, `上次导入：成功 ${rr.ok} 人（直接激活 ${rr.activated} 人 / 共 ${rr.total} 行）`),
+              el('div', { class: 'muted', style: 'font-size:12.5px' }, rr.msg || ''),
+              ...(rr.warnings || []).slice(0, 10).map(x => el('div', { class: 'text-warn', style: 'font-size:12.5px' }, `第 ${x.row} 行：${x.msg}`)),
+              ...(rr.errors || []).slice(0, 20).map(x => el('div', { class: 'text-danger', style: 'font-size:12.5px' }, `第 ${x.row} 行：${x.msg}`))
+            );
+            reload(true);
           },
         },
       ],
@@ -233,43 +231,45 @@ export async function users(m) {
             sel,
             u.status === 'pending' ? btn('激活', {
               size: 'sm', disabled: !assignable.length,
-              onClick: async () => {
-                try { await api('/api/users/set', { id: u.id, action: 'activate', position_id: Number(sel.value) }); toast(`已激活 ${u.name}`, 'ok'); reload(true); }
-                catch (e) { toast(e.message, 'err'); }
+              onClick: async (ev) => {
+                const res = await runAction(ev.currentTarget, () => api('/api/users/set', { id: u.id, action: 'activate', position_id: Number(sel.value) }), { okMsg: `已激活 ${u.name}` });
+                if (res !== undefined) reload(true);
               },
             }) : null,
             u.status !== 'pending' ? btn('改岗位', {
               size: 'sm', variant: 'outline', disabled: !assignable.length,
-              onClick: async () => {
-                try { await api('/api/users/set', { id: u.id, action: 'setpos', position_id: Number(sel.value) }); toast('岗位已更新', 'ok'); reload(true); }
-                catch (e) { toast(e.message, 'err'); }
+              onClick: async (ev) => {
+                const res = await runAction(ev.currentTarget, () => api('/api/users/set', { id: u.id, action: 'setpos', position_id: Number(sel.value) }), { okMsg: '岗位已更新' });
+                if (res !== undefined) reload(true);
               },
             }) : null,
             u.status === 'active' ? btn('停用', {
               size: 'sm', variant: 'destructive-outline',
-              onClick: async () => {
+              onClick: async (ev) => {
+                const btnEl = ev.currentTarget;
                 const ok = await askConfirm('停用该员工？', `${u.name}（${u.username}）停用后现有登录会话将立即失效。`, { danger: true, ok: '确认停用' });
                 if (!ok) return;
-                try { await api('/api/users/set', { id: u.id, action: 'disable' }); toast('已停用', 'ok'); reload(true); }
-                catch (e) { toast(e.message, 'err'); }
+                const res = await runAction(btnEl, () => api('/api/users/set', { id: u.id, action: 'disable' }), { okMsg: '已停用' });
+                if (res !== undefined) reload(true);
               },
             }) : null,
             u.status === 'disabled' ? btn('启用', {
               size: 'sm', variant: 'outline',
-              onClick: async () => {
-                try { await api('/api/users/set', { id: u.id, action: 'enable' }); toast('已重新启用', 'ok'); reload(true); }
-                catch (e) { toast(e.message, 'err'); }
+              onClick: async (ev) => {
+                const res = await runAction(ev.currentTarget, () => api('/api/users/set', { id: u.id, action: 'enable' }), { okMsg: '已重新启用' });
+                if (res !== undefined) reload(true);
               },
             }) : null,
             btn('重置密码', {
               size: 'sm', variant: 'ghost',
-              onClick: async () => {
+              onClick: async (ev) => {
+                const btnEl = ev.currentTarget;
                 const ok = await askConfirm('重置员工密码？', `将为 ${u.name} 生成强随机临时密码并立即注销其已登录设备。`, { danger: true, ok: '确认重置' });
                 if (!ok) return;
-                try {
-                  const r = await api('/api/users/reset-pass', { id: u.id });
+                const r = await runAction(btnEl, () => api('/api/users/reset-pass', { id: u.id }));
+                if (r !== undefined) {
                   await showSecretDialog('密码已重置', `新密码仅显示这一次，请立即转交 ${u.name}：`, r.password, '员工下次登录后会被强制要求修改密码。');
-                } catch (e) { toast(e.message, 'err'); }
+                }
               },
             })
           );
@@ -321,18 +321,15 @@ export async function users(m) {
   const addBtn = btn('添加员工', {
     iconName: 'plus',
     onClick: async () => {
-      addBtn.disabled = true;
-      try {
-        const r = await api('/api/users/add', {
-          name: nameInput.value.trim(),
-          phone: phoneInput.value.trim(),
-          position_id: addPosSel.value ? Number(addPosSel.value) : undefined,
-        });
-        nameInput.value = ''; phoneInput.value = ''; addPosSel.value = '';
-        await reload(true);
-        await showSecretDialog('员工已创建', `${r.msg}。账号：${r.username}`, r.initpass, '初始密码为手机号后 6 位，首次登录强制修改。');
-      } catch (e) { toast(e.message, 'err'); }
-      finally { addBtn.disabled = false; }
+      const r = await runAction(addBtn, () => api('/api/users/add', {
+        name: nameInput.value.trim(),
+        phone: phoneInput.value.trim(),
+        position_id: addPosSel.value ? Number(addPosSel.value) : undefined,
+      }));
+      if (r === undefined) return;
+      nameInput.value = ''; phoneInput.value = ''; addPosSel.value = '';
+      await reload(true);
+      await showSecretDialog('员工已创建', `${r.msg}。账号：${r.username}`, r.initpass, '初始密码为手机号后 6 位，首次登录强制修改。');
     },
   });
 
@@ -366,7 +363,7 @@ export async function users(m) {
       ),
       el('div', { class: 'filter-bar' },
         uKw, uPos, uSt,
-        btn('重置', { size: 'sm', variant: 'ghost', onClick: () => { uKw.value = ''; uPos.value = ''; uSt.value = ''; renderUsers(); } }),
+        btn('重置', { size: 'sm', variant: 'ghost', className: 'btn-reset', onClick: () => { uKw.value = ''; uPos.value = ''; uSt.value = ''; renderUsers(); } }),
         uMeta
       ),
       dt.el
@@ -520,29 +517,32 @@ export async function positions(m) {
       clsPanel,
       el('div', { class: 'row' },
         btn('保存岗位', {
-          onClick: async () => {
+          onClick: async (ev) => {
             if (!name.value.trim()) { toast('请填写岗位名', 'warn'); return; }
             if (newClsInput.value.trim()) addNewClass();
             const chosen = [...grid.querySelectorAll('input:checked')].map(i => i.value);
             const scope = isCls.checked
               ? { type: 'classes', classes: [...selectedClasses] }
               : { type: 'all' };
-            try {
-              await api('/api/positions/save', { id: pos ? pos.id : undefined, name: name.value.trim(), perms: chosen, scope });
-              toast('岗位已保存', 'ok');
+            const res = await runAction(ev.currentTarget, () => api('/api/positions/save', { id: pos ? pos.id : undefined, name: name.value.trim(), perms: chosen, scope }), { okMsg: '岗位已保存' });
+            if (res !== undefined) {
               editorWrap.replaceChildren();
               reload();
-            } catch (e) { toast(e.message, 'err'); }
+            }
           },
         }),
         btn('取消', { variant: 'outline', onClick: () => editorWrap.replaceChildren() }),
         pos && !pos.system ? btn('删除岗位', {
           variant: 'destructive-outline',
-          onClick: async () => {
+          onClick: async (ev) => {
+            const btnEl = ev.currentTarget;
             const ok = await askConfirm('删除岗位？', `「${pos.name}」（需先移走该岗位上的全部员工）`, { danger: true, ok: '确认删除' });
             if (!ok) return;
-            try { await api('/api/positions/delete', { id: pos.id }); toast('已删除', 'ok'); editorWrap.replaceChildren(); reload(); }
-            catch (e) { toast(e.message, 'err'); }
+            const res = await runAction(btnEl, () => api('/api/positions/delete', { id: pos.id }), { okMsg: '已删除' });
+            if (res !== undefined) {
+              editorWrap.replaceChildren();
+              reload();
+            }
           },
         }) : null
       )
@@ -588,6 +588,7 @@ export async function audit(m) {
   const actSel = el('select', { class: 'select select-sm', 'aria-label': '按动作筛选' }, el('option', { value: '' }, '全部动作'));
   const actorSel = el('select', { class: 'select select-sm', 'aria-label': '按操作人筛选' }, el('option', { value: '' }, '全部操作人'));
   const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const truncHost = el('div');
   let allRows = [];
 
   const actorLabel = (r) => (r.user_name && r.user_name !== r.user ? `${r.user_name}（${r.user}）` : (r.user || '—'));
@@ -638,15 +639,19 @@ export async function audit(m) {
   }
 
   async function reload() {
-    const j = await api(buildAuditUrl(''));
-    allRows = j.rows || [];
-    fillSelect(actSel, '全部动作', [...new Set(allRows.map(r => r.action).filter(Boolean))].sort());
-    const actorMap = new Map();
-    for (const r of allRows) {
-      if (r.user && !actorMap.has(r.user)) actorMap.set(r.user, actorLabel(r));
-    }
-    fillSelect(actorSel, '全部操作人', [...actorMap.entries()]);
-    render();
+    try {
+      const j = await api(buildAuditUrl(''));
+      allRows = j.rows || [];
+      const tn = truncatedNotice(j);
+      truncHost.replaceChildren(...(tn ? [tn] : []));
+      fillSelect(actSel, '全部动作', [...new Set(allRows.map(r => r.action).filter(Boolean))].sort());
+      const actorMap = new Map();
+      for (const r of allRows) {
+        if (r.user && !actorMap.has(r.user)) actorMap.set(r.user, actorLabel(r));
+      }
+      fillSelect(actorSel, '全部操作人', [...actorMap.entries()]);
+      render();
+    } catch (e) { toast(e.message, 'err'); }
   }
 
   [fromInput, toInput, limitSel].forEach(x => x.addEventListener('change', reload));
@@ -656,11 +661,11 @@ export async function audit(m) {
   const exportWrap = canExport ? el('div', { class: 'row', style: 'gap:6px' },
     btn('导出 Excel', {
       variant: 'outline', iconName: 'file-spreadsheet',
-      onClick: () => downloadFile(buildAuditUrl('xlsx'), '审计日志.xlsx').then(() => toast('已开始下载 Excel', 'ok')).catch(e => toast(e.message, 'err')),
+      onClick: (ev) => runAction(ev.currentTarget, () => downloadFile(buildAuditUrl('xlsx'), '审计日志.xlsx'), { okMsg: '已开始下载 Excel' }),
     }),
     btn('导出 CSV', {
       variant: 'ghost', iconName: 'download',
-      onClick: () => downloadFile(buildAuditUrl('csv'), '审计日志.csv').then(() => toast('已开始下载 CSV', 'ok')).catch(e => toast(e.message, 'err')),
+      onClick: (ev) => runAction(ev.currentTarget, () => downloadFile(buildAuditUrl('csv'), '审计日志.csv'), { okMsg: '已开始下载 CSV' }),
     })
   ) : null;
 
@@ -670,7 +675,7 @@ export async function audit(m) {
       el('div', { class: 'filter-bar' },
         filterInput, fromInput, el('span', { class: 'muted' }, '至'), toInput, actSel, actorSel, limitSel,
         btn('重置', {
-          size: 'sm', variant: 'ghost',
+          size: 'sm', variant: 'ghost', className: 'btn-reset',
           onClick: () => {
             const needReload = fromInput.value || toInput.value;
             filterInput.value = ''; actSel.value = ''; actorSel.value = ''; fromInput.value = ''; toInput.value = '';
@@ -681,6 +686,7 @@ export async function audit(m) {
         densityButton(),
         countMeta
       ),
+      truncHost,
       dt.el
     )
   );

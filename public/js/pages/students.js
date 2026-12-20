@@ -2,10 +2,11 @@
 import {
   api, state, has, fmtDT, statusTone, downloadFile,
   getHashParams, setHashParams, onDataChange, navigate,
+  safeSessionGet, safeSessionRemove, invalidateMetaCache,
 } from '../api.js';
 import {
   el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, toast,
-  STUDENT_STATUSES, fillSelect, quickPillsBar, classCombo,
+  STUDENT_STATUSES, fillSelect, quickPillsBar, classCombo, idcardStatusHint, runAction,
 } from '../ui.js';
 import { densityButton } from '../table.js';
 
@@ -19,10 +20,10 @@ function stuOp(s) {
 
 export async function students(m) {
   const hp = getHashParams();
-  const initStatus = hp.get('status') || sessionStorage.getItem('stu_filter_status') || '';
-  sessionStorage.removeItem('stu_filter_status');
-  const openSid = Number(hp.get('sid') || sessionStorage.getItem('open_student_id') || 0);
-  sessionStorage.removeItem('open_student_id');
+  const initStatus = hp.get('status') || safeSessionGet('stu_filter_status', '') || '';
+  safeSessionRemove('stu_filter_status');
+  const openSid = Number(hp.get('sid') || safeSessionGet('open_student_id', '') || 0);
+  safeSessionRemove('open_student_id');
 
   const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 手机 / 后4位 / 校区 / 班级 / 1号楼 201…', 'aria-label': '搜索学生' });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
@@ -120,17 +121,19 @@ export async function students(m) {
         { label: '取消', variant: 'outline' },
         {
           label: '确认分配', variant: 'primary', iconName: 'check',
-          onClick: async () => {
+          onClick: async ({ event }) => {
             if (!useCampus.checked && !useClass.checked) { toast('请至少勾选校区或班级之一', 'warn'); return false; }
             const payload = { ids: [...selected] };
             if (useCampus.checked) payload.campus = cpCombo.input.value.trim();
             if (useClass.checked) payload.class_name = clCombo.input.value.trim();
-            try {
-              const r = await api('/api/students/batch-assign', payload);
-              toast(`已更新 ${r.updated} 名学生的校区/班级`, 'ok');
-              selected.clear();
-              reload(false);
-            } catch (e) { toast(e.message, 'err'); return false; }
+            const r = await runAction(event && event.currentTarget, () => api('/api/students/batch-assign', payload), {
+              okMsg: (res) => `已更新 ${res.updated} 名学生的校区/班级`,
+            });
+            if (r === undefined) return false;
+            invalidateMetaCache('classes');
+            invalidateMetaCache('campuses');
+            selected.clear();
+            reload(false);
           },
         },
       ],
@@ -139,7 +142,15 @@ export async function students(m) {
   }
 
   function openAddStudent() {
-    const idInp = el('input', { class: 'input num', placeholder: '18 位身份证号（必填）' });
+    const idInp = el('input', { class: 'input num', placeholder: '18 位身份证号（必填）', maxlength: 18 });
+    const idHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite' });
+    const syncIdHint = () => {
+      const h = idcardStatusHint(idInp.value);
+      idHint.textContent = h.msg;
+      idHint.className = h.tone === 'ok' ? 'idcard-hint is-ok' : (h.tone === 'danger' ? 'idcard-hint is-err' : 'idcard-hint');
+    };
+    idInp.addEventListener('input', syncIdHint);
+
     const nmInp = el('input', { class: 'input', placeholder: '真实姓名（必填）' });
     const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（可选）' });
     const cp = classCombo('', cachedCampuses, '选已有校区或输入新校区');
@@ -149,7 +160,7 @@ export async function students(m) {
       title: '新增单个学生',
       description: '性别将自动从身份证号第 17 位推导',
       content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp),
+        el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp, idHint),
         el('div', { class: 'field' }, el('label', {}, '真实姓名'), nmInp),
         el('div', { class: 'field' }, el('label', {}, '手机号'), phInp),
         el('div', { class: 'grid-2', style: 'gap:10px' },
@@ -162,16 +173,18 @@ export async function students(m) {
         { label: '取消', variant: 'outline' },
         {
           label: '确认添加', variant: 'primary',
-          onClick: async () => {
-            try {
-              const r = await api('/api/student/add', {
-                idcard: idInp.value.trim(), name: nmInp.value.trim(),
-                phone: phInp.value.trim(), campus: cp.input.value.trim(),
-                class_name: cl.input.value.trim(), checkin: ckChk.checked,
-              });
-              toast(`已添加 ${r.student.name}`, 'ok');
-              reload(true);
-            } catch (e) { toast(e.message, 'err'); return false; }
+          onClick: async ({ event }) => {
+            const r = await runAction(event && event.currentTarget, () => api('/api/student/add', {
+              idcard: idInp.value.trim(), name: nmInp.value.trim(),
+              phone: phInp.value.trim(), campus: cp.input.value.trim(),
+              class_name: cl.input.value.trim(), checkin: ckChk.checked,
+            }), {
+              okMsg: (res) => `已添加 ${res.student.name}`,
+            });
+            if (r === undefined) return false;
+            invalidateMetaCache('classes');
+            invalidateMetaCache('campuses');
+            reload(true);
           },
         },
       ],

@@ -1,17 +1,27 @@
 // 极速费用中心：标准收费方案模板 + 全单一次保存（不再丢输入）+ 财务流水抽屉 + 双格式导出
-import { api, state, has, fmtDT, fmtMoney, statusTone, downloadFile, getFeePresets, invalidateMetaCache, onDataChange, navigate } from '../api.js';
-import { el, btn, pill, pageHeader, skeletonRows, toast, openDialog, askConfirm, STUDENT_STATUSES, fillSelect, quickPillsBar, matchKw } from '../ui.js';
+import {
+  api, state, has, fmtDT, fmtMoney, statusTone, downloadFile,
+  getFeePresets, getHashParams, onDataChange, navigate,
+  safeSessionGet, safeSessionRemove,
+} from '../api.js';
+import {
+  el, btn, pill, pageHeader, skeletonRows, toast,
+  STUDENT_STATUSES, fillSelect, quickPillsBar, matchKw, truncatedNotice, runAction,
+} from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { FEE_ITEMS, mountFeeEditor } from '../fee_editor.js';
+import { openFeePresetManager } from '../fee_presets.js';
 import { pageEnter } from '../fx.js';
 
 export async function fees(m) {
-  const preId = Number(sessionStorage.getItem('fee_sid') || 0);
-  sessionStorage.removeItem('fee_sid');
+  const hp = getHashParams();
+  const preId = Number(hp.get('sid') || safeSessionGet('fee_sid', '') || 0);
+  safeSessionRemove('fee_sid');
   const canEditPaid = has('fee.edit');
   const canExport = has('report.export');
 
   const editor = el('div', { hidden: true });
+  const truncHost = el('div');
   const qpHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、手机、后4位、班级、宿舍或经办人…', 'aria-label': '搜索学生' });
@@ -134,68 +144,11 @@ export async function fees(m) {
     if (scroll) editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
-  /* ---- 收费方案模板管理弹窗 ---- */
+  /* ---- 收费方案模板管理弹窗（共享模块） ---- */
   function openPresetManager() {
-    const body = el('div', { class: 'stack' });
-    const render = async () => {
-      presets = await getFeePresets(true).catch(() => []);
-      const nameInp = el('input', { class: 'input input-sm', placeholder: '方案名（如 协议班标准）' });
-      const clsInp = el('input', { class: 'input input-sm', placeholder: '绑定班级（可选，留空通用）' });
-      const defChk = el('input', { type: 'checkbox' });
-      const amtInps = Object.fromEntries(FEE_ITEMS.map(it => [it, el('input', { type: 'number', min: '0', step: '0.01', value: '0', class: 'input input-sm num', style: 'width:96px', 'aria-label': it })]));
-      let editId = null;
-
-      const saveBtn = btn('保存方案', {
-        size: 'sm', iconName: 'plus',
-        onClick: async () => {
-          const items = Object.fromEntries(FEE_ITEMS.map(it => [it, Number(amtInps[it].value) || 0]));
-          try {
-            await api('/api/fee-presets/save', { id: editId || undefined, name: nameInp.value.trim(), class_name: clsInp.value.trim(), is_default: defChk.checked, items });
-            invalidateMetaCache('presets');
-            toast('收费方案已保存', 'ok');
-            render();
-          } catch (e) { toast(e.message, 'err'); }
-        },
-      });
-
-      body.replaceChildren(
-        el('div', { class: 'stack-sm', style: 'padding:12px;background:var(--muted);border-radius:var(--radius)' },
-          el('div', { class: 'row' }, nameInp, clsInp, el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, defChk, '设为默认')),
-          el('div', { class: 'row', style: 'gap:8px' }, ...FEE_ITEMS.map(it => el('div', { class: 'field', style: 'gap:2px' }, el('label', { style: 'font-size:12px' }, it), amtInps[it]))),
-          el('div', { class: 'row' }, saveBtn)
-        ),
-        presets.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-          el('thead', {}, el('tr', {}, el('th', {}, '方案'), el('th', {}, '绑定班级'), ...FEE_ITEMS.map(it => el('th', {}, it)), el('th', {}, '操作'))),
-          el('tbody', {}, presets.map(p => el('tr', {},
-            el('td', {}, el('strong', {}, p.name), p.is_default ? el('span', { style: 'margin-left:6px' }, pill('默认', 'ok')) : null),
-            el('td', { class: 'muted' }, p.class_name || '通用'),
-            ...FEE_ITEMS.map(it => el('td', { class: 'num' }, fmtMoney(p.items[it]))),
-            el('td', { class: 'nowrap' }, el('div', { class: 'row', style: 'gap:4px' },
-              btn('编辑', {
-                size: 'sm', variant: 'outline',
-                onClick: () => {
-                  editId = p.id; nameInp.value = p.name; clsInp.value = p.class_name || ''; defChk.checked = !!p.is_default;
-                  FEE_ITEMS.forEach(it => { amtInps[it].value = String(p.items[it] || 0); });
-                  nameInp.focus();
-                },
-              }),
-              btn('删', {
-                size: 'sm', variant: 'destructive-outline',
-                onClick: async () => {
-                  if (!(await askConfirm('删除收费方案？', p.name, { danger: true }))) return;
-                  await api('/api/fee-presets/delete', { id: p.id });
-                  invalidateMetaCache('presets');
-                  toast('已删除', 'ok');
-                  render();
-                },
-              })
-            ))
-          )))
-        )) : el('p', { class: 'muted' }, '暂无收费方案，可在上方创建（如协议班/普通班/走读班）')
-      );
-    };
-    openDialog({ title: '管理收费方案模板', description: '登记缴费时可一键套用，仍可按人微调', size: 'lg', content: body, actions: [{ label: '完成', variant: 'primary' }] });
-    render();
+    openFeePresetManager(async () => {
+      presets = await getFeePresets(true).catch(() => presets);
+    });
   }
 
   async function loadList(silent = false) {
@@ -208,6 +161,7 @@ export async function fees(m) {
       if (my !== loadSeq) return;
       allStudents = j.students || [];
       presets = prs;
+      truncHost.replaceChildren(...[truncatedNotice(j)].filter(Boolean));
       fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
       renderPills();
       renderTable(false);
@@ -226,20 +180,24 @@ export async function fees(m) {
   const headerActions = [
     canEditPaid ? btn('管理收费方案', { variant: 'outline', iconName: 'tag', onClick: openPresetManager }) : null,
     has('report.view') ? btn('日终收银对账', { variant: 'outline', iconName: 'receipt', onClick: () => navigate('#reports', { tab: 'reconcile' }) }) : null,
-    canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/fees/list?format=xlsx', '学生缴费明细.xlsx').catch(e => toast(e.message, 'err')) }) : null,
+    canExport ? btn('导出 Excel', {
+      variant: 'outline', iconName: 'download',
+      onClick: (e) => runAction(e.currentTarget, () => downloadFile('/api/fees/list?format=xlsx', '学生缴费明细.xlsx')),
+    }) : null,
   ].filter(Boolean);
 
   m.append(
     pageHeader('缴费登记', '支持收费方案一键套用、方式快选与全单一次事务保存；前四项必缴齐即可参与自动分宿', headerActions),
     el('div', { class: 'stack' },
       editor,
-      el('section', { class: 'panel' },
+      el('section', { class: 'panel stack-sm' },
+        truncHost,
         qpHost,
         el('div', { class: 'filter-bar' },
           kwInput, stSel, sexSel, clsSel,
-          btn('重置', { size: 'sm', variant: 'ghost', onClick: () => { kwInput.value = ''; stSel.value = ''; sexSel.value = ''; clsSel.value = ''; feeQuick = 'all'; renderPills(); renderTable(true); } }),
+          btn('重置', { size: 'sm', variant: 'ghost', className: 'btn-reset', onClick: () => { kwInput.value = ''; stSel.value = ''; sexSel.value = ''; clsSel.value = ''; feeQuick = 'all'; renderPills(); renderTable(true); } }),
           densityButton(),
-          btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) }),
+          btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: (e) => runAction(e.currentTarget, () => loadList(false)) }),
           countMeta
         ),
         dt.el

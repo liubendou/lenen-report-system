@@ -1,6 +1,6 @@
 // 成绩管理（多科目宽表导入 + 统计条 + 总分视图 + 手动补录）与可视化 3 步学生导入向导
 import { api, state, has, downloadFile, downloadCsvRows, readFileB64, getClasses, getCampuses, navigate, onDataChange } from '../api.js';
-import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl, classCombo } from '../ui.js';
+import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl, classCombo, runAction } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { celebrate } from '../fx.js';
 
@@ -96,32 +96,34 @@ export async function importStudents(m) {
       phone: Number(sPhone.value), campus: Number(sCampus.value), class_name: Number(sCls.value),
     });
 
-    async function run(dryRun) {
+    async function run(dryRun, btnEl) {
       const mp = getMap();
       if (mp.idcard < 0 || mp.name < 0) { toast('请先指定「身份证号」和「姓名」列', 'warn'); return; }
       dryBox.replaceChildren(el('p', { class: 'muted' }, dryRun ? '正在预校验全部数据行…' : '正在正式写入数据库…'));
-      try {
-        const r = await api('/api/students/import', {
-          filename: chosen.name, b64: chosen.b64, map: mp,
-          default_campus: defCampus.input.value.trim(),
-          default_class: defCls.input.value.trim(),
-          dup_mode: dupSel.value, dry_run: dryRun,
-        });
-        if (!dryRun) {
-          if (r.ok + (r.updated || 0) > 0 && !r.errors.length) celebrate();
-          showStep3(r);
-          return;
-        }
-        dryBox.replaceChildren(...[
-          el('div', { class: 'row', style: 'gap:8px;margin-bottom:8px' },
-            pill(`可新增 ${r.ok} 人`, 'ok'),
-            r.updated ? pill(`可更新 ${r.updated} 人`, 'info') : null,
-            r.errors.length ? pill(`错误 ${r.errors.length} 行`, 'danger') : pill('零错误', 'ok')
-          ),
-          ...r.errors.slice(0, 30).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)),
-          r.errors.length > 30 ? el('div', { class: 'muted' }, `…其余 ${r.errors.length - 30} 条错误可在导入后一键下载完整错误表`) : null,
-        ].filter(Boolean));
-      } catch (e) { dryBox.replaceChildren(el('div', { class: 'text-danger' }, e.message)); }
+      const r = await runAction(btnEl, () => api('/api/students/import', {
+        filename: chosen.name, b64: chosen.b64, map: mp,
+        default_campus: defCampus.input.value.trim(),
+        default_class: defCls.input.value.trim(),
+        dup_mode: dupSel.value, dry_run: dryRun,
+      }));
+      if (r === undefined) {
+        dryBox.replaceChildren(el('div', { class: 'text-danger' }, '操作失败，请重试'));
+        return;
+      }
+      if (!dryRun) {
+        if (r.ok + (r.updated || 0) > 0 && !r.errors.length) celebrate();
+        showStep3(r);
+        return;
+      }
+      dryBox.replaceChildren(...[
+        el('div', { class: 'row', style: 'gap:8px;margin-bottom:8px' },
+          pill(`可新增 ${r.ok} 人`, 'ok'),
+          r.updated ? pill(`可更新 ${r.updated} 人`, 'info') : null,
+          r.errors.length ? pill(`错误 ${r.errors.length} 行`, 'danger') : pill('零错误', 'ok')
+        ),
+        ...r.errors.slice(0, 30).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)),
+        r.errors.length > 30 ? el('div', { class: 'muted' }, `…其余 ${r.errors.length - 30} 条错误可在导入后一键下载完整错误表`) : null,
+      ].filter(Boolean));
     }
 
     stage.replaceChildren(
@@ -143,8 +145,8 @@ export async function importStudents(m) {
       ),
       el('div', {}, el('div', { class: 'muted', style: 'margin-bottom:6px' }, '前 6 行数据预览'), previewTable(headers, sampleRows)),
       el('div', { class: 'row', style: 'gap:8px' },
-        btn('先预校验（不入库）', { variant: 'outline', iconName: 'shield-check', onClick: () => run(true) }),
-        btn('确认正式导入', { iconName: 'check', onClick: () => run(false) })
+        btn('先预校验（不入库）', { variant: 'outline', iconName: 'shield-check', onClick: (ev) => run(true, ev.currentTarget) }),
+        btn('确认正式导入', { iconName: 'check', onClick: (ev) => run(false, ev.currentTarget) })
       ),
       dryBox
     );
@@ -167,13 +169,11 @@ export async function importStudents(m) {
           if (cp.input.value.trim()) payload.campus = cp.input.value.trim();
           if (cl.input.value.trim()) payload.class_name = cl.input.value.trim();
           if (!payload.campus && !payload.class_name) { toast('请至少填写目标校区或目标班级', 'warn'); return; }
-          applyBtn.disabled = true;
-          try {
-            const res = await api('/api/students/batch-assign', payload);
-            toast(`已为 ${res.updated} 名学生分配校区/班级`, 'ok');
-            statusMsg.textContent = `已完成分配：${[payload.campus ? `校区「${payload.campus}」` : '', payload.class_name ? `班级「${payload.class_name}」` : ''].filter(Boolean).join(' · ')}（更新 ${res.updated} 人）`;
-          } catch (e) { toast(e.message, 'err'); }
-          finally { applyBtn.disabled = false; }
+          const res = await runAction(applyBtn, () => api('/api/students/batch-assign', payload), {
+            okMsg: r => `已为 ${r.updated} 名学生分配校区/班级`,
+          });
+          if (res === undefined) return;
+          statusMsg.textContent = `已完成分配：${[payload.campus ? `校区「${payload.campus}」` : '', payload.class_name ? `班级「${payload.class_name}」` : ''].filter(Boolean).join(' · ')}（更新 ${res.updated} 人）`;
         },
       });
       assignCard = el('div', { class: 'stack-sm', style: 'padding:14px;border:1.5px solid var(--primary);border-radius:var(--radius);background:var(--accent)' },
@@ -244,6 +244,33 @@ export async function scores(m) {
   const maxInp = el('input', { type: 'number', class: 'input input-sm filter-num num', placeholder: '最高分' });
   const countMeta = el('span', { class: 'filter-meta num' }, '');
 
+  // 顶层缓存明细表与总分排名表实例，避免筛选/搜索时重建表格丢失排序和每页条数
+  const detailDt = createDataTable({
+    rowId: r => `${r.student_id}-${r.subject}`,
+    columns: [
+      { key: 'class_name', label: '班级', sortable: true, render: r => r.class_name || '未分班' },
+      { key: 'name', label: '姓名', sortable: true, render: r => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(r.student_id, { tab: 'scores' }) }, r.name) },
+      { key: 'subject', label: '科目', sortable: true },
+      { key: 'value', label: '分数', sortable: true, align: 'right', class: 'num', render: r => el('strong', {}, String(r.value)) },
+      { key: 'by_name', label: '经办人', class: 'muted nowrap', render: r => opText(r) },
+      ...(canEdit ? [{
+        key: 'edit', label: '修改',
+        render: r => {
+          const inp = el('input', { type: 'number', min: '0', max: '1000', step: '0.5', value: String(r.value), class: 'input input-sm num', style: 'width:84px' });
+          return el('div', { class: 'row', style: 'gap:4px' }, inp, btn('保存', {
+            size: 'sm', variant: 'outline',
+            onClick: async (ev) => {
+              const res = await runAction(ev.currentTarget, () => api('/api/score/edit', { student_id: r.student_id, exam: r.exam, subject: r.subject, value: Number(inp.value) }), { okMsg: '已保存' });
+              if (res !== undefined) loadScores(activeExam, true);
+            },
+          }));
+        },
+      }] : []),
+    ],
+  });
+  let totalDt = null;
+  let totalSubsKey = '';
+
   function openManualAdd() {
     let stu = null;
     const echo = el('strong', {}, '未选择');
@@ -265,13 +292,11 @@ export async function scores(m) {
         { label: '取消', variant: 'outline' },
         {
           label: '保存成绩', variant: 'primary',
-          onClick: async () => {
+          onClick: async ({ event }) => {
             if (!stu) { toast('请先选择学生', 'warn'); return false; }
-            try {
-              await api('/api/score/edit', { student_id: stu.id, exam: exInp.value.trim(), subject: sbInp.value.trim(), value: vlInp.value === '' ? '' : Number(vlInp.value) });
-              toast('成绩已保存', 'ok');
-              loadScores(exInp.value.trim());
-            } catch (e) { toast(e.message, 'err'); return false; }
+            const res = await runAction(event && event.currentTarget, () => api('/api/score/edit', { student_id: stu.id, exam: exInp.value.trim(), subject: sbInp.value.trim(), value: vlInp.value === '' ? '' : Number(vlInp.value) }), { okMsg: '成绩已保存' });
+            if (res === undefined) return false;
+            loadScores(exInp.value.trim());
           },
         },
       ],
@@ -307,18 +332,20 @@ export async function scores(m) {
         return { i, chk, nameInp };
       });
       const rep = el('div', { class: 'stack-sm' });
-      const run = async (dryRun) => {
+      const run = async (dryRun, btnEl) => {
         const subjects = subChecks.filter(x => x.chk.checked && x.i !== Number(idSel.value)).map(x => ({ col: x.i, subject: x.nameInp.value.trim() })).filter(x => x.subject);
         if (!exInp.value.trim()) { toast('请填写考试名', 'warn'); return; }
         if (Number(idSel.value) < 0) { toast('请选择身份证号列', 'warn'); return; }
         if (!subjects.length) { toast('请至少勾选 1 个科目列', 'warn'); return; }
-        const r = await api('/api/scores/import', {
+        const r = await runAction(btnEl, () => api('/api/scores/import', {
           filename: chosen.name, b64: chosen.b64, exam: exInp.value.trim(),
           idcard_col: Number(idSel.value), subjects, dry_run: dryRun,
+        }), {
+          okMsg: res => dryRun ? '' : `成功导入 ${res.ok} 条成绩`,
         });
+        if (r === undefined) return;
         if (!dryRun) {
           if (r.ok > 0 && !r.errors.length) celebrate();
-          toast(`成功导入 ${r.ok} 条成绩`, 'ok');
           loadScores(r.exam);
         }
         rep.replaceChildren(
@@ -343,8 +370,8 @@ export async function scores(m) {
         ),
         previewTable(headers, sampleRows),
         el('div', { class: 'row', style: 'gap:8px' },
-          btn('先预校验', { variant: 'outline', onClick: () => run(true) }),
-          btn('确认导入', { iconName: 'check', onClick: () => run(false) })
+          btn('先预校验', { variant: 'outline', onClick: (ev) => run(true, ev.currentTarget) }),
+          btn('确认导入', { iconName: 'check', onClick: (ev) => run(false, ev.currentTarget) })
         ),
         rep
       );
@@ -353,7 +380,7 @@ export async function scores(m) {
     renderPick();
   }
 
-  function renderTable() {
+  function renderTable(resetPage = false) {
     if (!activeExam || !allRows.length) {
       tblHost.replaceChildren(emptyState('clipboard-list', allExams.length ? '该考试暂无成绩' : '暂无成绩记录', canImport ? '点击右上角「导入成绩」支持多科目一键导入' : ''));
       countMeta.textContent = '';
@@ -383,18 +410,22 @@ export async function scores(m) {
           return matchKw(kwInput.value, x.name, x.class_name);
         });
       countMeta.textContent = `共 ${list.length} 人（按总分降序）`;
-      const dt = createDataTable({
-        rowId: x => x.student_id,
-        columns: [
-          { key: 'rank', label: '名次', sortable: true, class: 'num' },
-          { key: 'class_name', label: '班级', sortable: true, render: x => x.class_name || '未分班' },
-          { key: 'name', label: '姓名', sortable: true, render: x => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(x.student_id, { tab: 'scores' }) }, x.name) },
-          ...subs.map(sb => ({ key: 's_' + sb, label: sb, sortable: true, align: 'right', class: 'num', sortVal: x => x.map[sb] ?? -1, render: x => x.map[sb] !== undefined ? String(x.map[sb]) : '—' })),
-          { key: 'total', label: '总分', sortable: true, align: 'right', class: 'num', render: x => el('strong', {}, String(x.total)) },
-        ],
-      });
-      dt.setRows(list);
-      tblHost.replaceChildren(dt.el);
+      const subsKey = subs.join('\x00');
+      if (!totalDt || totalSubsKey !== subsKey) {
+        totalSubsKey = subsKey;
+        totalDt = createDataTable({
+          rowId: x => x.student_id,
+          columns: [
+            { key: 'rank', label: '名次', sortable: true, class: 'num' },
+            { key: 'class_name', label: '班级', sortable: true, render: x => x.class_name || '未分班' },
+            { key: 'name', label: '姓名', sortable: true, render: x => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(x.student_id, { tab: 'scores' }) }, x.name) },
+            ...subs.map(sb => ({ key: 's_' + sb, label: sb, sortable: true, align: 'right', class: 'num', sortVal: x => x.map[sb] ?? -1, render: x => x.map[sb] !== undefined ? String(x.map[sb]) : '—' })),
+            { key: 'total', label: '总分', sortable: true, align: 'right', class: 'num', render: x => el('strong', {}, String(x.total)) },
+          ],
+        });
+      }
+      totalDt.setRows(list, { resetPage });
+      if (tblHost.firstChild !== totalDt.el) tblHost.replaceChildren(totalDt.el);
       return;
     }
 
@@ -407,32 +438,8 @@ export async function scores(m) {
       return matchKw(kwInput.value, r.name, r.class_name, r.subject, r.by_name, r.by);
     });
     countMeta.textContent = `显示 ${rows.length} / ${allRows.length} 条`;
-    const dt = createDataTable({
-      rowId: r => `${r.student_id}-${r.subject}`,
-      columns: [
-        { key: 'class_name', label: '班级', sortable: true, render: r => r.class_name || '未分班' },
-        { key: 'name', label: '姓名', sortable: true, render: r => el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(r.student_id, { tab: 'scores' }) }, r.name) },
-        { key: 'subject', label: '科目', sortable: true },
-        { key: 'value', label: '分数', sortable: true, align: 'right', class: 'num', render: r => el('strong', {}, String(r.value)) },
-        { key: 'by_name', label: '经办人', class: 'muted nowrap', render: r => opText(r) },
-        ...(canEdit ? [{
-          key: 'edit', label: '修改',
-          render: r => {
-            const inp = el('input', { type: 'number', min: '0', max: '1000', step: '0.5', value: String(r.value), class: 'input input-sm num', style: 'width:84px' });
-            return el('div', { class: 'row', style: 'gap:4px' }, inp, btn('保存', {
-              size: 'sm', variant: 'outline',
-              onClick: async () => {
-                await api('/api/score/edit', { student_id: r.student_id, exam: r.exam, subject: r.subject, value: Number(inp.value) });
-                toast('已保存', 'ok');
-                loadScores(activeExam, true);
-              },
-            }));
-          },
-        }] : []),
-      ],
-    });
-    dt.setRows(rows);
-    tblHost.replaceChildren(dt.el);
+    detailDt.setRows(rows, { resetPage });
+    if (tblHost.firstChild !== detailDt.el) tblHost.replaceChildren(detailDt.el);
   }
 
   async function loadScores(targetExam, silent = false) {
@@ -453,15 +460,15 @@ export async function scores(m) {
   }
 
   examSel.addEventListener('change', () => loadScores(examSel.value));
-  [kwInput, minInp, maxInp].forEach(i => i.addEventListener('input', renderTable));
-  [subSel, clsSel].forEach(s => s.addEventListener('change', renderTable));
+  [kwInput, minInp, maxInp].forEach(i => i.addEventListener('input', () => renderTable(true)));
+  [subSel, clsSel].forEach(s => s.addEventListener('change', () => renderTable(true)));
   const unsub = onDataChange(['scores'], () => loadScores(activeExam, true));
   state.cleanup = () => unsub();
 
   const viewSeg = segControl([
     { value: 'detail', label: '单科明细' },
     { value: 'total', label: '总分汇总排名' },
-  ], viewMode, v => { viewMode = v; renderTable(); }, 'seg-sm');
+  ], viewMode, v => { viewMode = v; renderTable(true); }, 'seg-sm');
 
   m.append(
     pageHeader('成绩管理', '支持多科目宽表可视化导入、科目均分统计、总分汇总排名与单人补录改分', [
@@ -470,13 +477,23 @@ export async function scores(m) {
       canImport ? btn('导入成绩', { iconName: 'upload', onClick: openImportDialog }) : null,
       canExport ? btn('导出 Excel', {
         variant: 'outline', iconName: 'download',
-        onClick: () => activeExam && downloadFile(`/api/report/scores?format=xlsx&exam=${encodeURIComponent(activeExam)}`, `成绩_${activeExam}.xlsx`).catch(e => toast(e.message, 'err')),
+        onClick: (ev) => activeExam && runAction(ev.currentTarget, () => downloadFile(`/api/report/scores?format=xlsx&exam=${encodeURIComponent(activeExam)}`, `成绩_${activeExam}.xlsx`)),
       }) : null,
     ].filter(Boolean)),
     el('div', { class: 'stack' },
       statStrip,
       el('section', { class: 'panel' },
-        el('div', { class: 'filter-bar' }, examSel, kwInput, subSel, clsSel, minInp, maxInp, densityButton(), countMeta),
+        el('div', { class: 'filter-bar' },
+          examSel, kwInput, subSel, clsSel, minInp, maxInp,
+          btn('重置', {
+            size: 'sm', variant: 'ghost', className: 'btn-reset',
+            onClick: () => {
+              kwInput.value = ''; subSel.value = ''; clsSel.value = ''; minInp.value = ''; maxInp.value = '';
+              renderTable(true);
+            },
+          }),
+          densityButton(), countMeta
+        ),
         tblHost
       )
     )

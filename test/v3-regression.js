@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=31
+    // 1. 静态资源自动注入 ?v=32
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=31 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=31') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=32 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=32') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=31', mainJs.status === 200 && mainJs.text.includes("api.js?v=31"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=32', mainJs.status === 200 && mainJs.text.includes("api.js?v=32"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -392,6 +392,44 @@ function openSse(cookie) {
     const rnSelf = await adm.call('POST', '/api/users/rename', { name: '李校长' });
     ok('校长可修改本人显示名', rnSelf.status === 200 && (await adm.call('GET', '/api/me')).j.user.name === '李校长');
 
+    // 17.5 v3.2.0 回归：收银对账方式快照 + 列表截断元数据 + 新拆分模块自动注入
+    const snap1 = await adm.call('POST', '/api/fees/set', {
+      student_id: sA, item: '押金', amount: 188, method: '微信', paid: 1,
+    });
+    const snap2 = await adm.call('POST', '/api/fees/set', {
+      student_id: sA, item: '押金', amount: 189, method: '支付宝', paid: 1,
+    });
+    const recSnap = await adm.call('GET', `/api/report/reconcile?from=${td}&to=${td}`);
+    const snapLogs = (recSnap.j && Array.isArray(recSnap.j.logs)) ? recSnap.j.logs.filter(l => l.item === '押金' && (Number(l.amount) === 188 || Number(l.amount) === 189)) : [];
+    const wxLog = snapLogs.find(l => Number(l.amount) === 188);
+    const aliLog = snapLogs.find(l => Number(l.amount) === 189);
+    ok('收银对账保留历史支付方式快照（改方式不篡改旧流水）',
+      snap1.status === 200 && snap2.status === 200 && recSnap.status === 200 &&
+      wxLog && wxLog.method === '微信' && aliLog && aliLog.method === '支付宝',
+      JSON.stringify(snapLogs));
+
+    const truncChecks = [
+      ['/api/fees/list', j => typeof j.truncated === 'boolean' && typeof j.limit === 'number'],
+      ['/api/dorms', j => typeof j.pending_truncated === 'boolean' && typeof j.pending_limit === 'number'],
+      ['/api/supplies/overview', j => typeof j.truncated === 'boolean' && typeof j.limit === 'number'],
+      ['/api/books/overview', j => typeof j.truncated === 'boolean' && typeof j.limit === 'number'],
+      ['/api/depart/list', j => typeof j.truncated === 'boolean' && typeof j.limit === 'number'],
+      ['/api/leaves', j => typeof j.truncated === 'boolean' && typeof j.limit === 'number'],
+      ['/api/audit', j => typeof j.truncated === 'boolean' && typeof j.limit === 'number'],
+      [`/api/report/reconcile?from=${td}&to=${td}`, j => typeof j.truncated === 'boolean' && typeof j.limit === 'number' && typeof j.logs_total === 'number' && typeof j.logs_truncated === 'boolean'],
+    ];
+    for (const [ep, pred] of truncChecks) {
+      const rT = await adm.call('GET', ep);
+      ok(`截断元数据完整: ${ep.split('?')[0]}`, rT.status === 200 && pred(rT.j), JSON.stringify({ truncated: rT.j && rT.j.truncated, limit: rT.j && rT.j.limit, pending_truncated: rT.j && rT.j.pending_truncated, pending_limit: rT.j && rT.j.pending_limit, logs_total: rT.j && rT.j.logs_total, logs_truncated: rT.j && rT.j.logs_truncated }));
+    }
+
+    for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js']) {
+      const mr = await anon.call('GET', mod);
+      const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
+      const allV32 = relImports.length > 0 && relImports.every(p => p.includes('?v=32'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=32`, mr.status === 200 && !mr.text.includes('__V__') && allV32, JSON.stringify(relImports));
+    }
+
     // 18. syncLeaveStatuses 跨日自动生效（写入覆盖今日的 open 请假后重启服务验证）
     await stopServer(proc.srv);
     const db = new DatabaseSync(path.join(DATA, 'lenen.db'));
@@ -417,11 +455,15 @@ function openSse(cookie) {
       await stopServer(proc2.srv);
     }
 
-    // 19. 静态安全：全量 public/js/**/*.js 零 .innerHTML
+    // 19. 静态安全：全量 public/js/**/*.js 零 .innerHTML + 零裸 localStorage/sessionStorage
     const jsRoot = path.join(ROOT, 'public', 'js');
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.js') ? [path.join(d, e.name)] : []);
-    const innerHits = walk(jsRoot).filter(f => /\.innerHTML\b/.test(fs.readFileSync(f, 'utf8')));
+    const allJs = walk(jsRoot);
+    const innerHits = allJs.filter(f => /\.innerHTML\b/.test(fs.readFileSync(f, 'utf8')));
     ok('全量 public/js/**/*.js 零 .innerHTML', innerHits.length === 0, innerHits.join(','));
+    const storageAllow = new Set([path.join(jsRoot, 'api.js'), path.join(jsRoot, 'theme-init.js')]);
+    const rawStorageHits = allJs.filter(f => !storageAllow.has(f) && /\b(localStorage|sessionStorage)\./.test(fs.readFileSync(f, 'utf8')));
+    ok('除 api.js 与 theme-init.js 外零裸 localStorage/sessionStorage', rawStorageHits.length === 0, rawStorageHits.join(','));
     ok('测试期间服务无 unhandledRejection  stderr', !proc.getStderr().includes('unhandledRejection'), proc.getStderr().slice(0, 200));
 
     console.log('\n========================================');

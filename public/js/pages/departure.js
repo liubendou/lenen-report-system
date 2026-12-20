@@ -2,7 +2,7 @@
 import { api, state, has, fmtDT, fmtMoney, statusTone, getHashParams, onDataChange } from '../api.js';
 import {
   el, btn, pill, pageHeader, askConfirm, toast,
-  STUDENT_STATUSES, fillSelect, opText, matchKw, quickPillsBar,
+  fillSelect, opText, matchKw, quickPillsBar, runAction, truncatedNotice,
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { pageEnter, celebrate, sfx } from '../fx.js';
@@ -13,6 +13,7 @@ export async function departure(m) {
   const panel = el('div', { hidden: true });
   const kpiWrap = el('div', { class: 'grid-kpi' });
   const qpHost = el('div');
+  const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
 
   const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、手机、班级、宿舍或经办人…' });
@@ -30,12 +31,13 @@ export async function departure(m) {
         label: '批量开始离校', iconName: 'door-open', variant: 'primary',
         onClick: async (ids, _, clear) => {
           if (!(await askConfirm('批量开始离校？', `将为所选 ${ids.length} 名在训/请假中学生进入离校办理流程（未销假单自动结清）。`))) return;
-          try {
-            const r = await api('/api/depart/batch-start', { student_ids: ids });
-            toast(`已开始 ${r.started} 人${r.skipped ? `，跳过 ${r.skipped} 人` : ''}`, 'ok');
+          const r = await runAction(null, () => api('/api/depart/batch-start', { student_ids: ids }), {
+            okMsg: res => `已开始 ${res.started} 人${res.skipped ? `，跳过 ${res.skipped} 人` : ''}`,
+          });
+          if (r !== undefined) {
             clear();
             loadList(true);
-          } catch (e) { toast(e.message, 'err'); }
+          }
         },
       },
     ],
@@ -129,11 +131,9 @@ export async function departure(m) {
         el('p', { class: 'muted', style: 'margin:0 0 12px' }, '开始离校后，系统自动结清该生未销假的请假单，进入物资收回与卫生检查环节。'),
         btn('开始离校办理', {
           iconName: 'door-open',
-          onClick: async () => {
-            await api('/api/depart/start', { student_id: sid });
-            toast('已进入离校办理', 'ok');
-            show(sid);
-            loadList(true);
+          onClick: async (ev) => {
+            const res = await runAction(ev.currentTarget, () => api('/api/depart/start', { student_id: sid }), { okMsg: '已进入离校办理' });
+            if (res !== undefined) { show(sid); loadList(true); }
           },
         })
       );
@@ -151,12 +151,11 @@ export async function departure(m) {
           el('h3', { class: 'panel-title' }, '① 物资收回'),
           blocking > 0 ? btn(`一键收回全部 (${blocking} 项)`, {
             size: 'sm', iconName: 'check-check',
-            onClick: async () => {
-              const r = await api('/api/depart/supply-all', { student_id: sid });
-              sfx('ok');
-              toast(`已一键收回 ${r.count} 项物资`, 'ok');
-              show(sid);
-              loadList(true);
+            onClick: async (ev) => {
+              const r = await runAction(ev.currentTarget, () => api('/api/depart/supply-all', { student_id: sid }), {
+                okMsg: res => `已一键收回 ${res.count} 项物资`,
+              });
+              if (r !== undefined) { sfx('ok'); show(sid); loadList(true); }
             },
           }) : null
         ),
@@ -169,7 +168,10 @@ export async function departure(m) {
             el('td', { class: 'muted nowrap' }, x.at ? opText(x) : '—'),
             el('td', {}, x.status === '已领' ? btn('确认收回', {
               size: 'sm', variant: 'outline',
-              onClick: async () => { await api('/api/depart/supply', { student_id: sid, item_id: x.item_id }); toast(`已收回「${x.name}」`, 'ok'); show(sid); loadList(true); },
+              onClick: async (ev) => {
+                const res = await runAction(ev.currentTarget, () => api('/api/depart/supply', { student_id: sid, item_id: x.item_id }), { okMsg: `已收回「${x.name}」` });
+                if (res !== undefined) { show(sid); loadList(true); }
+              },
             }) : el('span', { class: 'muted' }, x.status === '已还' ? '已收回' : '无需收回'))
           )))
         )) : el('p', { class: 'muted' }, '无物资领取记录，无需收回'),
@@ -181,8 +183,20 @@ export async function departure(m) {
         el('div', { class: 'row' },
           cleanOk ? pill('已通过', 'ok') : pill('未通过 / 未检', 'danger'),
           cleanNote,
-          btn('通过', { size: 'sm', variant: 'outline', onClick: async () => { await api('/api/depart/clean', { student_id: sid, pass: true, note: cleanNote.value.trim() }); sfx('ok'); toast('卫生已通过', 'ok'); show(sid); loadList(true); } }),
-          btn('不通过', { size: 'sm', variant: 'destructive-outline', onClick: async () => { await api('/api/depart/clean', { student_id: sid, pass: false, note: cleanNote.value.trim() }); toast('已标记不通过', 'warn'); show(sid); loadList(true); } })
+          btn('通过', {
+            size: 'sm', variant: 'outline',
+            onClick: async (ev) => {
+              const res = await runAction(ev.currentTarget, () => api('/api/depart/clean', { student_id: sid, pass: true, note: cleanNote.value.trim() }), { okMsg: '卫生已通过' });
+              if (res !== undefined) { sfx('ok'); show(sid); loadList(true); }
+            },
+          }),
+          btn('不通过', {
+            size: 'sm', variant: 'destructive-outline',
+            onClick: async (ev) => {
+              const res = await runAction(ev.currentTarget, () => api('/api/depart/clean', { student_id: sid, pass: false, note: cleanNote.value.trim() }));
+              if (res !== undefined) { toast('已标记不通过', 'warn'); show(sid); loadList(true); }
+            },
+          })
         ),
         el('hr', { class: 'divider' }),
         el('h3', { class: 'panel-title' }, '③ 退还押金')
@@ -197,27 +211,31 @@ export async function departure(m) {
           canRefund ? btn('确认退押金并完成离校', {
             variant: 'destructive',
             disabled: blocking > 0 || !cleanOk,
-            onClick: async () => {
+            onClick: async (ev) => {
+              const btnEl = ev.currentTarget;
               const val = refInp.value === '' ? 0 : Number(refInp.value);
               if (!(await askConfirm('确认退押金并完成离校？', `实退 ${fmtMoney(val)}，操作后自动释放床位且不可撤销。`, { danger: true, ok: '确认退押金' }))) return;
-              try {
-                await api('/api/depart/refund', { student_id: sid, refund: val, refund_note: refNote.value.trim() });
+              const res = await runAction(btnEl, () => api('/api/depart/refund', { student_id: sid, refund: val, refund_note: refNote.value.trim() }), {
+                okMsg: `${s.name} 已完成离校`,
+              });
+              if (res !== undefined) {
                 celebrate();
                 sfx('ok');
-                toast(`${s.name} 已完成离校`, 'ok');
                 show(sid);
                 loadList(true);
-              } catch (e) { toast(e.message, 'err'); }
+              }
             },
           }) : el('span', { class: 'text-warn' }, '缺少「退还押金」权限，请交由财务/校长完成'),
           btn('撤销离校办理', {
             size: 'sm', variant: 'ghost', iconName: 'undo-2',
-            onClick: async () => {
+            onClick: async (ev) => {
+              const btnEl = ev.currentTarget;
               if (!(await askConfirm('撤销离校办理？', `将 ${s.name} 退回「在训」状态。`))) return;
-              await api('/api/depart/cancel', { student_id: sid });
-              toast('已撤销离校办理', 'ok');
-              panel.hidden = true;
-              loadList(true);
+              const res = await runAction(btnEl, () => api('/api/depart/cancel', { student_id: sid }), { okMsg: '已撤销离校办理' });
+              if (res !== undefined) {
+                panel.hidden = true;
+                loadList(true);
+              }
             },
           })
         )
@@ -243,6 +261,8 @@ export async function departure(m) {
       const j = await api('/api/depart/list', undefined, 'GET', { silent });
       if (my !== seq) return;
       allStudents = j.students || [];
+      const tn = truncatedNotice(j);
+      truncHost.replaceChildren(...(tn ? [tn] : []));
       fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
       renderKpis();
       renderPills();
@@ -262,7 +282,21 @@ export async function departure(m) {
       panel,
       el('section', { class: 'panel' },
         qpHost,
-        el('div', { class: 'filter-bar' }, kwInput, sexSel, clsSel, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) }), countMeta),
+        el('div', { class: 'filter-bar' },
+          kwInput, sexSel, clsSel,
+          btn('重置', {
+            size: 'sm', variant: 'ghost', className: 'btn-reset',
+            onClick: () => {
+              kwInput.value = ''; sexSel.value = ''; clsSel.value = ''; depQuick = 'all';
+              renderPills();
+              renderTable(true);
+            },
+          }),
+          densityButton(),
+          btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) }),
+          countMeta
+        ),
+        truncHost,
         dt.el
       )
     )

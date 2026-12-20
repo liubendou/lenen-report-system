@@ -34,9 +34,9 @@ function todoCard(label, count, tone, icoName, hint, onClick) {
     'data-tone': tone,
     onclick: onClick,
   },
-    el('div', { style: 'min-width:0' },
-      el('div', { class: 'row', style: 'gap:6px;font-weight:600;font-size:var(--text-sm)' }, icon(icoName, 15), el('span', {}, label)),
-      el('div', { class: 'muted', style: 'font-size:12px;margin-top:2px' }, n > 0 ? hint : '暂无待办')
+    el('div', { class: 'flex-1', style: 'min-width:0' },
+      el('div', { class: 'row gap-1', style: 'font-weight:600;font-size:var(--text-sm)' }, icon(icoName, 15), el('span', {}, label)),
+      el('div', { class: 'muted-sm', style: 'margin-top:2px' }, n > 0 ? hint : '暂无待办')
     ),
     el('div', { class: 'todo-cnt' }, String(n))
   );
@@ -51,7 +51,7 @@ export async function dash(m) {
 
   const header = el('header', { class: 'page-head' },
     el('div', {}, el('h1', {}, '工作台概览'), headSub),
-    topActions.length ? el('div', { class: 'row no-print', style: 'gap:8px;flex-wrap:wrap' }, ...topActions) : null
+    topActions.length ? el('div', { class: 'row gap-2 no-print' }, ...topActions) : null
   );
 
   const body = el('div', { class: 'stack' }, skeletonRows(4));
@@ -113,9 +113,9 @@ export async function dash(m) {
     if (has('supply.record')) shortcuts.push(btn('物资发放', { size: 'sm', variant: 'outline', iconName: 'package', onClick: () => navigate('#supplies') }));
     if (has('book.give')) shortcuts.push(btn('教材发放', { size: 'sm', variant: 'outline', iconName: 'book-open', onClick: () => navigate('#books') }));
     if (has('score.import')) shortcuts.push(btn('成绩导入', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#scores') }));
-    if (state.me && state.me.system) shortcuts.push(btn('系统设置与备份', { size: 'sm', variant: 'ghost', iconName: 'settings', onClick: () => navigate('#settings') }));
+    if (state.me && state.me.system) shortcuts.push(btn('系统设置与备份', { size: 'sm', variant: 'outline', iconName: 'settings', onClick: () => navigate('#settings') }));
     if (shortcuts.length) {
-      blocks.push(el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, ...shortcuts));
+      blocks.push(el('div', { class: 'row gap-2' }, ...shortcuts));
     }
 
     // 3. 学生状态 6 格 KPI
@@ -153,14 +153,14 @@ export async function dash(m) {
       }, svgRing(pct, pct + '%', '出勤率'));
 
       const missingWrap = a.missing.length
-        ? el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;margin-top:4px' },
+        ? el('div', { class: 'row gap-1 mt-1' },
             ...a.missing.slice(0, 18).map(s => el('button', {
               type: 'button',
-              class: 'qp-btn',
-              style: 'padding:2px 8px;font-size:12px',
+              class: 'qp-btn fs-xs',
+              style: 'padding:2px 8px',
               onclick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { tab: 'att' }),
             }, s.name)),
-            a.missingTotal > 18 ? el('span', { class: 'muted', style: 'font-size:12px' }, `等共 ${a.missingTotal} 人`) : null
+            a.missingTotal > 18 ? el('span', { class: 'muted-sm' }, `等共 ${a.missingTotal} 人`) : null
           )
         : el('p', { class: 'muted', style: 'margin:0;line-height:1.6' }, '今日全员已出勤或已请假');
 
@@ -171,7 +171,7 @@ export async function dash(m) {
         ),
         el('div', { class: 'ring-wrap' },
           ringBtn,
-          el('div', { style: 'flex:1;min-width:180px' },
+          el('div', { class: 'flex-1', style: 'min-width:180px' },
             el('div', { style: 'font-weight:500;margin-bottom:4px' }, a.missingTotal ? `未打卡名单（点击查看档案/电话）` : '缺勤情况'),
             missingWrap
           )
@@ -218,7 +218,7 @@ export async function dash(m) {
       botRow.push(el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
           el('div', {}, el('h2', { class: 'panel-title' }, '收费汇总'), el('p', { class: 'panel-sub num' }, `已收合计 ${fmtMoney(sumTotal)}`)),
-          el('div', { class: 'row', style: 'gap:6px' },
+          el('div', { class: 'row gap-1' },
             btn('日结对账', { size: 'sm', variant: 'outline', onClick: () => navigate('#reports', { tab: 'reconcile' }) }),
             btn('详细报表', { size: 'sm', variant: 'ghost', onClick: () => navigate('#reports') })
           )
@@ -237,7 +237,7 @@ export async function dash(m) {
         ),
         el('div', { class: 'ring-wrap' },
           svgRing(occPct, occPct + '%', '入住率'),
-          el('div', { class: 'stack-sm', style: 'flex:1;min-width:160px' },
+          el('div', { class: 'stack-sm flex-1', style: 'min-width:160px' },
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '男生可用空床'), el('strong', { class: 'num' }, `${dm.freeM} 床`)),
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '女生可用空床'), el('strong', { class: 'num' }, `${dm.freeF} 床`)),
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '已缴齐待分宿'), el('strong', { class: 'num' }, `${q.readyForDorm || 0} 人`)),
@@ -261,17 +261,17 @@ export async function dash(m) {
         el('div', { class: 'timeline' },
           ...d.recent.map(r => el('div', { class: 'tl-item' },
             el('span', { class: 'tl-dot', 'aria-hidden': 'true' }),
-            el('div', { style: 'flex:1;min-width:0' },
-              el('div', { class: 'row-between', style: 'gap:8px;flex-wrap:wrap' },
+            el('div', { class: 'flex-1', style: 'min-width:0' },
+              el('div', { class: 'row-between gap-2' },
                 el('span', {},
                   el('strong', {}, r.user_name || r.user || '系统'),
                   ' ',
                   el('span', { style: 'font-weight:500' }, r.action),
                   r.target ? el('span', { class: 'muted num' }, ` · ${r.target}`) : null
                 ),
-                el('span', { class: 'muted num', style: 'font-size:12px' }, fmtDT(r.at))
+                el('span', { class: 'muted-sm num' }, fmtDT(r.at))
               ),
-              r.detail ? el('div', { class: 'muted', style: 'font-size:12.5px;margin-top:2px;word-break:break-word', title: r.detail }, formatAuditDetail(r.action, r.detail)) : null
+              r.detail ? el('div', { class: 'muted-sm', style: 'margin-top:2px;word-break:break-word', title: r.detail }, formatAuditDetail(r.action, r.detail)) : null
             )
           ))
         )

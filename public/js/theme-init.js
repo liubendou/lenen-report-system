@@ -2,8 +2,11 @@
 (function () {
   try {
     var saved = localStorage.getItem('lenen-theme');
-    var theme = saved || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    document.documentElement.dataset.theme = theme;
-    if (theme === 'dark') document.documentElement.classList.add('dark');
+    var theme = (saved === 'dark' || saved === 'light')
+      ? saved
+      : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    var isDark = theme === 'dark';
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', isDark);
   } catch (e) {}
 })();

@@ -6,7 +6,7 @@ import {
 import { icon } from '../icons.js';
 import {
   el, btn, pill, pageHeader, pickStudent, askConfirm, openDialog, toast,
-  fillSelect, opText, matchKw, quickPillsBar,
+  fillSelect, opText, matchKw, quickPillsBar, runAction, truncatedNotice,
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { parseScanInput, attachGlobalScanner } from '../scanner.js';
@@ -31,6 +31,7 @@ export async function attendance(m) {
   const resultWrap = el('div');
   const kpiWrap = el('div', { class: 'grid-kpi' });
   const qpHost = el('div');
+  const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const aKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、手机、班级、备注或经办人…' });
   const aCls = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
@@ -58,12 +59,12 @@ export async function attendance(m) {
         { label: '取消', variant: 'outline' },
         {
           label: '确认请假', variant: 'primary',
-          onClick: async () => {
-            try {
-              await api('/api/leave/add', { student_id: row.id, from: from.value, to: to.value, reason: reason.value.trim() });
-              toast(`已为 ${row.name} 登记请假`, 'ok');
-              loadDay(true);
-            } catch (e) { toast(e.message, 'err'); return false; }
+          onClick: async ({ event }) => {
+            const res = await runAction(event && event.currentTarget, () => api('/api/leave/add', { student_id: row.id, from: from.value, to: to.value, reason: reason.value.trim() }), {
+              okMsg: `已为 ${row.name} 登记请假`,
+            });
+            if (res === undefined) return false;
+            loadDay(true);
           },
         },
       ],
@@ -227,9 +228,11 @@ export async function attendance(m) {
             { label: '取消', variant: 'outline' },
             {
               label: '确认补卡', variant: 'primary',
-              onClick: async () => {
-                const r = await api('/api/att/batch-manual', { student_ids: ids, date: dayData.date, note: note.value.trim() });
-                toast(`已补卡 ${r.added} 人${r.skipped ? `，跳过已有 ${r.skipped} 人` : ''}`, 'ok');
+              onClick: async ({ event }) => {
+                const r = await runAction(event && event.currentTarget, () => api('/api/att/batch-manual', { student_ids: ids, date: dayData.date, note: note.value.trim() }), {
+                  okMsg: res => `已补卡 ${res.added} 人${res.skipped ? `，跳过已有 ${res.skipped} 人` : ''}`,
+                });
+                if (r === undefined) return false;
                 clear();
                 loadDay(true);
               },
@@ -258,16 +261,16 @@ export async function attendance(m) {
         render: r => el('div', { class: 'row', style: 'gap:4px' },
           canManual ? btn(r.tap ? '删卡' : '补卡', {
             size: 'sm', variant: r.tap ? 'destructive-outline' : 'outline',
-            onClick: async () => {
+            onClick: async (ev) => {
+              const btnEl = ev.currentTarget;
               if (r.tap) {
                 if (!(await askConfirm('删除打卡记录？', `${r.name} · ${dayData.date}`, { danger: true }))) return;
-                await api('/api/att/manual', { student_id: r.id, date: dayData.date, remove: true });
-                toast('已删卡', 'ok');
+                const res = await runAction(btnEl, () => api('/api/att/manual', { student_id: r.id, date: dayData.date, remove: true }), { okMsg: '已删卡' });
+                if (res !== undefined) loadDay(true);
               } else {
-                await api('/api/att/manual', { student_id: r.id, date: dayData.date, note: '人工补卡' });
-                toast(`已为 ${r.name} 补卡`, 'ok');
+                const res = await runAction(btnEl, () => api('/api/att/manual', { student_id: r.id, date: dayData.date, note: '人工补卡' }), { okMsg: `已为 ${r.name} 补卡` });
+                if (res !== undefined) loadDay(true);
               }
-              loadDay(true);
             },
           }) : null,
           canLeave && r.state === '缺勤' ? btn('代请假', { size: 'sm', variant: 'ghost', onClick: () => openQuickLeave(r) }) : null
@@ -382,7 +385,19 @@ export async function attendance(m) {
             btn('今天', { size: 'sm', variant: 'outline', onClick: () => { dateInput.value = todaySh(); loadDay(false); } })
           )
         ),
-        el('div', { class: 'filter-bar' }, aKw, aCls, aSex, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadDay(false) }), countMeta),
+        el('div', { class: 'filter-bar' },
+          aKw, aCls, aSex,
+          btn('重置', {
+            size: 'sm', variant: 'ghost', className: 'btn-reset',
+            onClick: () => {
+              aKw.value = ''; aCls.value = ''; aSex.value = ''; attQuick = 'all';
+              renderDay(true);
+            },
+          }),
+          densityButton(),
+          btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadDay(false) }),
+          countMeta
+        ),
         dt.el
       )
     )
@@ -399,6 +414,7 @@ export async function leaves(m) {
   let lvQuick = hp.get('overdue') === '1' ? 'overdue' : (hp.get('open') === '1' ? 'open' : 'all');
 
   const qpHost = el('div');
+  const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const lKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索学生、班级、事由或经办人…' });
   const lCls = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
@@ -429,9 +445,10 @@ export async function leaves(m) {
         { label: '取消', variant: 'outline' },
         {
           label: '保存修改', variant: 'primary',
-          onClick: async () => {
-            try { await api('/api/leave/edit', { id: l.id, from: f.value, to: t.value, reason: r.value.trim() }); toast('已修改', 'ok'); reload(true); }
-            catch (e) { toast(e.message, 'err'); return false; }
+          onClick: async ({ event }) => {
+            const res = await runAction(event && event.currentTarget, () => api('/api/leave/edit', { id: l.id, from: f.value, to: t.value, reason: r.value.trim() }), { okMsg: '已修改' });
+            if (res === undefined) return false;
+            reload(true);
           },
         },
       ],
@@ -456,21 +473,21 @@ export async function leaves(m) {
         render: l => l.status !== 'open' ? el('span', { class: 'muted' }, '已完结') : el('div', { class: 'row', style: 'gap:4px' },
           canClose ? btn('销假', {
             size: 'sm',
-            onClick: async () => {
+            onClick: async (ev) => {
+              const btnEl = ev.currentTarget;
               if (!(await askConfirm('确认销假？', `${l.name}（${l.from_d} ~ ${l.to_d}）`))) return;
-              await api('/api/leave/close', { id: l.id });
-              toast('已销假', 'ok');
-              reload(true);
+              const res = await runAction(btnEl, () => api('/api/leave/close', { id: l.id }), { okMsg: '已销假' });
+              if (res !== undefined) reload(true);
             },
           }) : null,
           canAdd ? btn('改期', { size: 'sm', variant: 'outline', onClick: () => openEditLeave(l) }) : null,
           canAdd ? btn('撤销', {
             size: 'sm', variant: 'destructive-outline',
-            onClick: async () => {
+            onClick: async (ev) => {
+              const btnEl = ev.currentTarget;
               if (!(await askConfirm('撤销误录请假？', `${l.name}（${l.from_d} ~ ${l.to_d}）`, { danger: true }))) return;
-              await api('/api/leave/delete', { id: l.id });
-              toast('已撤销', 'ok');
-              reload(true);
+              const res = await runAction(btnEl, () => api('/api/leave/delete', { id: l.id }), { okMsg: '已撤销' });
+              if (res !== undefined) reload(true);
             },
           }) : null
         ),
@@ -506,6 +523,8 @@ export async function leaves(m) {
     try {
       const j = await api('/api/leaves', undefined, 'GET', { silent });
       allLeaves = j.leaves || [];
+      const tn = truncatedNotice(j);
+      truncHost.replaceChildren(...(tn ? [tn] : []));
       fillSelect(lCls, '全部班级', [...new Set(allLeaves.map(l => l.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
       renderPills();
       renderLeaves(false);
@@ -532,14 +551,13 @@ export async function leaves(m) {
       el('span', { class: 'muted' }, '已选：', echo),
       from, el('span', { class: 'muted' }, '至'), to, reason,
       btn('提交请假', {
-        onClick: async () => {
+        onClick: async (ev) => {
           if (!selected) { toast('请先选择学生', 'warn'); return; }
-          try {
-            await api('/api/leave/add', { student_id: selected.id, from: from.value, to: to.value, reason: reason.value.trim() });
+          const res = await runAction(ev.currentTarget, () => api('/api/leave/add', { student_id: selected.id, from: from.value, to: to.value, reason: reason.value.trim() }), { okMsg: '请假已登记' });
+          if (res !== undefined) {
             reason.value = '';
-            toast('请假已登记', 'ok');
             reload(true);
-          } catch (e) { toast(e.message, 'err'); }
+          }
         },
       })
     ),
@@ -551,7 +569,21 @@ export async function leaves(m) {
     addPanel,
     el('section', { class: 'panel' },
       qpHost,
-      el('div', { class: 'filter-bar' }, lKw, lCls, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => reload(false) }), countMeta),
+      el('div', { class: 'filter-bar' },
+        lKw, lCls,
+        btn('重置', {
+          size: 'sm', variant: 'ghost', className: 'btn-reset',
+          onClick: () => {
+            lKw.value = ''; lCls.value = ''; lvQuick = 'all';
+            renderPills();
+            renderLeaves(true);
+          },
+        }),
+        densityButton(),
+        btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => reload(false) }),
+        countMeta
+      ),
+      truncHost,
       dt.el
     ),
   ].filter(Boolean));

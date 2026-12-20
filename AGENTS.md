@@ -3,8 +3,9 @@
 ## 定位与技术栈
 - 面向线下集训营的内部员工管理系统（无学生端）。
 - **纯 Node.js ≥ 22.13（内置 `node:sqlite`），零 npm 运行时依赖**。严禁随意引入第三方 npm 依赖或重写为框架。
-- 入口：`server.js`（默认端口 `8800`，`LENEN_PORT` 可改）；后端模块：`lib/`（含 `events.js` 轻量 SSE 代理与 `routes_settings.js` 设置/模板/角标/备份路由）；前端：`public/`；测试：`test/`；部署脚本：`deploy/`。
-- 数据库 schema 当前版本 `user_version = 11`（含 `settings` 与 `fee_presets` 表）；所有迁移集中在 `lib/db.js`。
+- 入口：`server.js`（默认端口 `8800`，`LENEN_PORT` 可改）；后端模块：`lib/`（含 `events.js` 轻量 SSE 代理与 `routes_settings.js` 设置/模板/角标/备份路由）；前端：`public/`（原生 ESM 模块化，v3.2 含 `fee_presets.js` / `catalog_dialog.js` 共享弹窗）；测试：`test/`；部署脚本：`deploy/`。
+- 数据库 schema 当前版本 `user_version = 13`（含 `settings`、`fee_presets`、`students.campus` 及 `fee_log.method` 支付方式快照）；所有迁移集中在 `lib/db.js`。
+- 4 项必缴单源真相：`lib/perm.js` 的 `REQUIRED_FEE_ITEMS` 与 `lib/util.js` 的 `reqFeePaidSql()` / `REQ_FEE_COUNT`，严禁在路由中重复内联 `'报名费','住宿费','书费','学费'` 子查询。
 - **静态资源版本戳**：`public/js/**/*.js` 内相对 ESM `import` **不要**手写 `?v=`，`server.js` 会在读取并缓存静态文件时按 `ASSET_VER` 自动注入 `?v=`（以及替换 `index.html` 中的 `?v=__V__`）。
 
 ## 常用命令
@@ -19,7 +20,7 @@
 - **隐私与脱敏**：任何列表、详情、请假、离校、打卡接口、SSE 广播（仅允许发变更域名）及审计日志**严禁**回传或写入明文 18 位身份证号，必须使用脱敏字段。
 - **权限边界**：23 个权限点 + 数据范围（全部 / 指定班级）。涉钱（`fee.edit` / 退押金）、涉分（改成绩）、涉密（员工/岗位/审计）接口必须同时校验权限点与班级范围；禁止非校长重置校长密码、降级或授予超出自身的权限。
 - **会话与事务**：改密/重置密码/停用员工必须撤销其他会话并轮换 `sid`；涉及费用、成绩导入、离校、请假销假、宿舍调换的写操作必须使用 SQLite 事务。
-- **前端安全**：全量 `public/js/**/*.js` 禁止 `.innerHTML`（`test/v3-regression.js` 会强制校验）；图标沿用 `public/js/icons.js`（`createElementNS`）。
+- **前端安全**：全量 `public/js/**/*.js` 禁止 `.innerHTML`（`test/v3-regression.js` 会强制校验）；图标沿用 `public/js/icons.js`（`createElementNS`）；存储读写统一走 `public/js/api.js` 安全封装。
 - **软归档**：已被引用的物资/书目删除时必须软归档，防止卡死在训学生的离校流程。
 
 ## 交付要求

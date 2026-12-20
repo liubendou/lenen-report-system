@@ -20,11 +20,105 @@ export const state = {
   onSseStatus: null,
   onBadges: null,
   onBranding: null,
+  onUserUpdated: null,
   openStudentDrawer: null,
   openDormDrawer: null,
   refreshBadges: null,
   photoBust: new Map(), // sid -> counter
 };
+
+/* ---- 安全存储封装（兼容隐私模式 / 禁 Storage 环境） ---- */
+export function safeGet(key, fallback = '') {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+export function safeSet(key, val) {
+  try {
+    localStorage.setItem(key, String(val));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeRemove(key) {
+  try {
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeSessionGet(key, fallback = '') {
+  try {
+    const v = sessionStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+export function safeSessionSet(key, val) {
+  try {
+    sessionStorage.setItem(key, String(val));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeSessionRemove(key) {
+  try {
+    sessionStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ---- 最近访问学生记录（供 Ctrl/⌘+K 命令面板快速直达） ---- */
+const RECENT_STU_KEY = 'lenen-recent-students';
+const RECENT_STU_MAX = 5;
+
+export function getRecentStudents() {
+  try {
+    const raw = safeGet(RECENT_STU_KEY, '');
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter(x => x && Number(x.id) > 0 && x.name)
+      .slice(0, RECENT_STU_MAX);
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentStudent(stu) {
+  if (!stu || !Number(stu.id) || !stu.name) return;
+  const entry = {
+    id: Number(stu.id),
+    name: String(stu.name),
+    class_name: String(stu.class_name || ''),
+    campus: String(stu.campus || ''),
+    status: String(stu.status || ''),
+  };
+  const next = [entry, ...getRecentStudents().filter(x => Number(x.id) !== entry.id)].slice(0, RECENT_STU_MAX);
+  try {
+    safeSet(RECENT_STU_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+function handleUnauthorized() {
+  if (state.onUnauthorized) state.onUnauthorized();
+  else location.reload();
+}
 
 export const has = (p) => {
   if (!state.me || !Array.isArray(state.me.perms)) return false;
@@ -61,8 +155,7 @@ export async function api(path, body, method, opts = {}) {
     const j = await r.json();
     if (!r.ok) {
       if (r.status === 401 && state.me) {
-        if (state.onUnauthorized) state.onUnauthorized();
-        else location.reload();
+        handleUnauthorized();
         return new Promise(() => {});
       }
       throw new Error(j.error || ('请求失败（HTTP ' + r.status + '）'));
@@ -70,7 +163,10 @@ export async function api(path, body, method, opts = {}) {
     return j;
   }
   if (!r.ok) {
-    if (r.status === 401 && state.me) { location.reload(); return new Promise(() => {}); }
+    if (r.status === 401 && state.me) {
+      handleUnauthorized();
+      return new Promise(() => {});
+    }
     throw new Error('请求失败（HTTP ' + r.status + '）');
   }
   return r;
@@ -87,7 +183,10 @@ export async function downloadFile(path, fallbackName) {
   }
   loadbar(false);
   if (!r.ok) {
-    if (r.status === 401 && state.me) { location.reload(); return; }
+    if (r.status === 401 && state.me) {
+      handleUnauthorized();
+      return;
+    }
     const ct = r.headers.get('content-type') || '';
     if (ct.includes('json')) {
       const j = await r.json().catch(() => ({}));

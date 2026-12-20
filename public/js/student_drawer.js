@@ -1,7 +1,13 @@
 // 全站 360° 学生档案右侧滑出抽屉：7 页签 + ↑/↓ 切换 + 直接办理 + 打印回执
-import { api, state, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl, getClasses, getCampuses, getFeePresets, navigate } from './api.js';
+import {
+  api, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl,
+  getClasses, getCampuses, getFeePresets, invalidateMetaCache, recordRecentStudent, navigate,
+} from './api.js';
 import { icon } from './icons.js';
-import { el, btn, pill, skeletonRows, segControl, classCombo, openDialog, askConfirm, toast, opText, formatAuditDetail } from './ui.js';
+import {
+  el, btn, pill, skeletonRows, segControl, classCombo,
+  openDialog, askConfirm, toast, opText, formatAuditDetail, runAction,
+} from './ui.js';
 import { openDrawer } from './drawer.js';
 import { mountFeeEditor } from './fee_editor.js';
 import { printReceipt } from './print.js';
@@ -51,16 +57,16 @@ export async function openStudentDrawer(studentId, opts = {}) {
         { label: '取消', variant: 'outline' },
         {
           label: '保存修改', variant: 'primary',
-          onClick: async () => {
-            try {
-              await api('/api/student/edit', {
-                id: s.id, name: nm.value.trim(), phone: ph.value.trim(),
-                campus: cp.input.value.trim(), class_name: cl.input.value.trim(),
-              });
-              toast('学生资料已更新', 'ok');
-              load();
-              if (opts.onChanged) opts.onChanged();
-            } catch (e) { toast(e.message, 'err'); return false; }
+          onClick: async ({ event }) => {
+            const r = await runAction(event && event.currentTarget, () => api('/api/student/edit', {
+              id: s.id, name: nm.value.trim(), phone: ph.value.trim(),
+              campus: cp.input.value.trim(), class_name: cl.input.value.trim(),
+            }), { okMsg: '学生资料已更新' });
+            if (r === undefined) return false;
+            invalidateMetaCache('classes');
+            invalidateMetaCache('campuses');
+            load();
+            if (opts.onChanged) opts.onChanged();
           },
         },
       ],
@@ -83,6 +89,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
     }
     if (my !== seq || !dlg.open) return;
     const s = j.student;
+    recordRecentStudent(s);
 
     const tabs = [
       { value: 'overview', label: '概览' },
@@ -143,15 +150,17 @@ export async function openStudentDrawer(studentId, opts = {}) {
             btn('打印入住回执', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printReceipt(j) }),
             canDel ? btn('删除误录学生', {
               size: 'sm', variant: 'destructive-outline', iconName: 'trash',
-              onClick: async () => {
+              onClick: async (e) => {
+                const target = e && e.currentTarget;
                 const ok = await askConfirm('删除误录学生？', `将永久删除「${s.name}」（仅限无任何流水的已导入学生）。`, { danger: true, ok: '确认删除' });
                 if (!ok) return;
-                try {
-                  await api('/api/student/delete', { id: s.id });
-                  toast('已删除', 'ok');
-                  dlg.close();
-                  if (opts.onChanged) opts.onChanged();
-                } catch (e) { toast(e.message, 'err'); }
+                await runAction(target, () => api('/api/student/delete', { id: s.id }), {
+                  okMsg: '已删除',
+                  onDone: () => {
+                    dlg.close();
+                    if (opts.onChanged) opts.onChanged();
+                  },
+                });
               },
             }) : null
           ),
@@ -192,26 +201,27 @@ export async function openStudentDrawer(studentId, opts = {}) {
             canDorm ? el('div', { class: 'row', style: 'gap:6px' },
               !j.dorm ? btn('同班优先秒分', {
                 size: 'sm', iconName: 'sparkles',
-                onClick: async () => {
-                  try {
-                    const r = await api('/api/dorm/quick-assign', { student_id: s.id, strategy: 'class' });
+                onClick: (e) => runAction(e.currentTarget, () => api('/api/dorm/quick-assign', { student_id: s.id, strategy: 'class' }), {
+                  onDone: (r) => {
                     sfx('ok');
                     toast(`已分配至 ${r.dorm.building} ${r.dorm.room}`, 'ok');
                     load();
                     if (opts.onChanged) opts.onChanged();
-                  } catch (e) { toast(e.message, 'err'); }
-                },
+                  },
+                }),
               }) : btn('办理退床', {
                 size: 'sm', variant: 'destructive-outline',
-                onClick: async () => {
+                onClick: async (e) => {
+                  const target = e && e.currentTarget;
                   const ok = await askConfirm('确认退床？', `将 ${s.name} 移出 ${j.dorm.building} ${j.dorm.room}（保留历史记录）。`, { danger: true, ok: '确认退床' });
                   if (!ok) return;
-                  try {
-                    await api('/api/dorm/unassign', { student_id: s.id });
-                    toast('已退床', 'ok');
-                    load();
-                    if (opts.onChanged) opts.onChanged();
-                  } catch (e) { toast(e.message, 'err'); }
+                  await runAction(target, () => api('/api/dorm/unassign', { student_id: s.id }), {
+                    okMsg: '已退床',
+                    onDone: () => {
+                      load();
+                      if (opts.onChanged) opts.onChanged();
+                    },
+                  });
                 },
               }),
               btn('去房态图选择', { size: 'sm', variant: 'outline', onClick: () => { dlg.close(); navigate('#dorm', { assign: s.id }); } })
@@ -237,14 +247,13 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('h3', { class: 'panel-title' }, '物资领取'),
             canSup ? btn('全套一键已领', {
               size: 'sm', variant: 'outline', iconName: 'check-check',
-              onClick: async () => {
-                try {
-                  const r = await api('/api/supply/batch-set', { student_ids: [s.id], all_items: true, status: '已领' });
-                  toast(`已更新 ${r.updated} 项物资`, 'ok');
+              onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_ids: [s.id], all_items: true, status: '已领' }), {
+                okMsg: (r) => `已更新 ${r.updated} 项物资`,
+                onDone: () => {
                   load();
                   if (opts.onChanged) opts.onChanged();
-                } catch (e) { toast(e.message, 'err'); }
-              },
+                },
+              }),
             }) : null
           ),
           j.supplies.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
@@ -261,14 +270,13 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('h3', { class: 'panel-title' }, '教材发书'),
             canBook ? btn('全套各发 1 本', {
               size: 'sm', variant: 'outline', iconName: 'plus',
-              onClick: async () => {
-                try {
-                  const r = await api('/api/book/batch-give', { student_ids: [s.id], all_books: true, delta: 1 });
-                  toast(`已发放 ${r.updated} 本教材`, 'ok');
+              onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [s.id], all_books: true, delta: 1 }), {
+                okMsg: (r) => `已发放 ${r.updated} 本教材`,
+                onDone: () => {
                   load();
                   if (opts.onChanged) opts.onChanged();
-                } catch (e) { toast(e.message, 'err'); }
-              },
+                },
+              }),
             }) : null
           ),
           j.books.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },

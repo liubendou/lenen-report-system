@@ -1,11 +1,17 @@
 // 登录、员工自助注册与修改密码页面
-import { api, state } from '../api.js';
+import { api, state, safeSet } from '../api.js';
 import { icon } from '../icons.js';
-import { el, btn, textField, pwField, pwScore, toast, askConfirm } from '../ui.js';
+import { el, btn, textField, pwField, pwScore, toast, askConfirm, runAction } from '../ui.js';
 import { pageEnter, shake } from '../fx.js';
 
 function themeToggleButton(onToggleTheme) {
-  const isDark = () => document.documentElement.classList.contains('dark');
+  const isDark = () => document.documentElement.dataset.theme === 'dark' || document.documentElement.classList.contains('dark');
+  const syncLabel = (elBtn, d) => {
+    elBtn.replaceChildren(icon(d ? 'sun' : 'moon', 17));
+    const lbl = d ? '切换亮色模式' : '切换暗色模式';
+    elBtn.setAttribute('aria-label', lbl);
+    elBtn.title = lbl;
+  };
   const b = el('button', {
     type: 'button',
     class: 'btn auth-theme',
@@ -14,11 +20,16 @@ function themeToggleButton(onToggleTheme) {
     'aria-label': isDark() ? '切换亮色模式' : '切换暗色模式',
     title: isDark() ? '切换亮色模式' : '切换暗色模式',
     onclick: () => {
-      onToggleTheme();
-      const d = isDark();
-      b.replaceChildren(icon(d ? 'sun' : 'moon', 17));
-      b.setAttribute('aria-label', d ? '切换亮色模式' : '切换暗色模式');
-      b.title = d ? '切换亮色模式' : '切换暗色模式';
+      const nextDark = !isDark();
+      if (typeof state.applyTheme === 'function') {
+        state.applyTheme(nextDark);
+      } else if (typeof onToggleTheme === 'function') {
+        onToggleTheme();
+      }
+      document.documentElement.dataset.theme = nextDark ? 'dark' : 'light';
+      document.documentElement.classList.toggle('dark', nextDark);
+      safeSet('lenen-theme', nextDark ? 'dark' : 'light');
+      syncLabel(b, nextDark);
     },
   }, icon(isDark() ? 'sun' : 'moon', 17));
   return b;
@@ -30,7 +41,7 @@ export function renderLogin(app, { onSuccess, onToggleTheme }) {
   const mark = org.slice(0, 1) || '乐';
   const u = textField({ name: 'username', label: '账号', placeholder: '员工账号或手机号', autocomplete: 'username', autofocus: true, required: true });
   const p = pwField({ name: 'password', label: '密码', placeholder: '区分大小写，注意输入法', autocomplete: 'current-password', required: true });
-  const submit = btn('登 录', { type: 'submit', size: 'lg', className: 'w-full' });
+  const submit = btn('登 录', { type: 'submit', size: 'lg' });
   submit.style.width = '100%';
 
   const loginCard = el('section', { class: 'auth-card', 'aria-labelledby': 'auth-h1' },
@@ -43,18 +54,17 @@ export function renderLogin(app, { onSuccess, onToggleTheme }) {
       onsubmit: async (e) => {
         e.preventDefault();
         p.setError('');
-        submit.disabled = true;
-        try {
-          const j = await api('/api/login', { username: u.input.value.trim(), password: p.input.value });
-          state.me = j.user;
-          onSuccess();
-        } catch (err) {
-          p.setError(err.message + '（请检查大小写与输入法）');
-          shake(loginCard);
-          p.input.focus();
-        } finally {
-          submit.disabled = false;
-        }
+        await runAction(submit, async () => {
+          try {
+            const j = await api('/api/login', { username: u.input.value.trim(), password: p.input.value });
+            state.me = j.user;
+            onSuccess();
+          } catch (err) {
+            p.setError(err.message + '（请检查大小写与输入法）');
+            shake(loginCard);
+            p.input.focus();
+          }
+        });
       },
     }, u.wrap, p.wrap, submit),
     el('div', { class: 'auth-foot' },
@@ -82,23 +92,22 @@ export function renderLogin(app, { onSuccess, onToggleTheme }) {
       onsubmit: async (e) => {
         e.preventDefault();
         rp.setError('');
-        regSubmit.disabled = true;
-        try {
-          const username = ru.input.value.trim().toLowerCase();
-          const j = await api('/api/register', { username, name: rn.input.value.trim(), password: rp.input.value });
-          toast(j.msg || '已提交，等待校长激活', 'ok');
-          u.input.value = username;
-          p.input.value = '';
-          rn.input.value = ''; ru.input.value = ''; rp.input.value = '';
-          regCard.hidden = true; loginCard.hidden = false;
-          pageEnter(loginCard);
-          p.input.focus();
-        } catch (err) {
-          rp.setError(err.message);
-          shake(regCard);
-        } finally {
-          regSubmit.disabled = false;
-        }
+        await runAction(regSubmit, async () => {
+          try {
+            const username = ru.input.value.trim().toLowerCase();
+            const j = await api('/api/register', { username, name: rn.input.value.trim(), password: rp.input.value });
+            toast(j.msg || '已提交，等待校长激活', 'ok');
+            u.input.value = username;
+            p.input.value = '';
+            rn.input.value = ''; ru.input.value = ''; rp.input.value = '';
+            regCard.hidden = true; loginCard.hidden = false;
+            pageEnter(loginCard);
+            p.input.focus();
+          } catch (err) {
+            rp.setError(err.message);
+            shake(regCard);
+          }
+        });
       },
     }, rn.wrap, ru.wrap, rp.wrap, regSubmit),
     el('div', { class: 'auth-foot' },
@@ -163,18 +172,17 @@ export function renderChangePW(app, first, { onDone, onCancel, onToggleTheme }) 
           const ok = await askConfirm('密码强度偏低', '这个密码较容易被猜到，确定仍要使用吗？', { danger: true, ok: '仍要使用' });
           if (!ok) return;
         }
-        saveBtn.disabled = true;
-        try {
-          await api('/api/my/password', { old: oldPw, new: np });
-          if (state.me) state.me.must_change = false;
-          toast('密码修改成功', 'ok');
-          onDone();
-        } catch (err) {
-          o.setError(err.message);
-          shake(card);
-        } finally {
-          saveBtn.disabled = false;
-        }
+        await runAction(saveBtn, async () => {
+          try {
+            await api('/api/my/password', { old: oldPw, new: np });
+            if (state.me) state.me.must_change = false;
+            toast('密码修改成功', 'ok');
+            onDone();
+          } catch (err) {
+            o.setError(err.message);
+            shake(card);
+          }
+        });
       },
     }, o.wrap, el('div', { class: 'stack-sm' }, n1.wrap, meter, meterTxt), n2.wrap, saveBtn, cancelBtn)
   );

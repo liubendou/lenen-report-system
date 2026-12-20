@@ -1,14 +1,14 @@
 // 超级数据视图组件：排序表头、粘性表头、密度切换、分页、多选悬浮批量条与移动端自动卡片
+import { safeGet, safeSet } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, emptyState } from './ui.js';
 
-let density = 'cozy'; // cozy | compact
-try { density = localStorage.getItem('lenen-density') === 'compact' ? 'compact' : 'cozy'; } catch {}
+let density = safeGet('lenen-density', 'cozy') === 'compact' ? 'compact' : 'cozy'; // cozy | compact
 
 export function getDensity() { return density; }
 export function toggleDensity() {
   density = density === 'compact' ? 'cozy' : 'compact';
-  try { localStorage.setItem('lenen-density', density); } catch {}
+  safeSet('lenen-density', density);
   document.documentElement.dataset.density = density;
   return density;
 }

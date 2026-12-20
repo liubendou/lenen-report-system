@@ -2,6 +2,28 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [3.2.0] - 2026-12-20
+
+### 稳定性与数据一致性
+- **收银对账支付方式快照（`user_version = 12 → 13`）**：`fee_log` 新增 `method` 列并在缴费登记/批量登记/退押金时记录当时收款方式；`/api/report/reconcile` 优先读取历史流水快照（兼容回退旧库 `fee_state.method`），修改方式不再篡改历史流水归类
+- **4 项必缴单源真相与并发加固**：抽离 `REQUIRED_FEE_ITEMS` / `REQ_FEE_COUNT` / `reqFeePaidSql` 消除 6 处重复 SQL 并化解模块循环依赖；`POST /api/checkin/undo` 引用校验与状态回退包入 `D.tx()` 事务；`POST /api/dorm/auto` 批量预取必缴齐学生 `Set` 消除循环 N+1；新增 `idx_supply_state_item` 与 `idx_book_state_book` 索引
+- **列表截断可观测性与导出放宽**：`/api/fees/list`、`/api/supplies/overview`、`/api/books/overview`、`/api/depart/list`、`/api/leaves`、`/api/audit` 返回 `truncated`/`limit`（`/api/dorms` 返回 `pending_truncated`/`pending_limit`，`/api/report/reconcile` 返回 `logs_total`/`logs_truncated`）；费用/物资/教材导出上限放宽至 `10000`
+- **前端全局容错加固**：`api.js` 封装 `safeGet`/`safeSet`/`safeRemove` 及 `safeSession*` 全面替换裸 `localStorage`/`sessionStorage` 调用并统一 401 失效处理；新增 `ui.js` 的 `runAction` 统一防重提交与错误 toast 提示，覆盖全站写操作；启动日志仅在 `admin.must_change=1` 时提示初始密码
+
+### 轻量化与模块化拆分
+- **共享弹窗抽取**：新建 `public/js/fee_presets.js`（统一收费方案增删改弹窗）与 `public/js/catalog_dialog.js`（统一物资/书目预设与批量维护弹窗），消除 `fees.js`、`settings.js`、`checkin.js`、`supplies_books.js` 重复代码；`FEE_ITEMS` 统一由 `fee_editor.js` 单源导出
+- **大页面拆分**：报到摄像头取景/3:4 裁剪/上传拆至 `public/js/pages/checkin_cam.js`；宿舍新建/编辑与智能建楼向导拆至 `public/js/pages/dorm_builder.js`
+- **文档与容器标签同步**：同步更新 `AGENTS.md`、`README.md`、`skills/secure-code-review-node/SKILL.md` 及 `docker-compose.yml`（`lenen-checkin:3.2.0`）；静态资源自动注入版本戳升级为 `?v=32`
+
+### 易用性与交互修复
+- **报到与学生页提效**：解耦 `checkin.js` 翻页/搜索与 `loadQueueCounts()`（`/api/dash` 增加 1.5s 节流）；刷卡栏、现场建档与新增学生接通 `idcardStatusHint` 实时校验与性别推断；分校区/分班或建档后主动失效班级/校区元数据缓存
+- **宿舍与物资页修复**：修复切楼栋 Tab 丢失 `pendingKw`/`roomKw` 搜索词；待分宿列表默认「已缴齐优先」并支持 `Esc` 取消选中；楼层标题增加入住率进度条；全站列表/筛选栏补齐 `.btn-reset` 重置按钮与 `truncatedNotice` 超限提示条
+- **表格与全局效率**：修复 `scores_import.js` 筛选重建表格丢失排序/每页条数；`fees.js` 支持 `#fees?sid=...` 定位；命令面板新增「最近访问学生」与快捷键底部提示，移动端底栏接入待办角标；`reports.js` 收银对账页补充截断提示
+
+### 视觉升级
+- 精校明暗双主题对比度与色阶令牌，移除 `.btn:hover` `filter: brightness(...)` 改用锐利 hover 色阶，统计数字统一 `tabular-nums`，全站 UI 字号抬升至 ≥ 12px（打印模板除外）
+- 升级登录页渐变顶边与径向遮罩网格、侧栏折叠对齐、磨砂顶栏与键帽 `kbd` 立体感、仪表盘零待办柔和降噪、房态图柔和顶条与入住率细条、表格 sticky 阴影与磨砂 `.bulk-bar` 浮条；合并 `@media print` 规则块并补充 `index.html` `viewport-fit=cover`/`color-scheme`/`theme-color`
+
 ## [3.1.0] 2026-12-19 · 智能建宿舍标不可用、分校区/分班级全链路与物资/书目维护修复
 
 ### 新增与修复

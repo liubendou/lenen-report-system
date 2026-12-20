@@ -1,6 +1,6 @@
 // 复用极速费用录入组件：方案模板一键套用 + 统一方式快选 + 全单一次事务保存 + 齐备即分宿
 import { api, has, fmtDT, fmtMoney } from './api.js';
-import { el, btn, pill, opText, toast } from './ui.js';
+import { el, btn, pill, opText, toast, runAction } from './ui.js';
 import { celebrate, sfx } from './fx.js';
 
 export const FEE_ITEMS = ['报名费', '住宿费', '书费', '学费', '押金'];
@@ -69,14 +69,19 @@ export function mountFeeEditor({ student, fees = [], fee_ok = false, dorm = null
     const b = btn('立即一键秒分宿舍', {
       size: 'sm', variant: 'outline', iconName: 'sparkles',
       onClick: async () => {
-        b.disabled = true;
-        try {
-          const r = await api('/api/dorm/quick-assign', { student_id: student.id, strategy: 'class' });
-          sfx('ok');
-          toast(`已分配宿舍：${r.dorm.building} ${r.dorm.floor}层 ${r.dorm.room}`, 'ok', { duration: 4000 });
-          quickDormWrap.replaceChildren(pill(`已入住 ${r.dorm.building} ${r.dorm.room}`, 'ok'));
-          if (onAssigned) onAssigned(r.dorm);
-        } catch (e) { sfx('err'); toast(e.message, 'err'); b.disabled = false; }
+        const r = await runAction(b, async () => {
+          try {
+            return await api('/api/dorm/quick-assign', { student_id: student.id, strategy: 'class' });
+          } catch (e) {
+            sfx('err');
+            throw e;
+          }
+        });
+        if (!r) return;
+        sfx('ok');
+        toast(`已分配宿舍：${r.dorm.building} ${r.dorm.floor}层 ${r.dorm.room}`, 'ok', { duration: 4000 });
+        quickDormWrap.replaceChildren(pill(`已入住 ${r.dorm.building} ${r.dorm.room}`, 'ok'));
+        if (onAssigned) onAssigned(r.dorm);
       },
     });
     quickDormWrap.append(b);
@@ -214,37 +219,37 @@ export function mountFeeEditor({ student, fees = [], fee_ok = false, dorm = null
         method: c.method.value.trim(),
       }));
     if (!payload.length) { toast('没有可修改的项目', 'info'); return; }
-    saveBtn.disabled = true;
-    try {
-      const r = await api('/api/fees/batch-set', { student_id: student.id, items: payload });
-      sfx('ok');
-      if (!fee_ok && r.fee_ok) {
-        celebrate();
-        toast('四项必缴费用已全部齐备，可立即分配宿舍！', 'ok', { duration: 4200 });
-      } else {
-        toast(r.updated > 0 ? `已保存 ${r.updated} 项费用变更` : '费用无变动，无需保存', 'ok');
+    const r = await runAction(saveBtn, async () => {
+      try {
+        return await api('/api/fees/batch-set', { student_id: student.id, items: payload });
+      } catch (e) {
+        sfx('err');
+        throw e;
       }
-      // 更新本地快照，避免重绘闪跳
-      for (const c of controls) {
-        if (c.locked) continue;
-        c.orig = {
-          amount: c.amount.value === '' ? 0 : Math.round(Math.max(0, Number(c.amount.value) || 0) * 100) / 100,
-          paid: c.paid.checked ? 1 : 0,
-          method: c.method.value.trim(),
-        };
-        c.existed = true;
-        c.tr.classList.remove('is-dirty');
-      }
-      fee_ok = !!r.fee_ok;
-      updateSummary();
-      renderQuickDorm(fee_ok, dorm);
-      if (onSaved) onSaved(r);
-    } catch (e) {
-      sfx('err');
-      toast(e.message, 'err');
-    } finally {
-      saveBtn.disabled = false;
+    });
+    if (!r) return;
+    sfx('ok');
+    if (!fee_ok && r.fee_ok) {
+      celebrate();
+      toast('四项必缴费用已全部齐备，可立即分配宿舍！', 'ok', { duration: 4200 });
+    } else {
+      toast(r.updated > 0 ? `已保存 ${r.updated} 项费用变更` : '费用无变动，无需保存', 'ok');
     }
+    // 更新本地快照，避免重绘闪跳
+    for (const c of controls) {
+      if (c.locked) continue;
+      c.orig = {
+        amount: c.amount.value === '' ? 0 : Math.round(Math.max(0, Number(c.amount.value) || 0) * 100) / 100,
+        paid: c.paid.checked ? 1 : 0,
+        method: c.method.value.trim(),
+      };
+      c.existed = true;
+      c.tr.classList.remove('is-dirty');
+    }
+    fee_ok = !!r.fee_ok;
+    updateSummary();
+    renderQuickDorm(fee_ok, dorm);
+    if (onSaved) onSaved(r);
   }
 
   root.addEventListener('keydown', (e) => {

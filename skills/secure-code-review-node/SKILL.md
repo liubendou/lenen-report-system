@@ -3,9 +3,9 @@ name: secure-code-review-node
 description: 乐恩报道管理系统专用的代码审查 skill。适配纯 Node 零依赖后端 + 原生 JS 前端。来源：thechandanbhagat/claude-skills 的 code-review SKILL.md 骨架 + OWASP/Node.js 后端安全清单（对象/功能/属性授权、会话、限流、错误泄露），按本项目技术栈裁剪。Use when reviewing this repo before deployment.
 ---
 
-# 乐恩系统 · 安全代码审查 Skill（v1 · 2026-11-01）
+# 乐恩系统 · 安全代码审查 Skill（v2 · 2026-12-20）
 
-适配约定：零 npm 依赖（node:http + node:sqlite）、vanilla JS 前端、Cookie 会话、中文报错、内网部署（纯 HTTP，无 Secure flag）。
+适配约定：零 npm 依赖（node:http + node:sqlite）、原生 ES Modules 前端（`public/js/*`）、Cookie 会话、中文报错、内网部署（纯 HTTP 默认无 Secure；启用 `LENEN_HTTPS=1` 或反代 `LENEN_TRUST_PROXY=1` 时自动加 Secure）。
 
 ## A. 后端安全（server.js / lib/*）
 
@@ -23,18 +23,18 @@ description: 乐恩报道管理系统专用的代码审查 skill。适配纯 Nod
 | A10 | 限流 | 登录锁定、注册按 IP 限次；防垃圾注册 |
 | A11 | 输入校验 | 身份证 GB 校验码、手机号、金额钳位、日期格式；**先校验后写库** |
 | A12 | 错误泄露 | 500 对外一律通用文案（详情只进 console）；不回堆栈/SQL/路径 |
-| A13 | 响应头 | nosniff、X-Frame-Options、Referrer-Policy 全局；入口页 CSP；API 响应 no-store |
+| A13 | 响应头 | nosniff、Referrer-Policy 全局；入口页 CSP（无 `script-src 'unsafe-inline'`）；API 响应 no-store。注：为兼容 iframe 隧道/预览访问，**不设** `X-Frame-Options` 与 `frame-ancestors`（见 A16） |
 | A14 | 加密与随机 | 会话/重置密码用 crypto 随机，禁 Math.random 做凭据 |
 | A15 | 敏感信息 | 密码字段不进审计/日志/导出；身份证列表脱敏 |
 | A16 | 安全头 vs 真实访问路径 | 加 XFO/frame-ancestors/CSP 前必须确认有无 iframe 隧道/预览访问（v1.3.5 手机整页白屏事故）；改后必须经真实路径验证 |
-| A17 | 头与限流的伪造面 | 登录锁定/限流不要信任 X-Forwarded-For（可轮换伪造绕过）；直接用 socket 地址 |
+| A17 | 头与限流的伪造面 | 默认关闭 `LENEN_TRUST_PROXY` 直接用 socket 地址防 `X-Forwarded-For` 轮换伪造绕过；仅在可信反向代理后才开启 `LENEN_TRUST_PROXY=1` |
 | A18 | 多写一致性 | 一个动作写多张表必须包事务（调换/退押金/自动分配/导入/缴费/请假/报到）；备份必须定期做恢复演练（integrity_check+行数比对） |
 
-## B. 前端安全（public/app.js）
+## B. 前端安全（`public/js/**/*.js`）
 
 | # | 检查项 | 核查方法 |
 |---|---|---|
-| B1 | XSS | 禁 innerHTML/insertAdjacentHTML；一律 createElement+createTextNode（el() helper） |
+| B1 | XSS | 全量 `public/js/**/*.js` 禁 `.innerHTML`/`insertAdjacentHTML`（`test/v3-regression.js` 强校验）；一律 createElement+createTextNode（el() helper） |
 | B2 | 组件降级 | 关键链路（登录/改密）组件不可用时必须有原生 DOM 保底 |
 | B3 | 竞态 | 搜索类请求带序号丢弃旧响应 |
 | B4 | CSS 兼容 | 新 CSS 特性（color-mix 等）前一条必须写静态 rgba 回退（旧 Android WebView） |

@@ -1,6 +1,7 @@
 // 应用入口：4 组可折叠侧栏、实时待办角标、SSE 状态指示、移动端底栏、命令面板与路由调度（零 innerHTML）
 import {
   api, state, has, navigate, applySettings, connectEvents, disconnectEvents, onDataChange, fmtBytes,
+  safeGet, safeSet,
 } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, $, $$, openCommandPalette, openDialog, toast } from './ui.js';
@@ -79,10 +80,11 @@ let brandSubEl = null;
 let avatarEl = null;
 let userNameEl = null;
 let badgeEls = new Map();
+let mobBadgeEls = new Map();
 let lastHash = '#dash';
 let activeRouteKey = '';
-let sidebarCollapsed = false;
-try { sidebarCollapsed = localStorage.getItem('lenen-sidebar') === '1'; } catch {}
+let sidebarCollapsed = safeGet('lenen-sidebar', '0') === '1';
+const IS_MAC = /(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent || '');
 
 function canAccess(item) {
   if (item.system && !(state.me && state.me.system)) return false;
@@ -91,25 +93,31 @@ function canAccess(item) {
 }
 
 function isDark() {
-  return document.documentElement.classList.contains('dark');
+  return document.documentElement.dataset.theme === 'dark' || document.documentElement.classList.contains('dark');
 }
 
-function toggleTheme() {
-  const next = isDark() ? 'light' : 'dark';
+function applyTheme(theme, persist = true) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  const dark = next === 'dark';
   document.documentElement.dataset.theme = next;
-  document.documentElement.classList.toggle('dark', next === 'dark');
-  try { localStorage.setItem('lenen-theme', next); } catch {}
+  document.documentElement.classList.toggle('dark', dark);
+  if (persist) safeSet('lenen-theme', next);
   if (themeBtn) {
-    themeBtn.replaceChildren(icon(next === 'dark' ? 'sun' : 'moon', 17));
-    const label = next === 'dark' ? '切换亮色模式' : '切换暗色模式';
+    themeBtn.replaceChildren(icon(dark ? 'sun' : 'moon', 17));
+    const label = dark ? '切换亮色模式' : '切换暗色模式';
     themeBtn.setAttribute('aria-label', label);
     themeBtn.title = label;
   }
+  return next;
+}
+
+function toggleTheme() {
+  return applyTheme(isDark() ? 'light' : 'dark');
 }
 
 function toggleSidebar() {
   sidebarCollapsed = !sidebarCollapsed;
-  try { localStorage.setItem('lenen-sidebar', sidebarCollapsed ? '1' : '0'); } catch {}
+  safeSet('lenen-sidebar', sidebarCollapsed ? '1' : '0');
   if (shellEl) shellEl.classList.toggle('is-collapsed', sidebarCollapsed);
 }
 
@@ -182,12 +190,20 @@ function updateSseDot(st) {
 
 function renderBadges(b = state.badges) {
   const setOne = (key, count, cls = '') => {
-    const node = badgeEls.get(key);
-    if (!node) return;
     const n = Number(count) || 0;
-    node.hidden = n <= 0;
-    node.textContent = n > 99 ? '99+' : String(n);
-    node.className = cls ? `nav-badge ${cls}` : 'nav-badge';
+    const text = n > 99 ? '99+' : String(n);
+    const node = badgeEls.get(key);
+    if (node) {
+      node.hidden = n <= 0;
+      node.textContent = text;
+      node.className = cls ? `nav-badge ${cls}` : 'nav-badge';
+    }
+    const mNode = mobBadgeEls.get(key);
+    if (mNode) {
+      mNode.hidden = n <= 0;
+      mNode.textContent = text;
+      mNode.className = cls ? `mob-badge ${cls}` : 'mob-badge';
+    }
   };
   setOne('checkin', b.checkin, '');
   setOne('dorm', b.dormReady, 'is-info');
@@ -256,6 +272,7 @@ function runCommandPalette() {
 
 function buildLayout() {
   badgeEls = new Map();
+  mobBadgeEls = new Map();
   const navNodes = [];
   for (const g of NAV_GROUPS) {
     const visible = g.items.filter(canAccess);
@@ -270,6 +287,7 @@ function buildLayout() {
           class: 'nav-link',
           'data-k': n.key,
           title: n.label,
+          'aria-label': n.label,
           onclick: () => setNavDrawer(false),
         }, icon(n.ico, 16), el('span', { class: 'nav-label' }, n.label), badge);
       })
@@ -368,7 +386,7 @@ function buildLayout() {
         title: '展开侧栏', 'aria-label': '展开侧栏', onclick: toggleSidebar,
       }, icon('panel-left-open', 17)),
       el('button', { type: 'button', class: 'cmd-trigger', onclick: runCommandPalette },
-        icon('search', 15), el('span', {}, '快速跳转或搜索学生/宿舍…'), el('kbd', {}, 'Ctrl K')
+        icon('search', 15), el('span', {}, '快速跳转或搜索学生/宿舍…'), el('kbd', {}, IS_MAC ? '⌘K' : 'Ctrl K')
       )
     ),
     el('div', { class: 'topbar-right' },
@@ -388,12 +406,16 @@ function buildLayout() {
     if (it) mobItems.push(it);
   }
   const mobNav = el('nav', { class: 'mob-nav no-print', 'aria-label': '快捷导航' },
-    ...mobItems.map(it => el('a', {
-      href: '#' + it.key,
-      class: 'mob-nav-btn',
-      'data-k': it.key,
-      onclick: () => setNavDrawer(false),
-    }, icon(it.ico, 18), el('span', {}, it.label.slice(0, 2)))),
+    ...mobItems.map(it => {
+      const mBadge = el('span', { class: 'mob-badge', hidden: true });
+      mobBadgeEls.set(it.key, mBadge);
+      return el('a', {
+        href: '#' + it.key,
+        class: 'mob-nav-btn',
+        'data-k': it.key,
+        onclick: () => setNavDrawer(false),
+      }, icon(it.ico, 18), mBadge, el('span', {}, it.label.slice(0, 2)));
+    }),
     el('button', {
       type: 'button', class: 'mob-nav-btn', onclick: () => setNavDrawer(true),
     }, icon('menu', 18), el('span', {}, '更多'))
@@ -489,7 +511,7 @@ function showLogin() {
   activeRouteKey = '';
   shellEl = null; sidebarEl = null; scrimEl = null; topbarEl = null; themeBtn = null; sfxBtn = null;
   sseDotEl = null; sseLabelEl = null; brandMarkEl = null; brandNameEl = null; brandSubEl = null;
-  avatarEl = null; userNameEl = null; badgeEls.clear();
+  avatarEl = null; userNameEl = null; badgeEls.clear(); mobBadgeEls.clear();
   renderLogin(app, {
     onToggleTheme: toggleTheme,
     onSuccess: () => afterLogin(),
@@ -509,6 +531,7 @@ function afterLogin() {
 }
 
 state.openStudentDrawer = openStudentDrawer;
+state.applyTheme = applyTheme;
 state.onNavigate = () => route();
 state.onSseStatus = updateSseDot;
 state.onBranding = updateBranding;
@@ -547,6 +570,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 async function boot() {
+  applyTheme(isDark() ? 'dark' : 'light', false);
   try {
     const j = await api('/api/me');
     state.version = j.version || '';
