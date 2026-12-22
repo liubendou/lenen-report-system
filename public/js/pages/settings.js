@@ -82,6 +82,7 @@ export async function settings(m) {
     const fKeep = el('input', { type: 'number', min: 5, max: 90, class: 'input num', value: cfg.backup_keep || '30' });
     const fFooter = el('input', { class: 'input', value: cfg.print_footer || '', maxlength: 120, placeholder: '打印在报到回执单底部的温馨提示' });
     const fAutoNext = el('input', { type: 'checkbox', checked: cfg.checkin_auto_next === '1' });
+    const fStrictStock = el('input', { type: 'checkbox', checked: cfg.strict_stock === '1' });
 
     const saveBtn = btn('保存系统设置', {
       type: 'submit', iconName: 'check',
@@ -98,6 +99,7 @@ export async function settings(m) {
           backup_keep: Number(fKeep.value) || 30,
           print_footer: fFooter.value.trim(),
           checkin_auto_next: fAutoNext.checked ? '1' : '0',
+          strict_stock: fStrictStock.checked ? '1' : '0',
         }), {
           okMsg: '系统设置已保存并同步到所有在线终端',
         });
@@ -116,6 +118,10 @@ export async function settings(m) {
         el('div', { class: 'field' }, el('label', {}, '回执单页脚提示语'), fFooter)
       ),
       el('label', { class: 'check-label' }, fAutoNext, '报到工作台默认开启「办完自动切换下一位」'),
+      el('div', { class: 'stack-sm', style: 'gap:4px' },
+        el('label', { class: 'check-label' }, fStrictStock, '库存不足时禁止发放物资/教材（严格库存模式）'),
+        el('span', { class: 'field-hint', style: 'margin:0;padding-left:24px' }, '默认关闭：允许先发放后补入库并红标预警；开启后若扣减会导致负库存则拦截并提示先入库。')
+      ),
       el('div', { class: 'row' }, saveBtn)
     );
     const cfgSec = el('section', { class: 'panel stack-sm' },

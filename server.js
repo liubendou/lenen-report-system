@@ -1,13 +1,13 @@
 'use strict';
-// 乐恩报到管理系统 v3.2.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
+// 乐恩报到管理系统 v3.3.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
 const http = require('node:http');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 
-const VERSION = '3.2.0';
-const ASSET_VER = '32';
+const VERSION = '3.3.0';
+const ASSET_VER = '33';
 const ASSET_CACHE = new Map(); // path -> { mtimeMs, size, raw, gz, etag }
 const GZ_TYPES = new Set([
   'text/css',

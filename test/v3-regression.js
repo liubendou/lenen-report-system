@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=32
+    // 1. 静态资源自动注入 ?v=33
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=32 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=32') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=33 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=33') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=32', mainJs.status === 200 && mainJs.text.includes("api.js?v=32"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=33', mainJs.status === 200 && mainJs.text.includes("api.js?v=33"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -423,12 +423,115 @@ function openSse(cookie) {
       ok(`截断元数据完整: ${ep.split('?')[0]}`, rT.status === 200 && pred(rT.j), JSON.stringify({ truncated: rT.j && rT.j.truncated, limit: rT.j && rT.j.limit, pending_truncated: rT.j && rT.j.pending_truncated, pending_limit: rT.j && rT.j.pending_limit, logs_total: rT.j && rT.j.logs_total, logs_truncated: rT.j && rT.j.logs_truncated }));
     }
 
-    for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js']) {
+    for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV32 = relImports.length > 0 && relImports.every(p => p.includes('?v=32'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=32`, mr.status === 200 && !mr.text.includes('__V__') && allV32, JSON.stringify(relImports));
+      const allV33 = relImports.length > 0 && relImports.every(p => p.includes('?v=33'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=33`, mr.status === 200 && !mr.text.includes('__V__') && allV33, JSON.stringify(relImports));
     }
+
+    // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存
+    // A. 校区与班级实体 CRUD & 分配联动
+    const campNew = await adm.call('POST', '/api/campuses/save', { name: 'v33东校区', note: '主营地', sort_order: 1 });
+    ok('v3.3 新建校区成功', campNew.status === 200 && campNew.j.id > 0, JSON.stringify(campNew.j));
+    const clsNew = await adm.call('POST', '/api/classes/save', { name: 'v33冲刺一班', campus_id: campNew.j.id, note: '封闭集训' });
+    ok('v3.3 新建班级绑定校区成功', clsNew.status === 200 && clsNew.j.id > 0, JSON.stringify(clsNew.j));
+    await adm.call('POST', '/api/fee-presets/save', { name: 'v33班方案', class_name: 'v33冲刺一班', items: { 报名费: 300 } });
+    const sV33Res = await adm.call('POST', '/api/student/add', { name: '库存测试生', idcard: makeId('13050319990303001'), phone: '13800003333', checkin: false });
+    const sV33 = sV33Res.j.student.id;
+    const baAuto = await adm.call('POST', '/api/students/batch-assign', { ids: [sV33], class_name: 'v33冲刺一班' });
+    const detV33a = (await adm.call('POST', '/api/student/detail', { id: sV33 })).j.student;
+    ok('v3.3 batch-assign 仅传班级自动带出绑定校区', baAuto.status === 200 && detV33a.campus === 'v33东校区' && detV33a.class_name === 'v33冲刺一班', JSON.stringify(detV33a));
+    const campRn = await adm.call('POST', '/api/campuses/save', { id: campNew.j.id, name: 'v33新东校区', note: '已更名' });
+    const detV33b = (await adm.call('POST', '/api/student/detail', { id: sV33 })).j.student;
+    ok('v3.3 校区改名级联更新学生', campRn.status === 200 && detV33b.campus === 'v33新东校区', JSON.stringify(detV33b));
+    const clsRn = await adm.call('POST', '/api/classes/save', { id: clsNew.j.id, name: 'v33旗舰一班', campus_id: campNew.j.id });
+    const detV33c = (await adm.call('POST', '/api/student/detail', { id: sV33 })).j.student;
+    const fpListV33 = (await adm.call('GET', '/api/fee-presets')).j.presets || [];
+    ok('v3.3 班级改名级联学生与收费方案',
+      clsRn.status === 200 && detV33c.class_name === 'v33旗舰一班' && fpListV33.some(p => p.name === 'v33班方案' && p.class_name === 'v33旗舰一班'),
+      JSON.stringify({ cls: detV33c.class_name, fp: fpListV33.map(p => p.class_name) }));
+    ok('v3.3 有学生引用删校区返回 400', (await adm.call('POST', '/api/campuses/delete', { id: campNew.j.id })).status === 400);
+    ok('v3.3 有学生引用删班级返回 400', (await adm.call('POST', '/api/classes/delete', { id: clsNew.j.id })).status === 400);
+    const campDelOk = await adm.call('POST', '/api/campuses/delete', { id: campNew.j.id, force_clear: true });
+    const detV33d = (await adm.call('POST', '/api/student/detail', { id: sV33 })).j.student;
+    ok('v3.3 force_clear=true 删除校区成功并清空学生归属', campDelOk.status === 200 && detV33d.campus === '', JSON.stringify(campDelOk.j));
+
+    // B. 物资与教材出入库库存闭环
+    const supV33 = await adm.call('POST', '/api/supplies/catalog', { name: 'v33被褥', init_stock: 10, min_stock: 3, unit: '套' });
+    const supV33Id = supV33.j.id;
+    const supCat0 = (await adm.call('GET', '/api/supplies/catalog')).j.catalog.find(x => x.id === supV33Id);
+    const initLogs = (await adm.call('GET', `/api/inventory/logs?kind=supply&item_id=${supV33Id}`)).j.rows || [];
+    ok('v3.3 物资新建带初始库存/预警线/单位并写初始入库流水',
+      supV33.status === 200 && supCat0 && supCat0.stock === 10 && supCat0.min_stock === 3 && supCat0.unit === '套' && initLogs.some(l => l.action === '初始入库' && l.delta === 10),
+      JSON.stringify({ supCat0, initLogs }));
+    const issue1 = await adm.call('POST', '/api/supply/set', { student_id: sA, item_id: supV33Id, status: '已领' });
+    const adjIn = await adm.call('POST', '/api/inventory/adjust', { kind: 'supply', item_id: supV33Id, mode: 'in', qty: 5, note: '补货' });
+    const adjOut = await adm.call('POST', '/api/inventory/adjust', { kind: 'supply', item_id: supV33Id, mode: 'out', qty: 2, note: '损耗' });
+    const adjSet = await adm.call('POST', '/api/inventory/adjust', { kind: 'supply', item_id: supV33Id, mode: 'set', qty: 8, note: '盘点' });
+    ok('v3.3 物资发放(-1)/入库(+5)/出库(-2)/盘点(=8)精确闭环',
+      issue1.status === 200 && issue1.j.stock === 9 && adjIn.j.stock === 14 && adjOut.j.stock === 12 && adjSet.j.stock === 8,
+      JSON.stringify({ issue1: issue1.j, adjIn: adjIn.j, adjOut: adjOut.j, adjSet: adjSet.j }));
+    await adm.call('POST', '/api/depart/start', { student_id: sA });
+    const ret1 = await adm.call('POST', '/api/depart/supply', { student_id: sA, item_id: supV33Id, status: '已还' });
+    const stockAfterRet1 = (await adm.call('GET', '/api/supplies/catalog')).j.catalog.find(x => x.id === supV33Id).stock;
+    const ret2 = await adm.call('POST', '/api/depart/supply', { student_id: sA, item_id: supV33Id, status: '已还' });
+    const stockAfterRet2 = (await adm.call('GET', '/api/supplies/catalog')).j.catalog.find(x => x.id === supV33Id).stock;
+    ok('v3.3 离校收回库存 +1 且重复收回不虚增', ret1.status === 200 && ret1.j.returned_stock === true && stockAfterRet1 === 9 && ret2.status === 200 && ret2.j.returned_stock === false && stockAfterRet2 === 9, JSON.stringify({ ret1: ret1.j, stockAfterRet1, ret2: ret2.j, stockAfterRet2 }));
+    const undoRet = await adm.call('POST', '/api/depart/supply-undo', { student_id: sA, item_id: supV33Id, reason: '误点已收回' });
+    const stockAfterUndo = (await adm.call('GET', '/api/supplies/catalog')).j.catalog.find(x => x.id === supV33Id).stock;
+    ok('v3.3 depart/supply-undo 撤回库存 -1', undoRet.status === 200 && stockAfterUndo === 8, JSON.stringify({ undoRet: undoRet.j, stockAfterUndo }));
+    await adm.call('POST', '/api/depart/cancel', { student_id: sA });
+
+    const bkV33 = await adm.call('POST', '/api/books/catalog', { name: 'v33高数', init_stock: 5, min_stock: 2, unit: '本' });
+    const bkV33Id = bkV33.j.id;
+    const bg1 = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkV33Id, delta: 1 });
+    const bg2 = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkV33Id, delta: -1 });
+    const bg0 = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkV33Id, delta: -1 });
+    const bSet = await adm.call('POST', '/api/book/set', { student_id: sA, book_id: bkV33Id, count: 3, reason: '漏登记补正' });
+    ok('v3.3 教材发放(-1)/退回(+1)/0再退不改库存/book/set精确修正',
+      bkV33.status === 200 && bg1.j.stock === 4 && bg2.j.stock === 5 && bg0.j.stock === 5 && bSet.status === 200 && bSet.j.stock === 2,
+      JSON.stringify({ bg1: bg1.j, bg2: bg2.j, bg0: bg0.j, bSet: bSet.j }));
+
+    // C. 误操作修正、流水双回滚撤销、日志导出脱敏 & 严格库存
+    ok('v3.3 supply/correct 缺 reason 返回 400', (await adm.call('POST', '/api/supply/correct', { student_id: sA, item_id: supV33Id, status: '未领' })).status === 400);
+    const scOk = await adm.call('POST', '/api/supply/correct', { student_id: sA, item_id: supV33Id, status: '未领', reason: '错标为已领' });
+    ok('v3.3 supply/correct 带 reason 将已领改未领并库存 +1', scOk.status === 200 && scOk.j.stock === 9, JSON.stringify(scOk.j));
+    await adm.call('POST', '/api/supply/set', { student_id: sA, item_id: supV33Id, status: '已领' });
+    const bsFix = await adm.call('POST', '/api/supply/batch-set', { student_ids: [sA], item_ids: [supV33Id], status: '未领', reason: '批量误发撤回' });
+    const bsFixLogs = (await adm.call('GET', `/api/inventory/logs?kind=supply&item_id=${supV33Id}&action=${encodeURIComponent('误操作修正')}`)).j.rows || [];
+    ok('v3.3 supply/batch-set 带 reason 批量撤回写误操作修正流水', bsFix.status === 200 && bsFixLogs.some(l => l.note.includes('批量误发撤回')), JSON.stringify(bsFixLogs.slice(0, 2)));
+
+    // 双回滚撤销：重新发 1 件物资 -> 撤销该发放流水 -> 检查库存回增、学生状态回退、防重复撤销 409
+    await adm.call('POST', '/api/supply/set', { student_id: sA, item_id: supV33Id, status: '已领' });
+    const latestIssue = ((await adm.call('GET', `/api/inventory/logs?kind=supply&item_id=${supV33Id}`)).j.rows || []).find(l => l.action === '发放' && !l.reverted);
+    const rev1 = await adm.call('POST', '/api/inventory/revert', { log_id: latestIssue.id, reason: '重复点击发放' });
+    const rev2 = await adm.call('POST', '/api/inventory/revert', { log_id: latestIssue.id, reason: '再次撤销' });
+    const detAfterRev = (await adm.call('POST', '/api/supply/list', { student_id: sA })).j.records.find(r => r.item_id === supV33Id);
+    ok('v3.3 inventory/revert 双回滚（库存回增+状态回未领+防重复撤销 409）',
+      rev1.status === 200 && rev1.j.stock === 9 && detAfterRev && detAfterRev.status === '未领' && rev2.status === 409,
+      JSON.stringify({ rev1: rev1.j, rev2Status: rev2.status, detAfterRev }));
+
+    // 日志 xlsx 导出合法 ZIP 且零 18 位明文身份证
+    const logXlsx = await adm.call('GET', '/api/inventory/logs?format=xlsx');
+    ok('v3.3 inventory/logs?format=xlsx 返回合法 ZIP 且无明文 18 位身份证',
+      logXlsx.status === 200 && logXlsx.buf[0] === 0x50 && logXlsx.buf[1] === 0x4b && !/\d{17}[\dXx]/.test(logXlsx.buf.toString('latin1')));
+
+    // 严格库存模式拦截
+    const supZero = (await adm.call('POST', '/api/supplies/catalog', { name: 'v33零库存物', init_stock: 0, min_stock: 1, unit: '件' })).j.id;
+    await adm.call('POST', '/api/settings/save', { strict_stock: '1' });
+    const strictBlocked = await adm.call('POST', '/api/supply/set', { student_id: sA, item_id: supZero, status: '已领' });
+    await adm.call('POST', '/api/settings/save', { strict_stock: '0' });
+    ok('v3.3 strict_stock=1 库存不足拦截 400', strictBlocked.status === 400, JSON.stringify(strictBlocked.j));
+
+    // D. 物资教材统计报表带 stock / unit / low_stock
+    const supRepV33 = await adm.call('GET', '/api/report/supplies');
+    const rSupRow = (supRepV33.j.supplies || []).find(x => x.id === supV33Id);
+    const rBkRow = (supRepV33.j.books || []).find(x => x.id === bkV33Id);
+    ok('v3.3 /api/report/supplies 附带 stock/unit/low_stock',
+      rSupRow && typeof rSupRow.stock === 'number' && rSupRow.unit === '套' && typeof rSupRow.low_stock === 'boolean' &&
+      rBkRow && rBkRow.stock === 2 && rBkRow.unit === '本' && rBkRow.low_stock === true,
+      JSON.stringify({ rSupRow, rBkRow }));
 
     // 18. syncLeaveStatuses 跨日自动生效（写入覆盖今日的 open 请假后重启服务验证）
     await stopServer(proc.srv);

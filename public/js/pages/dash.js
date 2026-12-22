@@ -107,6 +107,7 @@ export async function dash(m) {
 
     // 2. 常用快捷入口条
     const shortcuts = [];
+    if (has('student.view')) shortcuts.push(btn('校区与班级', { size: 'sm', variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }));
     if (has('fee.record')) shortcuts.push(btn('缴费登记', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: () => navigate('#fees') }));
     if (has('report.view')) shortcuts.push(btn('收银对账', { size: 'sm', variant: 'outline', iconName: 'receipt', onClick: () => navigate('#reports', { tab: 'reconcile' }) }));
     if (has('student.import')) shortcuts.push(btn('批量导入学生', { size: 'sm', variant: 'outline', iconName: 'file-spreadsheet', onClick: () => navigate('#import') }));

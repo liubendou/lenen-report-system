@@ -12,6 +12,7 @@ import { pageEnter, isSfxEnabled, toggleSfx } from './fx.js';
 import { renderLogin, renderChangePW } from './pages/auth.js';
 import { dash } from './pages/dash.js';
 import { students } from './pages/students.js';
+import { campusesClasses } from './pages/campuses_classes.js';
 import { checkin } from './pages/checkin.js';
 import { fees } from './pages/fees.js';
 import { dorm } from './pages/dorm.js';
@@ -31,6 +32,7 @@ const NAV_GROUPS = [
       { key: 'checkin', label: '报到', perm: 'student.view', ico: 'scan-line', fn: checkin },
       { key: 'attendance', label: '考勤', perm: 'att.view', ico: 'fingerprint', fn: attendance },
       { key: 'students', label: '学生', perm: 'student.view', ico: 'users', fn: students },
+      { key: 'classes', label: '校区班级', perm: 'student.view', ico: 'building-2', fn: campusesClasses },
       { key: 'leaves', label: '请假销假', perm: ['leave.record', 'leave.close'], ico: 'calendar-minus', fn: leaves },
     ],
   },
@@ -232,6 +234,7 @@ function scheduleRefreshBadges(immediate = false) {
 function buildQuickActions() {
   const list = [];
   if (has('student.edit')) list.push({ ico: 'scan-line', label: '打开刷卡报到工作台', keywords: 'baodao checkin', hint: '5步流水线', run: () => navigate('#checkin') });
+  if (has('student.view')) list.push({ ico: 'building-2', label: '校区与班级管理 / 分班', keywords: 'xiaoqu banji campus class fenban', run: () => navigate('#classes') });
   if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏门禁打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
   if (has('dorm.assign')) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
   if (has('report.view')) list.push({ ico: 'receipt', label: '查看收银日结对账', keywords: 'reconcile duizhang fee', run: () => navigate('#reports', { tab: 'reconcile' }) });

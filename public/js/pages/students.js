@@ -3,6 +3,7 @@ import {
   api, state, has, fmtDT, statusTone, downloadFile,
   getHashParams, setHashParams, onDataChange, navigate,
   safeSessionGet, safeSessionRemove, invalidateMetaCache,
+  getCampusItems, getClassItems,
 } from '../api.js';
 import {
   el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, toast,
@@ -62,6 +63,8 @@ export async function students(m) {
   let currentRows = [];
   let cachedCampuses = [];
   let cachedClasses = [];
+  let cachedCampusItems = [];
+  let cachedClassItems = [];
   const selected = new Set();
 
   const qpHost = el('div');
@@ -86,17 +89,39 @@ export async function students(m) {
     );
   }
 
-  function openBatchAssign(mode = 'both') {
+  async function openBatchAssign(mode = 'both') {
+    const [cpItems, clItems] = await Promise.all([
+      getCampusItems().catch(() => cachedCampusItems),
+      getClassItems().catch(() => cachedClassItems),
+    ]);
+    cachedCampusItems = cpItems || [];
+    cachedClassItems = clItems || [];
+    const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const clNames = [...new Set([...cachedClasses, ...cachedClassItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+
     const useCampus = el('input', { type: 'checkbox', checked: mode === 'both' || mode === 'campus' });
     const useClass = el('input', { type: 'checkbox', checked: mode === 'both' || mode === 'class' });
-    const cpCombo = classCombo('', cachedCampuses, '选已有校区或输入新校区（留空为未分校区）');
-    const clCombo = classCombo('', cachedClasses, '选已有班级或输入新班级（留空为未分班）');
+    const cpCombo = classCombo('', cpNames, '选已有校区或输入新校区（留空为未分校区）');
+    const clCombo = classCombo('', clNames, '选已有班级或输入新班级（留空为未分班）');
+    const linkHint = el('div', { class: 'muted-sm' }, '');
     const syncDis = () => {
       cpCombo.input.disabled = !useCampus.checked;
       clCombo.input.disabled = !useClass.checked;
     };
+    const tryLinkCampus = () => {
+      const clObj = cachedClassItems.find(x => x.name === clCombo.input.value.trim());
+      if (clObj && clObj.campus_name && mode === 'both') {
+        useCampus.checked = true;
+        cpCombo.input.value = clObj.campus_name;
+        cpCombo.input.disabled = false;
+        linkHint.textContent = `已自动联动该班所属校区「${clObj.campus_name}」（可手动修改）`;
+      } else {
+        linkHint.textContent = '';
+      }
+    };
     useCampus.addEventListener('change', syncDis);
     useClass.addEventListener('change', syncDis);
+    clCombo.input.addEventListener('change', tryLinkCampus);
     syncDis();
 
     const titleMap = {
@@ -114,7 +139,8 @@ export async function students(m) {
         ),
         el('div', { class: 'field' },
           el('label', { class: 'check-label' }, useClass, '分配 / 调整班级'),
-          clCombo
+          clCombo,
+          linkHint
         )
       ),
       actions: [
@@ -141,7 +167,16 @@ export async function students(m) {
     setTimeout(() => (useCampus.checked ? cpCombo.input : clCombo.input).focus(), 30);
   }
 
-  function openAddStudent() {
+  async function openAddStudent() {
+    const [cpItems, clItems] = await Promise.all([
+      getCampusItems().catch(() => cachedCampusItems),
+      getClassItems().catch(() => cachedClassItems),
+    ]);
+    cachedCampusItems = cpItems || [];
+    cachedClassItems = clItems || [];
+    const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const clNames = [...new Set([...cachedClasses, ...cachedClassItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+
     const idInp = el('input', { class: 'input num', placeholder: '18 位身份证号（必填）', maxlength: 18 });
     const idHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite' });
     const syncIdHint = () => {
@@ -153,8 +188,18 @@ export async function students(m) {
 
     const nmInp = el('input', { class: 'input', placeholder: '真实姓名（必填）' });
     const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（可选）' });
-    const cp = classCombo('', cachedCampuses, '选已有校区或输入新校区');
-    const cl = classCombo('', cachedClasses, '选已有班级或输入新班级');
+    const cp = classCombo('', cpNames, '选已有校区或输入新校区');
+    const cl = classCombo('', clNames, '选已有班级或输入新班级');
+    const linkHint = el('div', { class: 'muted-sm' }, '');
+    cl.input.addEventListener('change', () => {
+      const clObj = cachedClassItems.find(x => x.name === cl.input.value.trim());
+      if (clObj && clObj.campus_name) {
+        cp.input.value = clObj.campus_name;
+        linkHint.textContent = `已自动带出所属校区「${clObj.campus_name}」`;
+      } else {
+        linkHint.textContent = '';
+      }
+    });
     const ckChk = el('input', { type: 'checkbox' });
     openDialog({
       title: '新增单个学生',
@@ -167,6 +212,7 @@ export async function students(m) {
           el('div', { class: 'field' }, el('label', {}, '校区'), cp),
           el('div', { class: 'field' }, el('label', {}, '班级'), cl)
         ),
+        linkHint,
         el('label', { class: 'check-label' }, ckChk, '同时标记为「报到中」（需填手机号）')
       ),
       actions: [
@@ -356,6 +402,7 @@ export async function students(m) {
   state.cleanup = () => { clearTimeout(timer); unsub(); };
 
   const right = [
+    btn('校区与班级', { variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }),
     canEdit ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
     has('student.import') ? btn('批量导入', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null,
     canExport ? btn('导出 Excel', {
@@ -366,12 +413,19 @@ export async function students(m) {
 
   renderPills();
   m.append(
-    pageHeader('学生管理', '点击任意行滑出 360° 档案抽屉；勾选学生可一键「批量分校区 / 分班级」，支持筛选未分校区/未分班', right),
+    pageHeader('学生管理', '点击任意行滑出 360° 档案抽屉；勾选学生可一键「批量分校区 / 分班级」，或前往「校区与班级」集中管理', right),
     el('section', { class: 'panel' },
       qpHost,
       el('div', { class: 'filter-bar' },
         qInput, sexSel, campusSel, clsSel, dormSel, feeSel, sortSel,
-        btn('重置', { variant: 'ghost', size: 'sm', onClick: () => { qInput.value = ''; statusFilter = ''; sexSel.value = ''; campusSel.value = ''; clsSel.value = ''; dormSel.value = ''; feeSel.value = ''; sortSel.value = 'id_desc'; renderPills(); reload(true); } }),
+        canEdit ? btn('分配校区/班级', {
+          variant: 'outline', size: 'sm', iconName: 'building-2',
+          onClick: () => {
+            if (selected.size > 0) openBatchAssign('both');
+            else toast('可勾选学生后直接分配，或前往工作台集中分班', 'info', { actionLabel: '去分班工作台', onAction: () => navigate('#classes', { tab: 'assign' }), duration: 4200 });
+          },
+        }) : null,
+        btn('重置', { variant: 'ghost', size: 'sm', className: 'btn-reset', onClick: () => { qInput.value = ''; statusFilter = ''; sexSel.value = ''; campusSel.value = ''; clsSel.value = ''; dormSel.value = ''; feeSel.value = ''; sortSel.value = 'id_desc'; renderPills(); reload(true); } }),
         densityButton(),
         countMeta
       ),

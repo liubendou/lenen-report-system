@@ -1,4 +1,4 @@
-// 物资登记与教材发书（汇总条 + 三态分段按钮 + 整单保存 + 全套一键 + 勾选批量 + 乐观更新）
+// 物资登记与教材发书：库存看板 + 出入库调整 + 误操作修正全链路 + 出入库流水台账与撤销修正
 import { api, state, has, fmtDT, statusTone, downloadFile, onDataChange } from '../api.js';
 import { icon } from '../icons.js';
 import {
@@ -7,17 +7,326 @@ import {
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { autoList, pageEnter, sfx } from '../fx.js';
-import { parseCatalogNames, openCatalogBatchDialog } from '../catalog_dialog.js';
+import { parseCatalogNames, openCatalogBatchDialog, openCatalogEditDialog } from '../catalog_dialog.js';
+import { openStockAdjustDialog, openSupplyFixDialog, openBookFixDialog, openBatchSupplyFixDialog } from '../gear_dialogs.js';
+
+const INV_ACTIONS = ['初始入库', '入库', '出库', '盘点调整', '发放', '退回', '离校收回', '撤销收回', '误操作修正'];
+const REVERT_REASONS = ['误点错人', '数量录错', '重复操作', '学生退回', '操作撤回'];
+
+function invActionTone(act) {
+  if (['初始入库', '入库', '退回', '离校收回'].includes(act)) return 'ok';
+  if (['出库', '发放', '撤销收回'].includes(act)) return 'warn';
+  if (act === '盘点调整') return 'info';
+  if (act === '误操作修正') return 'danger';
+  return 'neutral';
+}
+
+function stockBadge(item) {
+  const st = Number(item.stock) || 0;
+  if (st < 0) return pill('负库存', 'danger');
+  if (st === 0) return pill('库存不足', 'danger');
+  if (item.low_stock) return pill('低库存', 'warn');
+  return null;
+}
+
+function buildStockTile({ kind, item, canWrite, onSaved, onDelete, metaNode, progressBar }) {
+  const st = Number(item.stock) || 0;
+  const unit = item.unit || (kind === 'book' ? '本' : '件');
+  const cls = ['stock-tile', st <= 0 ? 'is-empty' : (item.low_stock ? 'is-low' : '')].filter(Boolean).join(' ');
+  const badge = stockBadge(item);
+
+  return el('article', { class: cls },
+    el('div', { class: 'row-between gap-1', style: 'align-items:flex-start;flex-wrap:nowrap' },
+      el('strong', { style: 'font-size:var(--text-sm);word-break:break-word' }, item.name),
+      el('div', { class: 'row gap-1', style: 'flex-shrink:0;flex-wrap:nowrap;align-items:center' },
+        badge,
+        canWrite ? el('button', {
+          type: 'button',
+          class: 'chip-del',
+          'aria-label': `${kind === 'book' ? '删除书目' : '删除物资'} ${item.name}`,
+          title: '移除或安全归档',
+          onclick: (e) => onDelete(item, e && e.currentTarget),
+        }, icon('x', 13)) : null
+      )
+    ),
+    el('div', { class: 'row', style: 'align-items:baseline;gap:2px' },
+      el('span', { class: 'stock-val' }, String(st)),
+      el('span', { class: 'stock-unit' }, unit),
+      (Number(item.min_stock) || 0) > 0 ? el('span', { class: 'muted-sm', style: 'margin-left:auto' }, `预警 ${item.min_stock}`) : null
+    ),
+    progressBar || null,
+    metaNode,
+    canWrite ? el('div', { class: 'stock-actions' },
+      btn('+ 入库', {
+        size: 'sm', variant: 'outline',
+        onClick: () => openStockAdjustDialog({ kind, item, defaultMode: 'in', onSaved }),
+      }),
+      btn('出库/盘点', {
+        size: 'sm', variant: 'ghost',
+        onClick: () => openStockAdjustDialog({ kind, item, defaultMode: 'out', onSaved }),
+      }),
+      btn('编辑', {
+        size: 'sm', variant: 'ghost',
+        onClick: () => openCatalogEditDialog(kind, item, onSaved, (it) => openStockAdjustDialog({ kind, item: it, defaultMode: 'in', onSaved })),
+      })
+    ) : null
+  );
+}
+
+/* ---- 共享出入库流水台账视图 ---- */
+function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onReverted }) {
+  const root = el('section', { class: 'panel stack-sm' });
+  const truncHost = el('div');
+  const countMeta = el('span', { class: 'filter-meta num' }, '');
+
+  const kindSel = el('select', { class: 'select select-sm', 'aria-label': '按品类筛选' },
+    el('option', { value: 'supply', selected: defaultKind === 'supply' }, '物资'),
+    el('option', { value: 'book', selected: defaultKind === 'book' }, '教材'),
+    el('option', { value: '' }, '全部品类')
+  );
+  const itemSel = el('select', { class: 'select select-sm', 'aria-label': '按品项筛选' }, el('option', { value: '' }, '全部品项'));
+  const actSel = el('select', { class: 'select select-sm', 'aria-label': '按动作类型筛选' },
+    el('option', { value: '' }, '全部动作'),
+    ...INV_ACTIONS.map(a => el('option', { value: a }, a))
+  );
+  const fromInp = el('input', { type: 'date', class: 'input input-sm', 'aria-label': '开始日期' });
+  const toInp = el('input', { type: 'date', class: 'input input-sm', 'aria-label': '结束日期' });
+  const kwInp = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索品名、学生、原因或经办人…', 'aria-label': '搜索流水' });
+
+  let seq = 0;
+  let timer = null;
+  let allRows = [];
+
+  function canWriteKind(k) {
+    return k === 'book' ? has('book.give') : has('supply.record');
+  }
+
+  function syncItemOptions() {
+    const prev = itemSel.value;
+    if (kindSel.value === defaultKind) {
+      const cat = getOwnCatalog() || [];
+      fillSelect(itemSel, '全部品项', cat.map(x => [String(x.id), x.name]));
+    } else {
+      const seen = new Map();
+      for (const r of allRows) {
+        const key = String(r.item_id);
+        if (!seen.has(key)) seen.set(key, `${r.item_name || ('#' + r.item_id)}${kindSel.value === '' ? `（${r.kind === 'book' ? '教材' : '物资'}）` : ''}`);
+      }
+      fillSelect(itemSel, '全部品项', [...seen.entries()]);
+    }
+    if (prev && [...itemSel.options].some(o => o.value === prev)) itemSel.value = prev;
+  }
+
+  function buildQs(format = '') {
+    const qs = new URLSearchParams();
+    if (kindSel.value) qs.set('kind', kindSel.value);
+    if (itemSel.value) qs.set('item_id', itemSel.value);
+    if (actSel.value) qs.set('action', actSel.value);
+    if (fromInp.value) qs.set('from', fromInp.value);
+    if (toInp.value) qs.set('to', toInp.value);
+    if (kwInp.value.trim()) qs.set('q', kwInp.value.trim());
+    if (format) qs.set('format', format);
+    else qs.set('limit', '500');
+    return qs;
+  }
+
+  function openRevertDialog(row) {
+    const reasonInp = el('input', { class: 'input', maxlength: 120, placeholder: '请填写撤销修正原因（必填，留痕审计）' });
+    openDialog({
+      title: `撤销修正流水 #${row.id}`,
+      description: `${row.item_name} · ${row.action}（变动 ${row.delta > 0 ? '+' : ''}${row.delta}）${row.student_name ? ` · 学生：${row.student_name}` : ''}。系统将同步回滚库存${row.student_id ? '与学生记录' : ''}并写入反向流水。`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'row gap-1', style: 'align-items:center' },
+          el('span', { class: 'muted-sm' }, '快捷填入：'),
+          ...REVERT_REASONS.map(t => el('button', {
+            type: 'button', class: 'qp-btn',
+            onclick: () => { reasonInp.value = t; reasonInp.focus(); },
+          }, t))
+        ),
+        el('div', { class: 'field' }, el('label', {}, '撤销原因（必填）'), reasonInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认撤销修正',
+          variant: 'destructive',
+          iconName: 'rotate-ccw',
+          onClick: async ({ event }) => {
+            const target = event && event.currentTarget;
+            const reason = reasonInp.value.trim();
+            if (!reason) { toast('请填写撤销修正原因', 'warn'); reasonInp.focus(); return false; }
+            const r = await runAction(target, () => api('/api/inventory/revert', {
+              log_id: row.id, reason,
+            }), {
+              okMsg: (ret) => `已撤销修正，当前库存 ${ret.stock}`,
+            });
+            if (r === undefined) return false;
+            sfx('ok');
+            await load(true);
+            if (onReverted) await onReverted(r);
+          },
+        },
+      ],
+    });
+    setTimeout(() => reasonInp.focus(), 30);
+  }
+
+  const dt = createDataTable({
+    pageSize: 50,
+    columns: [
+      {
+        key: 'at', label: '时间', sortable: true, class: 'num muted nowrap',
+        render: r => {
+          const full = fmtDT(r.at);
+          return full ? el('span', { title: full }, full.slice(5, 16)) : '—';
+        },
+      },
+      {
+        key: 'kind', label: '品类', sortable: true, class: 'nowrap',
+        render: r => pill(r.kind === 'book' ? '教材' : '物资', r.kind === 'book' ? 'info' : 'neutral'),
+      },
+      { key: 'item_name', label: '品项', sortable: true, class: 'nowrap', render: r => el('strong', {}, r.item_name || `#${r.item_id}`) },
+      {
+        key: 'action', label: '动作', sortable: true, class: 'nowrap',
+        render: r => pill(r.action, invActionTone(r.action)),
+      },
+      {
+        key: 'delta', label: '变动', sortable: true, align: 'right', class: 'num nowrap',
+        render: r => {
+          const d = Number(r.delta) || 0;
+          const cls = d > 0 ? 'inv-delta-in' : (d < 0 ? 'inv-delta-out' : 'muted');
+          return el('span', { class: cls }, d > 0 ? `+${d}` : String(d));
+        },
+      },
+      {
+        key: 'stock_after', label: '库存变化', sortable: true, align: 'right', class: 'num muted nowrap',
+        render: r => `${r.stock_before} → ${r.stock_after}`,
+      },
+      {
+        key: 'student_name', label: '学生', sortable: true, class: 'nowrap',
+        render: r => {
+          if (!r.student_id || !r.student_name) return el('span', { class: 'muted' }, '—');
+          const full = `${r.student_name}${r.class_name ? `（${r.class_name}）` : ''}`;
+          return el('button', {
+            type: 'button',
+            class: 'link-btn',
+            title: full,
+            style: 'max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom',
+            onclick: () => state.openStudentDrawer && state.openStudentDrawer(r.student_id, { tab: 'gear' }),
+          }, r.student_name);
+        },
+      },
+      {
+        key: 'note', label: '备注', class: 'muted',
+        render: r => r.note
+          ? el('span', {
+              title: r.note,
+              style: 'display:inline-block;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom',
+            }, r.note)
+          : '—',
+      },
+      { key: 'by_name', label: '经办人', sortable: true, class: 'muted nowrap', render: r => opText(r) },
+      {
+        key: 'ops', label: '操作', class: 'nowrap',
+        render: r => {
+          if (r.reverted) return pill('已撤销', 'neutral');
+          if (canWriteKind(r.kind) && r.action !== '误操作修正' && Number(r.delta) !== 0) {
+            return btn('撤销', {
+              size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+              title: '撤销修正此条流水',
+              ariaLabel: `撤销修正流水 #${r.id}`,
+              onClick: () => openRevertDialog(r),
+            });
+          }
+          return el('span', { class: 'muted' }, '—');
+        },
+      },
+    ],
+    emptyIcon: 'history',
+    emptyTitle: '暂无出入库流水',
+    emptyDesc: '入库、出库、盘点、发放、退回、离校收回与误操作修正均会自动记录在此',
+  });
+
+  async function load(silent = false) {
+    const my = ++seq;
+    try {
+      const j = await api('/api/inventory/logs?' + buildQs().toString(), undefined, 'GET', { silent });
+      if (my !== seq) return;
+      allRows = j.rows || [];
+      const tn = truncatedNotice(j);
+      truncHost.replaceChildren(...(tn ? [tn] : []));
+      syncItemOptions();
+      countMeta.textContent = `共 ${allRows.length} 条`;
+      dt.setRows(allRows, { resetPage: !silent });
+    } catch (e) {
+      if (my === seq) toast(e.message, 'err');
+    }
+  }
+
+  kindSel.addEventListener('change', () => { itemSel.value = ''; load(false); });
+  [itemSel, actSel, fromInp, toInp].forEach(c => c.addEventListener('change', () => load(false)));
+  kwInp.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => load(false), 220);
+  });
+
+  const resetBtn = btn('重置', {
+    size: 'sm', variant: 'ghost', className: 'btn-reset',
+    onClick: () => {
+      kindSel.value = defaultKind;
+      itemSel.value = '';
+      actSel.value = '';
+      fromInp.value = '';
+      toInp.value = '';
+      kwInp.value = '';
+      load(false);
+    },
+  });
+
+  root.append(
+    el('div', { class: 'panel-head', style: 'margin-bottom:4px' },
+      el('div', {},
+        el('h2', { class: 'panel-title' }, '出入库与误操作修正流水'),
+        el('p', { class: 'panel-sub' }, '全部库存变动仅追加不可物理删除；支持按流水一键反向撤销修正')
+      ),
+      el('div', { class: 'row gap-1' },
+        canExport ? btn('导出 Excel', {
+          size: 'sm', variant: 'outline', iconName: 'download',
+          onClick: () => downloadFile('/api/inventory/logs?' + buildQs('xlsx').toString(), `出入库流水.xlsx`).catch(e => toast(e.message, 'err')),
+        }) : null,
+        canExport ? btn('导出 CSV', {
+          size: 'sm', variant: 'ghost', iconName: 'file-spreadsheet',
+          onClick: () => downloadFile('/api/inventory/logs?' + buildQs('csv').toString(), `出入库流水.csv`).catch(e => toast(e.message, 'err')),
+        }) : null,
+        btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => load(false) })
+      )
+    ),
+    truncHost,
+    el('div', { class: 'filter-bar' },
+      kindSel, itemSel, actSel, fromInp, el('span', { class: 'muted' }, '至'), toInp, kwInp, resetBtn, densityButton(), countMeta
+    ),
+    dt.el
+  );
+
+  return {
+    el: root,
+    load,
+    syncItemOptions,
+    dispose: () => clearTimeout(timer),
+  };
+}
 
 export async function supplies(m) {
   const canWrite = has('supply.record');
   const canExport = has('report.export');
   const catWrap = el('div');
-  const stripWrap = el('div', { class: 'stat-strip' });
+  const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
   const editor = el('div', { hidden: true });
   const qpHost = el('div');
   const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const overviewWrap = el('div', { class: 'stack' });
+  const logsWrap = el('div', { hidden: true });
 
   const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、手机、班级或经办人…' });
   const itemSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部物资项'));
@@ -25,11 +334,26 @@ export async function supplies(m) {
   const sexSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部性别'), el('option', { value: '男' }, '男'), el('option', { value: '女' }, '女'));
   const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
 
+  let activeTab = 'stock'; // stock | logs
   let catalog = [];
   let allStudents = [];
   let supQuick = 'all';
   let currentSid = null;
   let seq = 0;
+
+  const logsPanel = createInventoryLogsPanel({
+    defaultKind: 'supply',
+    getOwnCatalog: () => catalog,
+    canExport,
+    onReverted: () => loadAll(true),
+  });
+  logsWrap.append(logsPanel.el);
+
+  async function refreshAllAfterGear() {
+    await loadAll(true);
+    if (currentSid) await edit(currentSid);
+    if (activeTab === 'logs') await logsPanel.load(true);
+  }
 
   async function batchApply(ids, mode, clear) {
     if (mode === 'all') {
@@ -45,7 +369,7 @@ export async function supplies(m) {
       return;
     }
     if (!catalog.length) { toast('请先添加物资目录', 'warn'); return; }
-    const iSel = el('select', { class: 'select' }, ...catalog.map(c => el('option', { value: c.id }, c.name)));
+    const iSel = el('select', { class: 'select' }, ...catalog.map(c => el('option', { value: c.id }, `${c.name}（库存 ${c.stock ?? 0}${c.unit || '件'}）`)));
     const sSel = el('select', { class: 'select' }, ...['已领', '未领', '缺'].map(x => el('option', { value: x }, x)));
     openDialog({
       title: `批量登记物资（${ids.length} 人）`,
@@ -59,7 +383,8 @@ export async function supplies(m) {
           label: '确认执行',
           variant: 'primary',
           onClick: async ({ event }) => {
-            const r = await runAction(event && event.currentTarget, () => api('/api/supply/batch-set', {
+            const target = event && event.currentTarget;
+            const r = await runAction(target, () => api('/api/supply/batch-set', {
               student_ids: ids, item_id: Number(iSel.value), status: sSel.value,
             }), {
               okMsg: (ret) => `已更新 ${ret.updated} 条`,
@@ -79,6 +404,12 @@ export async function supplies(m) {
     bulkActions: canWrite ? [
       { label: '批量全套已领', iconName: 'check-check', variant: 'primary', onClick: (ids, _, clr) => batchApply(ids, 'all', clr) },
       { label: '批量改单项状态', onClick: (ids, _, clr) => batchApply(ids, 'one', clr) },
+      {
+        label: '批量改状态 / 误操作撤回', iconName: 'rotate-ccw', variant: 'outline',
+        onClick: (ids, _, clr) => openBatchSupplyFixDialog({
+          studentIds: ids, catalog, onSaved: () => { clr(); loadAll(true); },
+        }),
+      },
     ] : [],
     columns: [
       { key: 'name', label: '姓名', sortable: true, render: s => el('button', { type: 'button', class: 'link-btn', onclick: () => edit(s.id, true) }, s.name) },
@@ -128,36 +459,42 @@ export async function supplies(m) {
     emptyTitle: '没有匹配的物资记录',
   });
 
+  async function handleDeleteCatalog(item, targetBtn) {
+    if (!(await askConfirm('移除该物资项？', `将移除「${item.name}」（有记录会自动归档保护离校流程）。`, { danger: true }))) return;
+    const r = await runAction(targetBtn, () => api('/api/supplies/catalog', { delete_id: item.id }), {
+      okMsg: (ret) => (ret.archived ? '已有历史记录，已安全归档' : '已移除'),
+    });
+    if (r === undefined) return;
+    await loadAll(true);
+    if (currentSid) edit(currentSid);
+  }
+
   function renderCatalogAndStrip() {
-    const chips = el('div', { class: 'chip-list' }, ...catalog.map(item => el('span', { class: 'chip' },
-      el('span', {}, item.name),
-      canWrite ? el('button', {
-        type: 'button', class: 'chip-del', 'aria-label': `删除物资 ${item.name}`,
-        onclick: async (e) => {
-          const target = e && e.currentTarget;
-          if (!(await askConfirm('移除该物资项？', `将移除「${item.name}」（有记录会自动归档保护离校流程）。`, { danger: true }))) return;
-          const r = await runAction(target, () => api('/api/supplies/catalog', { delete_id: item.id }), {
-            okMsg: (ret) => (ret.archived ? '已有历史记录，已安全归档' : '已移除'),
-          });
-          if (r === undefined) return;
-          await loadAll(true);
-          if (currentSid) edit(currentSid);
-        },
-      }, icon('x', 13)) : null
-    )));
-    autoList(chips, 160);
-    catWrap.replaceChildren(catalog.length ? chips : el('div', { class: 'row gap-2' },
-      el('span', { class: 'muted' }, '暂未维护物资目录，请先添加物资项后再给学生登记。'),
-      canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', () => loadAll(true)) }) : null
-    ));
+    autoList(stripWrap, 160);
+    quickInBtn.disabled = !catalog.length;
+    if (!catalog.length) {
+      catWrap.hidden = false;
+      catWrap.replaceChildren(el('div', { class: 'row gap-2' },
+        el('span', { class: 'muted' }, '暂未维护物资目录，请先添加物资项并设置初始库存。'),
+        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear) }) : null
+      ));
+      stripWrap.replaceChildren();
+      return;
+    }
+    catWrap.hidden = true;
+    catWrap.replaceChildren();
     stripWrap.replaceChildren(...catalog.map(it => {
       const tot = Math.max(1, (it.got || 0) + (it.lack || 0) + (it.unissued || 0));
       const pct = Math.round(((it.got || 0) / tot) * 100);
-      return el('div', { class: 'stat-tile' },
-        el('div', { class: 'row-between' }, el('strong', { style: 'font-size:var(--text-sm)' }, it.name), el('span', { class: 'muted num' }, `${pct}%`)),
-        el('div', { class: 'bar-track' }, el('div', { class: 'bar-fill', style: `width:${pct}%` })),
-        el('div', { class: 'muted-sm num' }, `已领 ${it.got || 0} · 缺 ${it.lack || 0} · 未领 ${it.unissued || 0}`)
-      );
+      return buildStockTile({
+        kind: 'supply',
+        item: it,
+        canWrite,
+        onSaved: refreshAllAfterGear,
+        onDelete: handleDeleteCatalog,
+        progressBar: el('div', { class: 'bar-track', title: `发放进度 ${pct}%` }, el('div', { class: 'bar-fill', style: `width:${pct}%` })),
+        metaNode: el('div', { class: 'stock-meta' }, `已领 ${it.got || 0} · 缺 ${it.lack || 0} · 未领 ${it.unissued || 0}（${pct}%）`),
+      });
     }));
   }
 
@@ -211,8 +548,32 @@ export async function supplies(m) {
 
     const rows = catalog.map(it => {
       const rec = (j.records || []).find(r => r.item_id === it.id) || { status: '未领', note: '', at: '', by: '', by_name: '' };
+      const stockInfo = el('span', { class: `muted-sm num ${(Number(it.stock) || 0) <= 0 ? 'text-danger' : ''}`, style: 'margin-left:6px' }, `库存 ${it.stock ?? 0}${it.unit || '件'}`);
+      const fixBtn = canWrite ? btn('误操作修正', {
+        size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+        onClick: () => openSupplyFixDialog({
+          studentId: sid,
+          studentName: s.name,
+          item: it,
+          currentStatus: rec.status,
+          currentNote: rec.note || '',
+          onSaved: async () => { await loadAll(true); await edit(sid); },
+        }),
+      }) : null;
+
       if (rec.status === '已还') {
-        return el('tr', {}, el('td', {}, it.name), el('td', {}, pill('已还', 'ok')), el('td', { class: 'muted' }, rec.note || ''), el('td', { class: 'muted nowrap' }, opText(rec)));
+        return el('tr', {},
+          el('td', {}, el('strong', {}, it.name), stockInfo),
+          el('td', {},
+            el('div', { class: 'stack-sm', style: 'gap:3px' },
+              el('div', { class: 'row gap-1' }, pill('已还', 'ok')),
+              el('span', { class: 'muted-sm' }, '离校已收回，如需误操作修改请点右侧「误操作修正」')
+            )
+          ),
+          el('td', { class: 'muted' }, rec.note || '—'),
+          el('td', { class: 'muted nowrap' }, opText(rec)),
+          el('td', { class: 'nowrap' }, fixBtn || el('span', { class: 'muted' }, '只读'))
+        );
       }
       let curSt = rec.status;
       const seg = segControl([
@@ -222,7 +583,13 @@ export async function supplies(m) {
       ], curSt, v => { curSt = v; }, 'seg-sm');
       const note = el('input', { class: 'input input-sm', value: rec.note || '', placeholder: '缺什么可写明', disabled: !canWrite });
       draft.push({ get: () => ({ item_id: it.id, status: curSt, note: note.value.trim() }), setGot: () => { curSt = '已领'; seg.setValue('已领'); } });
-      return el('tr', {}, el('td', {}, el('strong', {}, it.name)), el('td', {}, seg), el('td', {}, note), el('td', { class: 'muted nowrap' }, rec.at ? opText(rec) : '—'));
+      return el('tr', {},
+        el('td', {}, el('strong', {}, it.name), stockInfo),
+        el('td', {}, seg),
+        el('td', {}, note),
+        el('td', { class: 'muted nowrap' }, rec.at ? opText(rec) : '—'),
+        el('td', { class: 'nowrap' }, fixBtn || el('span', { class: 'muted' }, '只读'))
+      );
     });
 
     const card = el('section', { class: 'panel stack-sm', style: 'border-color:var(--primary)' },
@@ -240,17 +607,18 @@ export async function supplies(m) {
               });
               if (r === undefined) return;
               sfx('ok');
-              loadAll(true);
+              await loadAll(true);
+              await edit(sid);
             },
           }) : null,
           btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { currentSid = null; editor.replaceChildren(); editor.hidden = true; } })
         )
       ),
       rows.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-        el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'))),
+        el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'), el('th', {}, '修正'))),
         el('tbody', {}, rows)
       )) : emptyState('package', '请先添加物资目录', '添加物资项后即可在此为该学生勾选领取状态',
-        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', async () => { await loadAll(true); if (currentSid) edit(currentSid); }) }) : null
+        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear) }) : null
       )
     );
     editor.hidden = false;
@@ -273,23 +641,35 @@ export async function supplies(m) {
       fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
       renderPills();
       renderTable(false);
+      logsPanel.syncItemOptions();
     } catch (e) { if (my === seq) toast(e.message, 'err'); }
   }
 
   kwInput.addEventListener('input', () => renderTable(true));
   [itemSel, stSel, sexSel, clsSel].forEach(s => s.addEventListener('change', () => renderTable(true)));
-  const unsub = onDataChange(['supplies', 'students'], () => loadAll(true));
-  state.cleanup = () => unsub();
+  const unsub = onDataChange(['supplies', 'students', 'depart'], () => {
+    loadAll(true);
+    if (activeTab === 'logs') logsPanel.load(true);
+  });
+  state.cleanup = () => { unsub(); logsPanel.dispose(); };
 
-  const nameInp = el('input', { class: 'input input-sm', placeholder: '输入物资名（逗号/顿号可一次加多个）', style: 'width:260px' });
-  const addSubmitBtn = btn('添加物资', { type: 'submit', size: 'sm', iconName: 'plus' });
+  const quickInBtn = btn('快速入库', {
+    size: 'sm', variant: 'outline', iconName: 'package-plus', disabled: true,
+    onClick: () => {
+      if (!catalog.length) { toast('请先新建物资品项', 'warn'); return; }
+      openStockAdjustDialog({ kind: 'supply', item: catalog[0], defaultMode: 'in', onSaved: refreshAllAfterGear });
+    },
+  });
+
+  const nameInp = el('input', { class: 'input input-sm', placeholder: '快捷新建：输入物资名（逗号/顿号可加多个）', style: 'width:260px' });
+  const addSubmitBtn = btn('快加', { type: 'submit', size: 'sm', variant: 'outline', iconName: 'plus' });
   const addForm = canWrite ? el('form', {
     class: 'row gap-1',
     onsubmit: async (e) => {
       e.preventDefault();
       const names = parseCatalogNames(nameInp.value);
       if (!names.length) {
-        openCatalogBatchDialog('supply', async () => { await loadAll(true); if (currentSid) edit(currentSid); });
+        openCatalogBatchDialog('supply', refreshAllAfterGear);
         return;
       }
       const r = await runAction(addSubmitBtn, () => (
@@ -303,14 +683,9 @@ export async function supplies(m) {
       });
       if (r === undefined) return;
       nameInp.value = '';
-      await loadAll(true);
-      if (currentSid) edit(currentSid);
+      await refreshAllAfterGear();
     },
-  },
-    nameInp,
-    addSubmitBtn,
-    btn('批量维护', { size: 'sm', variant: 'outline', onClick: () => openCatalogBatchDialog('supply', async () => { await loadAll(true); if (currentSid) edit(currentSid); }) })
-  ) : null;
+  }, nameInp, addSubmitBtn) : null;
 
   const resetBtn = btn('重置', {
     size: 'sm', variant: 'ghost', className: 'btn-reset',
@@ -326,20 +701,48 @@ export async function supplies(m) {
     },
   });
 
+  const tabSeg = segControl([
+    { value: 'stock', label: '发放与库存', iconName: 'package' },
+    { value: 'logs', label: '出入库流水', iconName: 'history' },
+  ], activeTab, (v) => {
+    activeTab = v;
+    overviewWrap.hidden = v !== 'stock';
+    logsWrap.hidden = v !== 'logs';
+    if (v === 'logs') logsPanel.load(false);
+  });
+
+  overviewWrap.append(
+    el('section', { class: 'panel stack-sm' },
+      el('div', { class: 'row-between gap-2' },
+        el('div', {},
+          el('h2', { class: 'panel-title' }, '物资库存与发放进度'),
+          el('p', { class: 'panel-sub' }, '实时追踪剩余库存与低库存预警；支持单品入库、出库/盘点与属性编辑')
+        ),
+        canWrite ? el('div', { class: 'row gap-1' },
+          quickInBtn,
+          btn('新建 / 批量添加', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear) })
+        ) : null
+      ),
+      catWrap,
+      stripWrap,
+      addForm ? el('div', { class: 'row-between gap-1', style: 'padding-top:6px;border-top:1px dashed var(--border)' }, addForm, el('span', { class: 'muted-sm' }, '提示：需设初始库存或预警线请点「新建 / 批量添加」')) : null
+    ),
+    editor,
+    el('section', { class: 'panel' },
+      qpHost,
+      truncHost,
+      el('div', { class: 'filter-bar' }, kwInput, itemSel, stSel, sexSel, clsSel, resetBtn, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadAll(false) }), countMeta),
+      dt.el
+    )
+  );
+
   m.append(
-    pageHeader('物资登记', '支持三态一键切换、整单一次保存与勾选批量领齐；离校时仅要求收回「已领」物资', [
+    pageHeader('物资登记', '支持库存预警看板、出入库盘点、单人/批量误操作修正与流水撤销；离校仅需收回「已领」物资', [
+      tabSeg,
       canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/supplies/overview?format=xlsx', '物资领取明细.xlsx').catch(e => toast(e.message, 'err')) }) : null,
     ].filter(Boolean)),
-    el('div', { class: 'stack' },
-      el('section', { class: 'panel stack-sm' }, el('div', { class: 'row-between' }, el('h2', { class: 'panel-title' }, '物资目录与发放进度'), addForm), catWrap, stripWrap),
-      editor,
-      el('section', { class: 'panel' },
-        qpHost,
-        truncHost,
-        el('div', { class: 'filter-bar' }, kwInput, itemSel, stSel, sexSel, clsSel, resetBtn, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadAll(false) }), countMeta),
-        dt.el
-      )
-    )
+    overviewWrap,
+    logsWrap
   );
   await loadAll(false);
 }
@@ -348,11 +751,13 @@ export async function books(m) {
   const canWrite = has('book.give');
   const canExport = has('report.export');
   const catWrap = el('div');
-  const stripWrap = el('div', { class: 'stat-strip' });
+  const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
   const editor = el('div', { hidden: true });
   const qpHost = el('div');
   const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
+  const overviewWrap = el('div', { class: 'stack' });
+  const logsWrap = el('div', { hidden: true });
 
   const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索姓名、手机、班级、书名或经办人…' });
   const bookSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部书目'));
@@ -360,10 +765,26 @@ export async function books(m) {
   const sexSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部性别'), el('option', { value: '男' }, '男'), el('option', { value: '女' }, '女'));
   const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
 
+  let activeTab = 'stock'; // stock | logs
   let catalog = [];
   let allStudents = [];
   let bkQuick = 'all';
+  let currentSid = null;
   let seq = 0;
+
+  const logsPanel = createInventoryLogsPanel({
+    defaultKind: 'book',
+    getOwnCatalog: () => catalog,
+    canExport,
+    onReverted: () => loadAll(true),
+  });
+  logsWrap.append(logsPanel.el);
+
+  async function refreshAllAfterBook() {
+    await loadAll(true);
+    if (currentSid) await edit(currentSid);
+    if (activeTab === 'logs') await logsPanel.load(true);
+  }
 
   async function batchGive(ids, mode, clear) {
     if (mode === 'all') {
@@ -379,7 +800,7 @@ export async function books(m) {
       return;
     }
     if (!catalog.length) { toast('请先维护书目', 'warn'); return; }
-    const bSel = el('select', { class: 'select' }, ...catalog.map(c => el('option', { value: c.id }, c.name)));
+    const bSel = el('select', { class: 'select' }, ...catalog.map(c => el('option', { value: c.id }, `${c.name}（库存 ${c.stock ?? 0}${c.unit || '本'}）`)));
     openDialog({
       title: `批量发书（${ids.length} 人）`,
       content: el('div', { class: 'field' }, el('label', {}, '选择教材（每人 +1 本）'), bSel),
@@ -389,7 +810,8 @@ export async function books(m) {
           label: '确认发放',
           variant: 'primary',
           onClick: async ({ event }) => {
-            const r = await runAction(event && event.currentTarget, () => api('/api/book/batch-give', {
+            const target = event && event.currentTarget;
+            const r = await runAction(target, () => api('/api/book/batch-give', {
               student_ids: ids, book_id: Number(bSel.value), delta: 1,
             }), {
               okMsg: (ret) => `已发放 ${ret.updated} 本`,
@@ -447,32 +869,38 @@ export async function books(m) {
     emptyTitle: '没有匹配的发书记录',
   });
 
+  async function handleDeleteCatalog(bk, targetBtn) {
+    if (!(await askConfirm('移除该书目？', `「${bk.name}」（有记录会自动归档）。`, { danger: true }))) return;
+    const r = await runAction(targetBtn, () => api('/api/books/catalog', { delete_id: bk.id }), {
+      okMsg: (ret) => (ret.archived ? '已有记录，已归档' : '已移除'),
+    });
+    if (r === undefined) return;
+    await loadAll(true);
+    if (currentSid) edit(currentSid);
+  }
+
   function renderCatalogAndStrip() {
-    const chips = el('div', { class: 'chip-list' }, ...catalog.map(bk => el('span', { class: 'chip' },
-      el('span', {}, bk.name),
-      canWrite ? el('button', {
-        type: 'button', class: 'chip-del', 'aria-label': `删除书目 ${bk.name}`,
-        onclick: async (e) => {
-          const target = e && e.currentTarget;
-          if (!(await askConfirm('移除该书目？', `「${bk.name}」（有记录会自动归档）。`, { danger: true }))) return;
-          const r = await runAction(target, () => api('/api/books/catalog', { delete_id: bk.id }), {
-            okMsg: (ret) => (ret.archived ? '已有记录，已归档' : '已移除'),
-          });
-          if (r === undefined) return;
-          loadAll(true);
-        },
-      }, icon('x', 13)) : null
-    )));
-    autoList(chips, 160);
-    catWrap.replaceChildren(catalog.length ? chips : el('div', { class: 'row gap-2' },
-      el('span', { class: 'muted' }, '暂未维护教材书目，请先添加书目后再给学生发书。'),
-      canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', () => loadAll(true)) }) : null
-    ));
-    stripWrap.replaceChildren(...catalog.map(bk => el('div', { class: 'stat-tile' },
-      el('strong', { style: 'font-size:var(--text-sm)' }, bk.name),
-      el('div', { class: 'num', style: 'font-size:1.15rem;font-weight:700' }, `${bk.total_count || 0} 本`),
-      el('div', { class: 'muted-sm num' }, `已领 ${bk.student_count || 0} 人`)
-    )));
+    autoList(stripWrap, 160);
+    quickInBtn.disabled = !catalog.length;
+    if (!catalog.length) {
+      catWrap.hidden = false;
+      catWrap.replaceChildren(el('div', { class: 'row gap-2' },
+        el('span', { class: 'muted' }, '暂未维护教材书目，请先添加书目并设置初始库存。'),
+        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook) }) : null
+      ));
+      stripWrap.replaceChildren();
+      return;
+    }
+    catWrap.hidden = true;
+    catWrap.replaceChildren();
+    stripWrap.replaceChildren(...catalog.map(bk => buildStockTile({
+      kind: 'book',
+      item: bk,
+      canWrite,
+      onSaved: refreshAllAfterBook,
+      onDelete: handleDeleteCatalog,
+      metaNode: el('div', { class: 'stock-meta' }, `累计已发 ${bk.total_count || 0} ${bk.unit || '本'} · 已领 ${bk.student_count || 0} 人`),
+    })));
   }
 
   function renderPills() {
@@ -501,6 +929,7 @@ export async function books(m) {
   }
 
   async function edit(sid, scroll = false) {
+    currentSid = sid;
     let j, det;
     try {
       [j, det] = await Promise.all([api('/api/book/list', { student_id: sid }), api('/api/student/detail', { id: sid })]);
@@ -514,15 +943,21 @@ export async function books(m) {
     const renderRows = () => {
       tbody.replaceChildren(...catalog.map(bk => {
         const cnt = counts.get(bk.id) || 0;
+        const unit = bk.unit || '本';
         const doGive = async (delta, btnEl) => {
           const r = await runAction(btnEl, () => api('/api/book/give', {
             student_id: sid, book_id: bk.id, delta,
           }));
           if (r === undefined) return;
           counts.set(bk.id, r.count);
+          if (typeof r.stock === 'number') {
+            bk.stock = r.stock;
+            const minS = Number(bk.min_stock || 0);
+            bk.low_stock = bk.stock <= 0 || (minS > 0 && bk.stock <= minS);
+          }
           sfx('ok');
+          renderCatalogAndStrip();
           renderRows();
-          // 局部更新内存行，避免整表闪跳
           const local = allStudents.find(x => x.id === sid);
           if (local) {
             local.items[bk.id] = { ...(local.items[bk.id] || {}), count: r.count, at: new Date().toISOString(), by_name: state.me && state.me.name };
@@ -534,11 +969,24 @@ export async function books(m) {
           }
         };
         return el('tr', {},
-          el('td', {}, el('strong', {}, bk.name)),
-          el('td', { class: 'num' }, pill(cnt > 0 ? `已发 ${cnt} 本` : '未发', cnt > 0 ? 'ok' : 'neutral')),
+          el('td', {},
+            el('strong', {}, bk.name),
+            el('span', { class: `muted-sm num ${(Number(bk.stock) || 0) <= 0 ? 'text-danger' : ''}`, style: 'margin-left:6px' }, `库存 ${bk.stock ?? 0}${unit}`)
+          ),
+          el('td', { class: 'num' }, pill(cnt > 0 ? `已发 ${cnt} ${unit}` : '未发', cnt > 0 ? 'ok' : 'neutral')),
           el('td', {}, canWrite ? el('div', { class: 'row gap-1' },
             btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => doGive(1, e && e.currentTarget) }),
-            cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => doGive(-1, e && e.currentTarget) }) : null
+            cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => doGive(-1, e && e.currentTarget) }) : null,
+            btn('改数量/修正', {
+              size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+              onClick: () => openBookFixDialog({
+                studentId: sid,
+                studentName: s.name,
+                book: bk,
+                currentCount: cnt,
+                onSaved: async () => { await loadAll(true); await edit(sid); },
+              }),
+            })
           ) : el('span', { class: 'muted' }, '只读'))
         );
       }));
@@ -555,17 +1003,16 @@ export async function books(m) {
                 student_ids: [sid], all_books: true, delta: 1,
               }), { okMsg: '全套各发 1 本完成' });
               if (r === undefined) return;
-              catalog.forEach(bk => counts.set(bk.id, (counts.get(bk.id) || 0) + 1));
               sfx('ok');
-              renderRows();
-              loadAll(true);
+              await loadAll(true);
+              await edit(sid);
             },
           }) : null,
-          btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { editor.replaceChildren(); editor.hidden = true; } })
+          btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { currentSid = null; editor.replaceChildren(); editor.hidden = true; } })
         )
       ),
       catalog.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '数量'), el('th', {}, '操作'))), tbody)) : emptyState('book-open', '请先添加书目', '添加教材书目后即可在此给学生发书',
-        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', async () => { await loadAll(true); edit(sid); }) }) : null
+        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook) }) : null
       )
     );
     editor.hidden = false;
@@ -588,23 +1035,35 @@ export async function books(m) {
       fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
       renderPills();
       renderTable(false);
+      logsPanel.syncItemOptions();
     } catch (e) { if (my === seq) toast(e.message, 'err'); }
   }
 
   kwInput.addEventListener('input', () => renderTable(true));
   [bookSel, stSel, sexSel, clsSel].forEach(s => s.addEventListener('change', () => renderTable(true)));
-  const unsub = onDataChange(['books', 'students'], () => loadAll(true));
-  state.cleanup = () => unsub();
+  const unsub = onDataChange(['books', 'students'], () => {
+    loadAll(true);
+    if (activeTab === 'logs') logsPanel.load(true);
+  });
+  state.cleanup = () => { unsub(); logsPanel.dispose(); };
 
-  const nameInp = el('input', { class: 'input input-sm', placeholder: '输入书名（逗号/顿号可一次加多本）', style: 'width:260px' });
-  const addSubmitBtn = btn('添加书目', { type: 'submit', size: 'sm', iconName: 'plus' });
+  const quickInBtn = btn('快速入库', {
+    size: 'sm', variant: 'outline', iconName: 'package-plus', disabled: true,
+    onClick: () => {
+      if (!catalog.length) { toast('请先新建教材书目', 'warn'); return; }
+      openStockAdjustDialog({ kind: 'book', item: catalog[0], defaultMode: 'in', onSaved: refreshAllAfterBook });
+    },
+  });
+
+  const nameInp = el('input', { class: 'input input-sm', placeholder: '快捷新建：输入书名（逗号/顿号可加多本）', style: 'width:260px' });
+  const addSubmitBtn = btn('快加', { type: 'submit', size: 'sm', variant: 'outline', iconName: 'plus' });
   const addForm = canWrite ? el('form', {
     class: 'row gap-1',
     onsubmit: async (e) => {
       e.preventDefault();
       const names = parseCatalogNames(nameInp.value);
       if (!names.length) {
-        openCatalogBatchDialog('book', () => loadAll(true));
+        openCatalogBatchDialog('book', refreshAllAfterBook);
         return;
       }
       const r = await runAction(addSubmitBtn, () => (
@@ -618,13 +1077,9 @@ export async function books(m) {
       });
       if (r === undefined) return;
       nameInp.value = '';
-      loadAll(true);
+      await refreshAllAfterBook();
     },
-  },
-    nameInp,
-    addSubmitBtn,
-    btn('批量维护', { size: 'sm', variant: 'outline', onClick: () => openCatalogBatchDialog('book', () => loadAll(true)) })
-  ) : null;
+  }, nameInp, addSubmitBtn) : null;
 
   const resetBtn = btn('重置', {
     size: 'sm', variant: 'ghost', className: 'btn-reset',
@@ -640,20 +1095,48 @@ export async function books(m) {
     },
   });
 
+  const tabSeg = segControl([
+    { value: 'stock', label: '发放与库存', iconName: 'book-open' },
+    { value: 'logs', label: '出入库流水', iconName: 'history' },
+  ], activeTab, (v) => {
+    activeTab = v;
+    overviewWrap.hidden = v !== 'stock';
+    logsWrap.hidden = v !== 'logs';
+    if (v === 'logs') logsPanel.load(false);
+  });
+
+  overviewWrap.append(
+    el('section', { class: 'panel stack-sm' },
+      el('div', { class: 'row-between gap-2' },
+        el('div', {},
+          el('h2', { class: 'panel-title' }, '教材库存与发放进度'),
+          el('p', { class: 'panel-sub' }, '实时追踪教材余量与低库存预警；支持单品入库、出库/盘点与属性编辑')
+        ),
+        canWrite ? el('div', { class: 'row gap-1' },
+          quickInBtn,
+          btn('新建 / 批量添加', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook) })
+        ) : null
+      ),
+      catWrap,
+      stripWrap,
+      addForm ? el('div', { class: 'row-between gap-1', style: 'padding-top:6px;border-top:1px dashed var(--border)' }, addForm, el('span', { class: 'muted-sm' }, '提示：需设初始库存或预警线请点「新建 / 批量添加」')) : null
+    ),
+    editor,
+    el('section', { class: 'panel' },
+      qpHost,
+      truncHost,
+      el('div', { class: 'filter-bar' }, kwInput, bookSel, stSel, sexSel, clsSel, resetBtn, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadAll(false) }), countMeta),
+      dt.el
+    )
+  );
+
   m.append(
-    pageHeader('教材发书', '支持发一本即时局部更新（不闪跳）、全套一键各发 1 本与勾选批量发书', [
+    pageHeader('教材发书', '支持库存预警看板、出入库盘点、发一本局部更新、改数量修正与流水撤销', [
+      tabSeg,
       canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/books/overview?format=xlsx', '教材发放明细.xlsx').catch(e => toast(e.message, 'err')) }) : null,
     ].filter(Boolean)),
-    el('div', { class: 'stack' },
-      el('section', { class: 'panel stack-sm' }, el('div', { class: 'row-between' }, el('h2', { class: 'panel-title' }, '教材书目与发放统计'), addForm), catWrap, stripWrap),
-      editor,
-      el('section', { class: 'panel' },
-        qpHost,
-        truncHost,
-        el('div', { class: 'filter-bar' }, kwInput, bookSel, stSel, sexSel, clsSel, resetBtn, densityButton(), btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadAll(false) }), countMeta),
-        dt.el
-      )
-    )
+    overviewWrap,
+    logsWrap
   );
   await loadAll(false);
 }

@@ -510,7 +510,17 @@ export async function checkin(m) {
               ], st, v => { st = v; }, 'seg-sm');
               const note = el('input', { class: 'input input-sm', value: r.note || '', placeholder: '缺什么可备注' });
               items.push({ item_id: it.id, get: () => ({ item_id: it.id, status: st, note: note.value.trim() }) });
-              return el('tr', {}, el('td', {}, el('strong', {}, it.name)), el('td', {}, seg), el('td', {}, note));
+              return el('tr', {},
+                el('td', {}, el('div', { class: 'row gap-1' },
+                  el('strong', {}, it.name),
+                  it.stock !== undefined ? pill(
+                    Number(it.stock) <= 0 ? `缺货/余 ${it.stock}` : (it.low_stock ? `低库存 ${it.stock}${it.unit || '件'}` : `余 ${it.stock}${it.unit || '件'}`),
+                    Number(it.stock) <= 0 ? 'danger' : (it.low_stock ? 'warn' : 'neutral')
+                  ) : null
+                )),
+                el('td', {}, seg),
+                el('td', {}, note)
+              );
             }))
           )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
             el('span', { class: 'muted' }, '暂未维护物资目录'),
@@ -555,13 +565,23 @@ export async function checkin(m) {
               onDone: (r) => {
                 if (!r) return;
                 counts.set(bk.id, r.count);
+                if (r.stock !== undefined) {
+                  bk.stock = r.stock;
+                  bk.low_stock = bk.min_stock > 0 && r.stock <= bk.min_stock;
+                }
                 sfx('ok');
                 renderBooks();
                 refreshDetail();
               },
             });
             return el('tr', {},
-              el('td', {}, el('strong', {}, bk.name)),
+              el('td', {}, el('div', { class: 'row gap-1' },
+                el('strong', {}, bk.name),
+                bk.stock !== undefined ? pill(
+                  Number(bk.stock) <= 0 ? `缺货/余 ${bk.stock}` : (bk.low_stock ? `低库存 ${bk.stock}${bk.unit || '本'}` : `余 ${bk.stock}${bk.unit || '本'}`),
+                  Number(bk.stock) <= 0 ? 'danger' : (bk.low_stock ? 'warn' : 'neutral')
+                ) : null
+              )),
               el('td', { class: 'num' }, pill(cnt > 0 ? `${cnt} 本` : '未发', cnt > 0 ? 'ok' : 'neutral')),
               el('td', {}, el('div', { class: 'row gap-1' },
                 btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => give(e.currentTarget, 1) }),
@@ -578,7 +598,13 @@ export async function checkin(m) {
               size: 'sm', variant: 'outline', iconName: 'check-check',
               onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 }), {
                 onDone: () => {
-                  cat.forEach(bk => counts.set(bk.id, (counts.get(bk.id) || 0) + 1));
+                  cat.forEach(bk => {
+                    counts.set(bk.id, (counts.get(bk.id) || 0) + 1);
+                    if (bk.stock !== undefined) {
+                      bk.stock = Number(bk.stock) - 1;
+                      bk.low_stock = bk.min_stock > 0 && bk.stock <= bk.min_stock;
+                    }
+                  });
                   sfx('ok');
                   toast('已全套发放各 1 本', 'ok');
                   renderBooks();

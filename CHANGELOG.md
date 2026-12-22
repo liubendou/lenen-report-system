@@ -2,6 +2,17 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [3.3.0] - 2026-12-22
+
+### 新增功能
+- **校区与班级管理工作台（`#classes`）**：数据库增量迁移 `user_version = 13 → 14`，新增 `campuses`、`classes` 实体表及 `idx_classes_campus` 索引（自动无损回填既有学生与收费方案中的校区/班级并关联唯一校区）；新增 `GET/POST /api/campuses*` 与 `/api/classes*`（改名级联学生与收费方案，删校区支持 `force_clear: true` 清空归属，删班级受学生引用保护）；新建 `public/js/pages/campuses_classes.js` 提供「校区与班级」双栏管理与「批量分学生」工作台，选班级自动带出绑定校区；学生页、报到页、概览快捷入口与命令面板全面联动，**零新增权限点**（维持 23 项）
+- **物资与教材出入库库存管理闭环**：`supplies_catalog` / `books_catalog` 扩展 `stock`、`min_stock`、`unit` 字段，新增 `inventory_log` 流水台账表及索引（`idx_invlog_item`、`idx_invlog_at`、`idx_invlog_stu`）；新建 `public/js/gear_dialogs.js`，扩展 `catalog_dialog.js` 支持单品精细新建（单位/初始入库/预警线）与编辑；新增 `POST /api/inventory/adjust`（入库/出库/盘点调整）与 `GET /api/inventory/logs`（多维筛选、零明文身份证、`.xlsx`/`.csv` 导出）；物资/教材页升级「发放与库存 | 出入库流水」双视图库存看板（低库存/缺货预警），报到第 4/5 步与物资报表同步展示剩余库存、单位与预警状态；系统设置新增 `strict_stock` 严格库存开关（库存不足时拦截发放）
+- **全链路误操作修正与流水双回滚撤销**：新增 `POST /api/supply/correct`（必填原因，变更状态自动同步库存）、`POST /api/book/set`（精确设定本数并按差值同步库存）、`POST /api/inventory/revert`（一键事务双回滚：恢复库存并回退学生状态，防重复撤销 409）及 `POST /api/depart/supply-undo`（离校未完结时撤回误收物资并扣回库存）；离校收回物资支持幂等防重复点击虚增库存，教材 `0` 本再退不再改库存或写无效流水；`supply/batch-set` 支持传入 `reason` 批量误操作撤回并记录流水
+
+### 工程与验收
+- 版本与资源自动注入戳升级至 `3.3.0` / `?v=33`（同步 `package.json`、`server.js`、`docker-compose.yml`、`AGENTS.md`、`README.md`）
+- 新增 `package-plus`、`rotate-ccw`、`edit-3` 纯 SVG 图标及 `getCampusItems()` / `getClassItems()` 缓存接口；`test/security-regression.js` 与 `test/v3-regression.js` 补齐 v3.3.0 全链路回归用例
+
 ## [3.2.0] - 2026-12-20
 
 ### 稳定性与数据一致性

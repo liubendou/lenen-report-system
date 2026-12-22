@@ -324,25 +324,45 @@ export function disconnectEvents() {
 }
 
 /* ---- 元数据短缓存（班级/校区/收费方案） ---- */
-const metaCache = { classes: null, classesAt: 0, campuses: null, campusesAt: 0, presets: null, presetsAt: 0 };
+const metaCache = {
+  classes: null, classItems: null, classesAt: 0,
+  campuses: null, campusItems: null, campusesAt: 0,
+  presets: null, presetsAt: 0,
+};
 export function invalidateMetaCache(key) {
-  if (!key || key === 'classes') { metaCache.classes = null; metaCache.classesAt = 0; }
-  if (!key || key === 'campuses') { metaCache.campuses = null; metaCache.campusesAt = 0; }
+  if (!key || key === 'classes') { metaCache.classes = null; metaCache.classItems = null; metaCache.classesAt = 0; }
+  if (!key || key === 'campuses') { metaCache.campuses = null; metaCache.campusItems = null; metaCache.campusesAt = 0; }
   if (!key || key === 'presets') { metaCache.presets = null; metaCache.presetsAt = 0; }
 }
-export async function getClasses(force = false) {
-  if (!force && metaCache.classes && Date.now() - metaCache.classesAt < 15_000) return metaCache.classes;
+async function fetchClassesMeta(force = false) {
+  if (!force && metaCache.classes && metaCache.classItems && Date.now() - metaCache.classesAt < 15_000) return;
   const j = await api('/api/classes', undefined, 'GET', { silent: true });
   metaCache.classes = j.classes || [];
+  metaCache.classItems = Array.isArray(j.items) ? j.items : [];
   metaCache.classesAt = Date.now();
-  return metaCache.classes;
 }
-export async function getCampuses(force = false) {
-  if (!force && metaCache.campuses && Date.now() - metaCache.campusesAt < 15_000) return metaCache.campuses;
+async function fetchCampusesMeta(force = false) {
+  if (!force && metaCache.campuses && metaCache.campusItems && Date.now() - metaCache.campusesAt < 15_000) return;
   const j = await api('/api/campuses', undefined, 'GET', { silent: true });
   metaCache.campuses = j.campuses || [];
+  metaCache.campusItems = Array.isArray(j.items) ? j.items : [];
   metaCache.campusesAt = Date.now();
+}
+export async function getClasses(force = false) {
+  await fetchClassesMeta(force);
+  return metaCache.classes;
+}
+export async function getClassItems(force = false) {
+  await fetchClassesMeta(force);
+  return metaCache.classItems;
+}
+export async function getCampuses(force = false) {
+  await fetchCampusesMeta(force);
   return metaCache.campuses;
+}
+export async function getCampusItems(force = false) {
+  await fetchCampusesMeta(force);
+  return metaCache.campusItems;
 }
 export async function getFeePresets(force = false) {
   if (!force && metaCache.presets && Date.now() - metaCache.presetsAt < 15_000) return metaCache.presets;

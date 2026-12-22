@@ -171,11 +171,33 @@ export async function reports(m) {
         heads = ['姓名', '性别', '班级', '手机号', '楼栋', '楼层', '宿舍号', '状态', '分配时间', '经办人'];
         rows = (j.rows || []).map(r => [r.name, r.sex, r.class_name || '未分班', r.phone || '', r.building, `${r.floor} 层`, r.room, r.status, fmtDT(r.at) || '—', opText(r)]);
       } else if (t.key === 'supplies') {
+        const fmtStock = (r, defUnit) => {
+          const stock = Number(r.stock) || 0;
+          const unit = r.unit || defUnit;
+          const text = `${stock} ${unit}`;
+          const isLow = !!r.low_stock || (Number(r.min_stock) > 0 && stock <= Number(r.min_stock));
+          const node = stock <= 0
+            ? pill(text, 'danger')
+            : (isLow ? pill(text, 'warn') : el('span', { class: 'num' }, text));
+          return { text, node };
+        };
         stats = [['在营未离校学生', j.activeTotal || 0], ['物资品类', (j.supplies || []).length], ['教材品类', (j.books || []).length]];
-        heads = ['类别', '名称', '已领 / 已发人数', '总本数', '缺项人数', '已还人数', '未领人数'];
+        heads = ['类别', '名称', '当前剩余库存', '已领 / 已发人数', '总本数', '缺项人数', '已还人数', '未领人数'];
         rows = [
-          ...(j.supplies || []).map(r => ['物资', r.name, r.got, '—', r.lack, r.ret, r.unissued]),
-          ...(j.books || []).map(r => ['教材', r.name, r.student_count, r.total_count, '—', '—', '—']),
+          ...(j.supplies || []).map(r => {
+            const st = fmtStock(r, '件');
+            return {
+              raw: ['物资', r.name, st.text, r.got, '—', r.lack, r.ret, r.unissued],
+              cells: ['物资', r.name, st.node, r.got, '—', r.lack, r.ret, r.unissued],
+            };
+          }),
+          ...(j.books || []).map(r => {
+            const st = fmtStock(r, '本');
+            return {
+              raw: ['教材', r.name, st.text, r.student_count, r.total_count, '—', '—', '—'],
+              cells: ['教材', r.name, st.node, r.student_count, r.total_count, '—', '—', '—'],
+            };
+          }),
         ];
       } else if (t.key === 'scores') {
         const exams = j.exams || [];

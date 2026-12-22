@@ -10,6 +10,7 @@ import {
 } from './ui.js';
 import { openDrawer } from './drawer.js';
 import { mountFeeEditor } from './fee_editor.js';
+import { openSupplyFixDialog, openBookFixDialog } from './gear_dialogs.js';
 import { printReceipt } from './print.js';
 import { sfx } from './fx.js';
 
@@ -257,12 +258,30 @@ export async function openStudentDrawer(studentId, opts = {}) {
             }) : null
           ),
           j.supplies.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-            el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'))),
+            el('thead', {}, el('tr', {},
+              el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'),
+              canSup ? el('th', {}, '操作') : null
+            )),
             el('tbody', {}, j.supplies.map(x => el('tr', {},
-              el('td', {}, x.name, x.archived ? el('span', { class: 'muted' }, '（归档）') : null),
+              el('td', {},
+                el('span', {}, x.name),
+                x.archived ? el('span', { class: 'muted' }, '（归档）') : null,
+                x.stock !== undefined ? el('span', { class: 'muted fs-xs num', style: 'margin-left:6px' }, `库存 ${x.stock}${x.unit || ''}`) : null
+              ),
               el('td', {}, pill(x.status, x.status === '已领' || x.status === '已还' ? 'ok' : (x.status === '缺' ? 'danger' : 'neutral'))),
               el('td', { class: 'muted' }, x.note || '—'),
-              el('td', { class: 'muted nowrap' }, opText(x))
+              el('td', { class: 'muted nowrap' }, opText(x)),
+              canSup ? el('td', { class: 'nowrap' }, btn('修正', {
+                size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+                onClick: () => openSupplyFixDialog({
+                  studentId: s.id,
+                  studentName: s.name,
+                  item: x,
+                  currentStatus: x.status,
+                  currentNote: x.note || '',
+                  onSaved: () => { load(); if (opts.onChanged) opts.onChanged(); },
+                }),
+              })) : null
             )))
           )) : el('p', { class: 'muted' }, '暂无物资记录'),
           el('hr', { class: 'divider', style: 'margin:4px 0' }),
@@ -280,12 +299,28 @@ export async function openStudentDrawer(studentId, opts = {}) {
             }) : null
           ),
           j.books.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-            el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发本数'), el('th', {}, '最近发放'), el('th', {}, '经办人'))),
+            el('thead', {}, el('tr', {},
+              el('th', {}, '教材'), el('th', {}, '已发本数'), el('th', {}, '最近发放'), el('th', {}, '经办人'),
+              canBook ? el('th', {}, '操作') : null
+            )),
             el('tbody', {}, j.books.map(b => el('tr', {},
-              el('td', {}, b.name),
+              el('td', {},
+                el('span', {}, b.name),
+                b.stock !== undefined ? el('span', { class: 'muted fs-xs num', style: 'margin-left:6px' }, `库存 ${b.stock}${b.unit || ''}`) : null
+              ),
               el('td', { class: 'num' }, pill(`${b.count} 本`, b.count > 0 ? 'ok' : 'neutral')),
               el('td', { class: 'num muted nowrap' }, fmtDT(b.at).slice(5)),
-              el('td', { class: 'muted nowrap' }, opText(b))
+              el('td', { class: 'muted nowrap' }, opText(b)),
+              canBook ? el('td', { class: 'nowrap' }, btn('修正', {
+                size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+                onClick: () => openBookFixDialog({
+                  studentId: s.id,
+                  studentName: s.name,
+                  book: b,
+                  currentCount: b.count,
+                  onSaved: () => { load(); if (opts.onChanged) opts.onChanged(); },
+                }),
+              })) : null
             )))
           )) : el('p', { class: 'muted' }, '暂无发书记录')
         );

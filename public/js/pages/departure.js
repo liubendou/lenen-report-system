@@ -1,7 +1,7 @@
 // 离校办理：3 步进度条 + 一键收回全部物资 + 撤销离校 + 批量开始离校 + 押金汇总
 import { api, state, has, fmtDT, fmtMoney, statusTone, getHashParams, onDataChange } from '../api.js';
 import {
-  el, btn, pill, pageHeader, askConfirm, toast,
+  el, btn, pill, pageHeader, askConfirm, openDialog, toast,
   fillSelect, opText, matchKw, quickPillsBar, runAction, truncatedNotice,
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
@@ -9,6 +9,7 @@ import { pageEnter, celebrate, sfx } from '../fx.js';
 
 export async function departure(m) {
   const canRefund = has('deposit.refund');
+  const canProcess = has('depart.process');
   const hp = getHashParams();
   const panel = el('div', { hidden: true });
   const kpiWrap = el('div', { class: 'grid-kpi' });
@@ -110,6 +111,51 @@ export async function departure(m) {
     dt.setRows(rows, { resetPage });
   }
 
+  function openSupplyUndoDialog(sid, studentName, item) {
+    const reasonInp = el('input', {
+      class: 'input',
+      maxlength: 120,
+      placeholder: '必填：请说明撤回原因（如误点已收回）',
+    });
+    const presets = ['误点已收回', '学生暂未归还', '拿错物品需重收'];
+    openDialog({
+      title: `撤回物资收回：${item.name}`,
+      description: `将 ${studentName} 的「${item.name}」从已收回撤回为已领，系统会同步扣回 1 件库存并记录修正流水。`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+          ...presets.map(p => btn(p, {
+            size: 'sm', variant: 'outline',
+            onClick: () => { reasonInp.value = p; reasonInp.focus(); },
+          }))
+        ),
+        el('div', { class: 'field' }, el('label', {}, '撤回原因（必填）'), reasonInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认撤回',
+          variant: 'destructive',
+          onClick: async ({ event }) => {
+            const target = event && event.currentTarget;
+            const reason = reasonInp.value.trim();
+            if (!reason) { toast('请填写撤回原因', 'warn'); reasonInp.focus(); return false; }
+            const res = await runAction(target, () => api('/api/depart/supply-undo', {
+              student_id: sid,
+              item_id: item.item_id,
+              reason,
+            }), {
+              okMsg: `已撤回「${item.name}」收回状态，库存已同步扣回`,
+            });
+            if (res === undefined) return false;
+            show(sid);
+            loadList(true);
+          },
+        },
+      ],
+    });
+    setTimeout(() => reasonInp.focus(), 30);
+  }
+
   async function show(sid, scroll = false) {
     let j;
     try { j = await api('/api/depart/detail', { student_id: sid }); }
@@ -172,7 +218,18 @@ export async function departure(m) {
                 const res = await runAction(ev.currentTarget, () => api('/api/depart/supply', { student_id: sid, item_id: x.item_id }), { okMsg: `已收回「${x.name}」` });
                 if (res !== undefined) { show(sid); loadList(true); }
               },
-            }) : el('span', { class: 'muted' }, x.status === '已还' ? '已收回' : '无需收回'))
+            }) : (x.status === '已还'
+              ? el('div', { class: 'row gap-1' },
+                  el('span', { class: 'muted' }, '已收回'),
+                  (!j.departure.done && canProcess) ? btn('撤回', {
+                    size: 'sm',
+                    variant: 'ghost',
+                    iconName: 'rotate-ccw',
+                    title: '误操作撤回收回（库存同步扣回）',
+                    onClick: () => openSupplyUndoDialog(sid, s.name, x),
+                  }) : null
+                )
+              : el('span', { class: 'muted' }, '无需收回')))
           )))
         )) : el('p', { class: 'muted' }, '无物资领取记录，无需收回'),
         el('hr', { class: 'divider' }),

@@ -239,9 +239,13 @@ function rawGet(rawPath) {
     const plainAud = db.prepare("SELECT COUNT(*) AS n FROM audit WHERE target='130503196704015618' OR detail LIKE '%130503196704015618%'").get().n;
     ok('审计日志不含明文身份证号', plainAud === 0, plainAud);
     const uv = db.prepare('PRAGMA user_version').get().user_version;
-    ok('schema user_version=13', uv === 13, uv);
+    ok('schema user_version=14', uv === 14, uv);
+    const tbls = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
+    ok('v3.3 新表 campuses/classes/inventory_log 存在', tbls.has('campuses') && tbls.has('classes') && tbls.has('inventory_log'), [...tbls].join(','));
     const idxs = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));
-    ok('v3.2 索引 idx_supply_state_item 与 idx_book_state_book 存在', idxs.has('idx_supply_state_item') && idxs.has('idx_book_state_book'), [...idxs].join(','));
+    ok('v3.2/v3.3 关键索引存在',
+      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu'].every(n => idxs.has(n)),
+      [...idxs].join(','));
     const feeCols = new Set(db.prepare('PRAGMA table_info(fee_log)').all().map(r => r.name));
     ok('v3.2 fee_log.method 列存在', feeCols.has('method'), [...feeCols].join(','));
     const ckBy = db.prepare('SELECT checkin_by FROM students WHERE id=?').get(s1.id);
