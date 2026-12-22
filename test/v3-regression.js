@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=34
+    // 1. 静态资源自动注入 ?v=35
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=34 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=34') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=35 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=35') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=34', mainJs.status === 200 && mainJs.text.includes("api.js?v=34"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=35', mainJs.status === 200 && mainJs.text.includes("api.js?v=35"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -441,8 +441,8 @@ function openSse(cookie) {
     for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV34 = relImports.length > 0 && relImports.every(p => p.includes('?v=34'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=34`, mr.status === 200 && !mr.text.includes('__V__') && allV34, JSON.stringify(relImports));
+      const allV35 = relImports.length > 0 && relImports.every(p => p.includes('?v=35'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=35`, mr.status === 200 && !mr.text.includes('__V__') && allV35, JSON.stringify(relImports));
     }
 
     // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存
@@ -649,6 +649,46 @@ function openSse(cookie) {
     await adm.call('POST', '/api/dorm/unassign', { student_id: stuN });
     const okMoveAfterUnassign = await adm.call('POST', '/api/student/edit', { id: stuN, campus: '南校区' });
     ok('v3.4 学生退床后允许更换校区', okMoveAfterUnassign.status === 200, JSON.stringify(okMoveAfterUnassign.j));
+
+    // 17.8 v3.4.1 热修回归：批量归属历史未归属资源 + dorm/swap 校验宿舍校区一致
+    await adm.call('POST', '/api/dorms/save', { campus: '', building: '1号楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    await adm.call('POST', '/api/dorms/save', { campus: '', building: '9号楼', floor: 9, room: '901', sex: '男', beds: 4 });
+    const unDormOcc = (await adm.call('GET', '/api/dorms?campus=__none__')).j.dorms.find(d => d.building === 'A栋' && d.room === '101').id;
+    await adm.call('POST', '/api/dorm/assign', { student_id: stuU, dorm_id: unDormOcc });
+    const claimDorm = await adm.call('POST', '/api/campus/claim-unassigned', { kind: 'dorm', campus: '南校区' });
+    const claimDorm901 = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('南校区'))).j.dorms.some(d => d.building === '9号楼' && d.room === '901');
+    ok('v3.4.1 claim-unassigned 宿舍批量归属并跳过在住/同名冲突房',
+      claimDorm.status === 200 && claimDorm.j.moved >= 1 && claimDorm.j.skipped_occupied >= 1 && claimDorm.j.skipped_conflict >= 1 && claimDorm901,
+      JSON.stringify(claimDorm.j));
+
+    const supIdle = (await adm.call('POST', '/api/supplies/catalog', { name: 'v341闲置物资', init_stock: 5, min_stock: 1, unit: '件', campus: '' })).j.id;
+    const supUsed = (await adm.call('POST', '/api/supplies/catalog', { name: 'v341已领物资', init_stock: 3, min_stock: 1, unit: '件', campus: '' })).j.id;
+    await adm.call('POST', '/api/supply/set', { student_id: stuU, item_id: supUsed, status: '已领' });
+    const claimSup = await adm.call('POST', '/api/campus/claim-unassigned', { kind: 'supply', campus: '南校区' });
+    const supIdleLogs = (await adm.call('GET', `/api/inventory/logs?kind=supply&item_id=${supIdle}`)).j.rows || [];
+    ok('v3.4.1 claim-unassigned 物资归属并级联流水且跳过已领项',
+      claimSup.status === 200 && claimSup.j.moved >= 1 && claimSup.j.skipped_in_use >= 1 &&
+      supIdleLogs.length > 0 && supIdleLogs.every(l => l.campus === '南校区'),
+      JSON.stringify({ claimSup: claimSup.j, supIdleLogs }));
+
+    const bkIdle = (await adm.call('POST', '/api/books/catalog', { name: 'v341闲置教材', init_stock: 4, min_stock: 1, unit: '本', campus: '' })).j.id;
+    const claimBk = await adm.call('POST', '/api/campus/claim-unassigned', { kind: 'book', campus: '南校区' });
+    const bkIdleLogs = (await adm.call('GET', `/api/inventory/logs?kind=book&item_id=${bkIdle}`)).j.rows || [];
+    ok('v3.4.1 claim-unassigned 教材归属并级联流水',
+      claimBk.status === 200 && claimBk.j.moved >= 1 &&
+      bkIdleLogs.length > 0 && bkIdleLogs.every(l => l.campus === '南校区'),
+      JSON.stringify({ claimBk: claimBk.j, bkIdleLogs }));
+
+    // 模拟历史错位数据：stuU 仍住 unDormOcc (campus='')，通过 DB 把 stuU.campus 改成 '南校区'，再与住南校区宿舍的 stuS 互换应返回 400
+    const dbSwap = new DatabaseSync(path.join(DATA, 'lenen.db'));
+    dbSwap.prepare("UPDATE students SET campus='南校区' WHERE id=?").run(stuU);
+    dbSwap.close();
+    const badSwap = await adm.call('POST', '/api/dorm/swap', { a: stuS, b: stuU });
+    ok('v3.4.1 dorm/swap 拦截双方宿舍与学生所属校区不一致 (400)', badSwap.status === 400, JSON.stringify(badSwap.j));
+    // 复原 stuU 以便后续清理干净
+    const dbSwapBack = new DatabaseSync(path.join(DATA, 'lenen.db'));
+    dbSwapBack.prepare("UPDATE students SET campus='' WHERE id=?").run(stuU);
+    dbSwapBack.close();
 
     // 18. syncLeaveStatuses 跨日自动生效（写入覆盖今日的 open 请假后重启服务验证）
     await stopServer(proc.srv);

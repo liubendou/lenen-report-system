@@ -382,11 +382,57 @@ function buildCampusPillsBar({ host, campusItems, unassignedCount, activeCampus,
   host.replaceChildren(quickPillsBar(pills, activeCampus, onSelect));
 }
 
+function buildGearClaimBar({ host, kind, catalog, campusItems, activeCampus, canWrite, onClaimed }) {
+  const isBook = kind === 'book';
+  const label = isBook ? '教材' : '物资';
+  const canClaim = activeCampus === '__none__'
+    && (catalog || []).length > 0
+    && canWrite
+    && (campusItems || []).length > 0
+    && (!state.me || !state.me.scope || state.me.scope.type !== 'classes');
+  if (!canClaim) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  const targetSel = el('select', { class: 'select select-sm', 'aria-label': `选择${label}归属目标校区` },
+    ...campusItems.map(c => el('option', { value: c.name }, c.name))
+  );
+  const claimBtn = btn('一键归属未发放项到该校区', {
+    size: 'sm',
+    variant: 'primary',
+    iconName: 'building-2',
+    onClick: async (e) => {
+      const cp = targetSel.value;
+      if (!cp) { toast('请选择目标校区', 'warn'); return; }
+      const r = await runAction(e && e.currentTarget, () => api('/api/campus/claim-unassigned', {
+        kind, campus: cp,
+      }), {
+        okMsg: (ret) => {
+          const parts = [`已归属 ${ret.moved || 0} 项未发放${label}到「${cp}」`];
+          if (ret.skipped_in_use) parts.push(`跳过 ${ret.skipped_in_use} 项已有发放记录`);
+          if (ret.skipped_conflict) parts.push(`跳过 ${ret.skipped_conflict} 项同名冲突`);
+          return parts.join('（') + (parts.length > 1 ? '）' : '');
+        },
+      });
+      if (r === undefined) return;
+      invalidateMetaCache('campuses');
+      if (onClaimed) await onClaimed(r);
+    },
+  });
+  host.hidden = false;
+  host.replaceChildren(el('div', { class: 'notice', 'data-tone': 'warn' },
+    el('span', {}, `发现 `, el('strong', { class: 'num' }, String(catalog.length)), ` 项未归属校区的历史${label}，可一键批量归属未发放项（已有发放记录或重名的项会自动跳过）`),
+    el('div', { class: 'row gap-1' }, targetSel, claimBtn)
+  ));
+}
+
 export async function supplies(m) {
   const hp = getHashParams();
   const canWrite = has('supply.record');
   const canExport = has('report.export');
   const campusBarHost = el('div');
+  const claimBarHost = el('div', { hidden: true });
   const catWrap = el('div');
   const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
   const editor = el('div', { hidden: true });
@@ -763,6 +809,15 @@ export async function supplies(m) {
         unassignedCount = catalog.filter(x => !x.campus).length;
       }
       renderCampusBar();
+      buildGearClaimBar({
+        host: claimBarHost,
+        kind: 'supply',
+        catalog,
+        campusItems,
+        activeCampus,
+        canWrite,
+        onClaimed: refreshAllAfterGear,
+      });
       logsPanel.syncCampusOptions(activeCampus);
       const tn = truncatedNotice(j);
       truncHost.replaceChildren(...(tn ? [tn] : []));
@@ -882,7 +937,7 @@ export async function supplies(m) {
         },
       }) : null,
     ].filter(Boolean)),
-    el('div', { class: 'stack' }, campusBarHost, overviewWrap, logsWrap)
+    el('div', { class: 'stack' }, campusBarHost, claimBarHost, overviewWrap, logsWrap)
   );
   await loadAll(false);
 }
@@ -892,6 +947,7 @@ export async function books(m) {
   const canWrite = has('book.give');
   const canExport = has('report.export');
   const campusBarHost = el('div');
+  const claimBarHost = el('div', { hidden: true });
   const catWrap = el('div');
   const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
   const editor = el('div', { hidden: true });
@@ -1215,6 +1271,15 @@ export async function books(m) {
         unassignedCount = catalog.filter(x => !x.campus).length;
       }
       renderCampusBar();
+      buildGearClaimBar({
+        host: claimBarHost,
+        kind: 'book',
+        catalog,
+        campusItems,
+        activeCampus,
+        canWrite,
+        onClaimed: refreshAllAfterBook,
+      });
       logsPanel.syncCampusOptions(activeCampus);
       const tn = truncatedNotice(j);
       truncHost.replaceChildren(...(tn ? [tn] : []));
@@ -1334,7 +1399,7 @@ export async function books(m) {
         },
       }) : null,
     ].filter(Boolean)),
-    el('div', { class: 'stack' }, campusBarHost, overviewWrap, logsWrap)
+    el('div', { class: 'stack' }, campusBarHost, claimBarHost, overviewWrap, logsWrap)
   );
   await loadAll(false);
 }
