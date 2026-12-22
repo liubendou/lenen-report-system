@@ -275,6 +275,22 @@ export async function dorm(m) {
         ],
         actions: canManage ? [
           btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => launchSingleDorm(rm, renderRoom) }),
+          btn('删除', {
+            size: 'sm',
+            variant: 'destructive-outline',
+            iconName: 'trash',
+            disabled: occ.length > 0,
+            title: occ.length > 0 ? '房间有人入住，请先退床后再删' : '删除该空房间',
+            onClick: async (e) => {
+              const target = e && e.currentTarget;
+              if (!(await askConfirm('删除宿舍？', `${rmCampus ? rmCampus + ' · ' : ''}${rm.building} ${rm.room}`, { danger: true, ok: '确认删除' }))) return;
+              const r = await runAction(target, () => api('/api/dorms/delete', { id: rm.id }), { okMsg: '宿舍已删除' });
+              if (r === undefined) return;
+              invalidateMetaCache('campuses');
+              dlg.close();
+              await reload(true);
+            },
+          }),
           btn(rm.bad ? '恢复可用' : '标为不可用', {
             size: 'sm', variant: rm.bad ? 'outline' : 'destructive-outline',
             onClick: async (e) => {
@@ -610,10 +626,38 @@ export async function dorm(m) {
           renderFloors();
         }
       ));
-      const printNodes = activeBuilding ? [btn('打印本楼门贴', {
-        size: 'sm', variant: 'outline', iconName: 'printer',
-        onClick: () => printDormDoorCards(data.dorms.filter(d => d.building === activeBuilding), data.occupants, `${activeCampus && activeCampus !== '__none__' ? activeCampus + ' · ' : ''}${activeBuilding}`),
-      })] : [];
+      const printNodes = [];
+      if (activeBuilding) {
+        const bLabel = `${activeCampus && activeCampus !== '__none__' ? activeCampus + ' · ' : ''}${activeBuilding}`;
+        printNodes.push(btn('打印本楼门贴', {
+          size: 'sm', variant: 'outline', iconName: 'printer',
+          onClick: () => printDormDoorCards(data.dorms.filter(d => d.building === activeBuilding), data.occupants, bLabel),
+        }));
+        if (canManage) {
+          const bRooms = data.dorms.filter(d => d.building === activeBuilding);
+          const freeIds = bRooms.filter(d => d.used === 0).map(d => d.id);
+          const occCnt = bRooms.length - freeIds.length;
+          printNodes.push(btn('删除本楼空房', {
+            size: 'sm',
+            variant: 'destructive-outline',
+            iconName: 'trash',
+            disabled: !freeIds.length,
+            title: freeIds.length ? `删除 ${freeIds.length} 间空房（跳过 ${occCnt} 间有人入住）` : '当前楼栋没有可删除的空房',
+            onClick: async (e) => {
+              const target = e && e.currentTarget;
+              const scopeTip = activeCampus === '' ? '（当前为全部校区视图，仅删除下方可见楼栋空房）' : '';
+              const msg = `将删除「${bLabel}」的 ${freeIds.length} 间空房${occCnt ? `，自动跳过 ${occCnt} 间有人入住的房间` : ''}${scopeTip}。删除后不可恢复。`;
+              if (!(await askConfirm('删除本楼空房？', msg, { danger: true, ok: '确认批量删除' }))) return;
+              const r = await runAction(target, () => api('/api/dorms/batch-delete', { ids: freeIds }), {
+                okMsg: (ret) => `已删除 ${ret.deleted} 间空房${ret.skipped_occupied ? `（跳过 ${ret.skipped_occupied} 间有人入住）` : ''}`,
+              });
+              if (r === undefined) return;
+              invalidateMetaCache('campuses');
+              await reload(true);
+            },
+          }));
+        }
+      }
       doorBtnHost.replaceChildren(...printNodes);
     };
 
@@ -893,6 +937,32 @@ export async function dorm(m) {
     if (roomFilter.b) bSel.value = roomFilter.b;
 
     const dt = createDataTable({
+      rowId: d => d.id,
+      selectable: canManage,
+      bulkActions: canManage ? [
+        {
+          label: '批量删除所选空房',
+          iconName: 'trash',
+          variant: 'destructive',
+          onClick: async (ids, rows, clear) => {
+            const freeCnt = rows.filter(d => d.used === 0).length;
+            const occCnt = rows.length - freeCnt;
+            if (!freeCnt) {
+              toast('所选房间均有人入住，请先退床后再删除', 'warn');
+              return;
+            }
+            const msg = `共选 ${rows.length} 间：将删除 ${freeCnt} 间空房${occCnt ? `，自动跳过 ${occCnt} 间有人入住的房间` : ''}。删除后不可恢复。`;
+            if (!(await askConfirm('批量删除所选空房？', msg, { danger: true, ok: '确认删除' }))) return;
+            const r = await runAction(null, () => api('/api/dorms/batch-delete', { ids }), {
+              okMsg: (ret) => `已删除 ${ret.deleted} 间空房${ret.skipped_occupied ? `（跳过 ${ret.skipped_occupied} 间有人入住）` : ''}`,
+            });
+            if (r === undefined) return;
+            clear();
+            invalidateMetaCache('campuses');
+            await reload(true);
+          },
+        },
+      ] : [],
       columns: [
         { key: 'campus', label: '校区', sortable: true, class: 'nowrap', render: d => d.campus || el('span', { class: 'muted' }, '未归属') },
         { key: 'building', label: '楼栋', sortable: true },
@@ -907,7 +977,21 @@ export async function dorm(m) {
           key: 'ops', label: '操作', class: 'nowrap',
           render: d => el('div', { class: 'row gap-1' },
             btn('详情', { size: 'sm', variant: 'outline', onClick: () => openRoomDrawer(d.id) }),
-            canManage ? btn('编辑', { size: 'sm', variant: 'outline', onClick: () => launchSingleDorm(d) }) : null
+            canManage ? btn('编辑', { size: 'sm', variant: 'outline', onClick: () => launchSingleDorm(d) }) : null,
+            canManage ? btn('删除', {
+              size: 'sm',
+              variant: 'destructive-outline',
+              disabled: d.used > 0,
+              title: d.used > 0 ? '房间有人入住，请先退床后再删' : '删除该空房间',
+              onClick: async (e) => {
+                const target = e && e.currentTarget;
+                if (!(await askConfirm('删除宿舍？', `${d.campus ? d.campus + ' · ' : ''}${d.building} ${d.room}`, { danger: true, ok: '确认删除' }))) return;
+                const r = await runAction(target, () => api('/api/dorms/delete', { id: d.id }), { okMsg: '宿舍已删除' });
+                if (r === undefined) return;
+                invalidateMetaCache('campuses');
+                await reload(true);
+              },
+            }) : null
           ),
         },
       ],

@@ -1013,12 +1013,22 @@ export async function books(m) {
     if (activeTab === 'logs') await logsPanel.load(true);
   }
 
+  const fmtSkip = (ret) => {
+    const sk = Number(ret && ret.skipped) || 0;
+    return sk ? `（跳过已领 ${sk} 本）` : '';
+  };
+
+  function stuCatalog(stuCampus) {
+    const cp = String(stuCampus || '').trim();
+    return catalog.filter(b => !b.archived && String(b.campus || '').trim() === cp);
+  }
+
   async function batchGive(ids, mode, clear) {
     if (mode === 'all') {
       const r = await runAction(null, () => api('/api/book/batch-give', {
         student_ids: ids, all_books: true, delta: 1,
       }), {
-        okMsg: (ret) => `已为 ${ids.length} 人批量发放全套教材（${ret.updated} 本）`,
+        okMsg: (ret) => `已为 ${ids.length} 人批量发放全套教材：已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
       });
       if (r === undefined) return;
       sfx('ok');
@@ -1030,7 +1040,7 @@ export async function books(m) {
     const bSel = el('select', { class: 'select' }, ...catalog.map(c => el('option', { value: c.id }, `${c.name}（库存 ${c.stock ?? 0}${c.unit || '本'}）`)));
     openDialog({
       title: `批量发书（${ids.length} 人）`,
-      content: el('div', { class: 'field' }, el('label', {}, '选择教材（每人 +1 本）'), bSel),
+      content: el('div', { class: 'field' }, el('label', {}, '选择教材（每人限发 1 本，自动跳过已领）'), bSel),
       actions: [
         { label: '取消', variant: 'outline' },
         {
@@ -1041,7 +1051,7 @@ export async function books(m) {
             const r = await runAction(target, () => api('/api/book/batch-give', {
               student_ids: ids, book_id: Number(bSel.value), delta: 1,
             }), {
-              okMsg: (ret) => `已发放 ${ret.updated} 本`,
+              okMsg: (ret) => `已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
             });
             if (r === undefined) return false;
             sfx('ok');
@@ -1056,7 +1066,7 @@ export async function books(m) {
   const dt = createDataTable({
     selectable: canWrite,
     bulkActions: canWrite ? [
-      { label: '批量全套各发 1 本', iconName: 'check-check', variant: 'primary', onClick: (ids, _, clr) => batchGive(ids, 'all', clr) },
+      { label: '批量发全套（跳过已领）', iconName: 'check-check', variant: 'primary', onClick: (ids, _, clr) => batchGive(ids, 'all', clr) },
       { label: '批量发指定教材', onClick: (ids, _, clr) => batchGive(ids, 'one', clr) },
     ] : [],
     columns: [
@@ -1076,20 +1086,31 @@ export async function books(m) {
       { key: 'latest_by_name', label: '经办人', class: 'muted nowrap', render: s => s.latest_by_name || '—' },
       {
         key: 'ops', label: '操作', class: 'nowrap',
-        render: s => el('div', { class: 'row', style: 'gap:4px' },
-          btn(canWrite ? '发书' : '查看', { size: 'sm', variant: 'outline', onClick: () => edit(s.id, true) }),
-          canWrite && catalog.length ? btn('全套+1', {
-            size: 'sm',
-            onClick: async (e) => {
-              const r = await runAction(e && e.currentTarget, () => api('/api/book/batch-give', {
-                student_ids: [s.id], all_books: true, delta: 1,
-              }), { okMsg: `${s.name} 全套各发 1 本` });
-              if (r === undefined) return;
-              sfx('ok');
-              loadAll(true);
-            },
-          }) : null
-        ),
+        render: s => {
+          const stuBooks = stuCatalog(s.campus);
+          const allGot = stuBooks.length > 0 && stuBooks.every(b => s.items && s.items[b.id] && s.items[b.id].count >= 1);
+          return el('div', { class: 'row', style: 'gap:4px;align-items:center' },
+            btn(canWrite ? '发书' : '查看', { size: 'sm', variant: 'outline', onClick: () => edit(s.id, true) }),
+            canWrite && stuBooks.length ? (
+              allGot
+                ? pill('已领齐', 'ok')
+                : btn('全套', {
+                    size: 'sm',
+                    onClick: async (e) => {
+                      const target = e && e.currentTarget;
+                      const r = await runAction(target, () => api('/api/book/batch-give', {
+                        student_ids: [s.id], all_books: true, delta: 1,
+                      }), {
+                        okMsg: (ret) => `已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
+                      });
+                      if (r === undefined) return;
+                      sfx('ok');
+                      loadAll(true);
+                    },
+                  })
+            ) : null
+          );
+        },
       },
     ],
     emptyIcon: 'book-open',
@@ -1172,6 +1193,35 @@ export async function books(m) {
     const s = det.student;
     const counts = new Map((j.records || []).map(r => [r.book_id, r.count]));
     const tbody = el('tbody');
+    const headActions = el('div', { class: 'row gap-1', style: 'align-items:center' });
+    const renderHeadActions = () => {
+      const stuBooks = stuCatalog(s.campus);
+      const allGot = stuBooks.length > 0 && stuBooks.every(b => (counts.get(b.id) || 0) >= 1);
+      const nodes = [];
+      if (canWrite && stuBooks.length) {
+        if (allGot) {
+          nodes.push(pill('已领齐', 'ok'));
+        } else {
+          nodes.push(btn('全套各发 1 本', {
+            size: 'sm', variant: 'outline', iconName: 'check-check',
+            onClick: async (e) => {
+              const target = e && e.currentTarget;
+              const r = await runAction(target, () => api('/api/book/batch-give', {
+                student_ids: [sid], all_books: true, delta: 1,
+              }), {
+                okMsg: (ret) => `已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
+              });
+              if (r === undefined) return;
+              sfx('ok');
+              await loadAll(true);
+              await edit(sid);
+            },
+          }));
+        }
+      }
+      nodes.push(btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { currentSid = null; editor.replaceChildren(); editor.hidden = true; } }));
+      headActions.replaceChildren(...nodes);
+    };
     const renderRows = () => {
       tbody.replaceChildren(...catalog.map(bk => {
         const cnt = counts.get(bk.id) || 0;
@@ -1205,11 +1255,18 @@ export async function books(m) {
             el('strong', {}, bk.name),
             el('span', { class: `muted-sm num ${(Number(bk.stock) || 0) <= 0 ? 'text-danger' : ''}`, style: 'margin-left:6px' }, `库存 ${bk.stock ?? 0}${unit}`)
           ),
-          el('td', { class: 'num' }, pill(cnt > 0 ? `已发 ${cnt} ${unit}` : '未发', cnt > 0 ? 'ok' : 'neutral')),
-          el('td', {}, canWrite ? el('div', { class: 'row gap-1' },
-            btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => doGive(1, e && e.currentTarget) }),
-            cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => doGive(-1, e && e.currentTarget) }) : null,
-            btn('改数量/修正', {
+          el('td', { class: 'num' }, pill(cnt > 0 ? `已领 ${cnt} ${unit}` : '未发', cnt > 0 ? 'ok' : 'neutral')),
+          el('td', {}, canWrite ? el('div', { class: 'row gap-1', style: 'align-items:center' },
+            cnt === 0 ? btn('发 1 本', {
+              size: 'sm', variant: 'primary', iconName: 'plus',
+              onClick: (e) => doGive(1, e && e.currentTarget),
+            }) : null,
+            cnt >= 1 ? pill(`已领 ${cnt} ${unit}`, 'ok') : null,
+            cnt >= 1 ? btn('退一本', {
+              size: 'sm', variant: 'outline', iconName: 'minus',
+              onClick: (e) => doGive(-1, e && e.currentTarget),
+            }) : null,
+            cnt >= 1 ? btn('补发/改数量', {
               size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
               onClick: () => openBookFixDialog({
                 studentId: sid,
@@ -1218,30 +1275,17 @@ export async function books(m) {
                 currentCount: cnt,
                 onSaved: async () => { await loadAll(true); await edit(sid); },
               }),
-            })
+            }) : null
           ) : el('span', { class: 'muted' }, '只读'))
         );
       }));
+      renderHeadActions();
     };
     renderRows();
     const card = el('section', { class: 'panel stack-sm', style: 'border-color:var(--primary)' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
         el('div', { class: 'row' }, el('h2', { class: 'panel-title' }, `给 ${s.name} 发书`), pill(s.status, statusTone(s.status))),
-        el('div', { class: 'row gap-1' },
-          canWrite && catalog.length ? btn('全套各发 1 本', {
-            size: 'sm', variant: 'outline', iconName: 'check-check',
-            onClick: async (e) => {
-              const r = await runAction(e && e.currentTarget, () => api('/api/book/batch-give', {
-                student_ids: [sid], all_books: true, delta: 1,
-              }), { okMsg: '全套各发 1 本完成' });
-              if (r === undefined) return;
-              sfx('ok');
-              await loadAll(true);
-              await edit(sid);
-            },
-          }) : null,
-          btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { currentSid = null; editor.replaceChildren(); editor.hidden = true; } })
-        )
+        headActions
       ),
       catalog.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '数量'), el('th', {}, '操作'))), tbody)) : emptyState('book-open', '请先添加书目', '添加教材书目后即可在此给学生发书',
         canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook, { campus: s.campus || (activeCampus === '__none__' ? '' : activeCampus) }) }) : null

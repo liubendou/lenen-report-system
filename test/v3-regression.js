@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=35
+    // 1. 静态资源自动注入 ?v=36
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=35 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=35') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=36 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=36') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=35', mainJs.status === 200 && mainJs.text.includes("api.js?v=35"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=36', mainJs.status === 200 && mainJs.text.includes("api.js?v=36"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -441,8 +441,8 @@ function openSse(cookie) {
     for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV35 = relImports.length > 0 && relImports.every(p => p.includes('?v=35'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=35`, mr.status === 200 && !mr.text.includes('__V__') && allV35, JSON.stringify(relImports));
+      const allV36 = relImports.length > 0 && relImports.every(p => p.includes('?v=36'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=36`, mr.status === 200 && !mr.text.includes('__V__') && allV36, JSON.stringify(relImports));
     }
 
     // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存
@@ -689,6 +689,45 @@ function openSse(cookie) {
     const dbSwapBack = new DatabaseSync(path.join(DATA, 'lenen.db'));
     dbSwapBack.prepare("UPDATE students SET campus='' WHERE id=?").run(stuU);
     dbSwapBack.close();
+
+    // 17.9 v3.4.2 热修回归：教材防重发 + 宿舍批量删除（ids 与 building/campus 隔离模式）
+    const bkDedupId = (await adm.call('POST', '/api/books/catalog', { name: 'v342防重教材', init_stock: 5, min_stock: 1, unit: '本', campus: '保定校区' })).j.id;
+    const bgFirst = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkDedupId, delta: 1 });
+    const bgDupBlk = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkDedupId, delta: 1 });
+    const bgBatchDup = await adm.call('POST', '/api/book/batch-give', { student_ids: [sA], book_id: bkDedupId, delta: 1 });
+    const bkStockAfterDup = (await adm.call('GET', '/api/books/catalog?campus=' + encodeURIComponent('保定校区'))).j.catalog.find(x => x.id === bkDedupId).stock;
+    ok('v3.4.2 教材防重复发放（二次普通发 400 + batch-give 跳过且不扣库存）',
+      bgFirst.status === 200 && bgFirst.j.count === 1 &&
+      bgDupBlk.status === 400 &&
+      bgBatchDup.status === 200 && bgBatchDup.j.updated === 0 && bgBatchDup.j.skipped >= 1 &&
+      bkStockAfterDup === 4,
+      JSON.stringify({ bgFirst: bgFirst.j, bgDupBlkStatus: bgDupBlk.status, bgBatchDup: bgBatchDup.j, bkStockAfterDup }));
+    const bgForce = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkDedupId, delta: 1, force: true });
+    const bgSet3 = await adm.call('POST', '/api/book/set', { student_id: sA, book_id: bkDedupId, count: 3, reason: '丢书显式补发' });
+    ok('v3.4.2 force=true 与 book/set 显式补发正常扣库存',
+      bgForce.status === 200 && bgForce.j.count === 2 && bgForce.j.stock === 3 &&
+      bgSet3.status === 200 && bgSet3.j.stock === 2,
+      JSON.stringify({ bgForce: bgForce.j, bgSet3: bgSet3.j }));
+
+    // 宿舍批量删除：分别在「南校区」与「新北校区」建同名「批量测试楼」验证隔离删除与跳过在住
+    await adm.call('POST', '/api/dorms/save', { campus: '南校区', building: '批量测试楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    await adm.call('POST', '/api/dorms/save', { campus: '南校区', building: '批量测试楼', floor: 1, room: '102', sex: '男', beds: 4 });
+    await adm.call('POST', '/api/dorms/save', { campus: '南校区', building: '批量测试楼', floor: 1, room: '103', sex: '男', beds: 4 });
+    await adm.call('POST', '/api/dorms/save', { campus: '新北校区', building: '批量测试楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    const sRooms = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('南校区'))).j.dorms.filter(d => d.building === '批量测试楼');
+    const r101 = sRooms.find(d => d.room === '101').id;
+    const r102 = sRooms.find(d => d.room === '102').id;
+    // 用南校区 stuS 暂住 101 制造在住跳过场景
+    await adm.call('POST', '/api/dorm/unassign', { student_id: stuS });
+    await adm.call('POST', '/api/dorm/assign', { student_id: stuS, dorm_id: r101 });
+    const bdIds = await adm.call('POST', '/api/dorms/batch-delete', { ids: [r101, r102] });
+    const bdBld = await adm.call('POST', '/api/dorms/batch-delete', { building: '批量测试楼', campus: '南校区' });
+    const northLeft = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('新北校区'))).j.dorms.filter(d => d.building === '批量测试楼');
+    ok('v3.4.2 dorms/batch-delete（ids 与 building/campus 隔离删空房且跳过在住）',
+      bdIds.status === 200 && bdIds.j.deleted === 1 && bdIds.j.skipped_occupied === 1 &&
+      bdBld.status === 200 && bdBld.j.deleted === 1 && bdBld.j.skipped_occupied === 1 &&
+      northLeft.length === 1,
+      JSON.stringify({ bdIds: bdIds.j, bdBld: bdBld.j, northLeftLen: northLeft.length }));
 
     // 18. syncLeaveStatuses 跨日自动生效（写入覆盖今日的 open 请假后重启服务验证）
     await stopServer(proc.srv);

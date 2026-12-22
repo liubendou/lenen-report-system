@@ -77,12 +77,13 @@ export async function openStudentDrawer(studentId, opts = {}) {
   async function load() {
     const my = ++seq;
     updateNav();
-    let j, presets = [], knownCampuses = [];
+    let j, presets = [], knownCampuses = [], bookList = null;
     try {
-      [j, presets, knownCampuses] = await Promise.all([
+      [j, presets, knownCampuses, bookList] = await Promise.all([
         api('/api/student/detail', { id: curId }),
         has('fee.record') ? getFeePresets().catch(() => []) : Promise.resolve([]),
         getCampuses().catch(() => []),
+        has('book.give') ? api('/api/book/list', { student_id: curId }, undefined, { silent: true }).catch(() => null) : Promise.resolve(null),
       ]);
     } catch (e) {
       if (my !== seq) return;
@@ -250,6 +251,9 @@ export async function openStudentDrawer(studentId, opts = {}) {
         const canBook = has('book.give');
         const stuCampus = String(s.campus || '').trim();
         const isOtherCampus = (rc) => rc !== undefined && String(rc || '').trim() !== stuCampus;
+        const bookCat = (bookList && Array.isArray(bookList.catalog)) ? bookList.catalog : [];
+        const bookCounts = new Map(((bookList && bookList.records) || j.books || []).map(x => [x.book_id, Number(x.count) || 0]));
+        const allBooksGot = bookCat.length > 0 && bookCat.every(bk => (bookCounts.get(bk.id) || 0) >= 1);
         contentWrap.replaceChildren(
           el('div', { class: 'muted-sm' }, `当前显示「${stuCampus || '未分校区'}」的物资与教材目录（跨校区历史记录将标出原校区便于纠偏）`),
           el('div', { class: 'row-between' },
@@ -297,10 +301,16 @@ export async function openStudentDrawer(studentId, opts = {}) {
           el('hr', { class: 'divider', style: 'margin:4px 0' }),
           el('div', { class: 'row-between' },
             el('h3', { class: 'panel-title' }, '教材发书'),
-            canBook ? btn('全套各发 1 本', {
-              size: 'sm', variant: 'outline', iconName: 'plus',
+            canBook ? btn(allBooksGot ? '已领齐' : '全套各发 1 本', {
+              size: 'sm', variant: 'outline', iconName: allBooksGot ? 'check' : 'plus',
+              disabled: allBooksGot,
               onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [s.id], all_books: true, delta: 1 }), {
-                okMsg: (r) => `已发放 ${r.updated} 本教材`,
+                okMsg: (r) => {
+                  const upd = Number(r.updated) || 0;
+                  const skip = Number(r.skipped) || 0;
+                  if (upd === 0 && skip > 0) return `全部书目均已领过（跳过 ${skip} 本）`;
+                  return `已发 ${upd} 本${skip ? `，跳过已领 ${skip} 本` : ''}`;
+                },
                 onDone: () => {
                   load();
                   if (opts.onChanged) opts.onChanged();

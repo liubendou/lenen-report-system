@@ -3,7 +3,7 @@ import { api } from './api.js';
 import { el, pill, openDialog, toast, segControl, runAction } from './ui.js';
 
 const FIX_REASONS = ['误点错人', '发错品项', '学生退还', '补录纠正', '数量核对'];
-const BOOK_FIX_REASONS = ['误点多发', '误点少发', '学生退书', '发错书目', '补录纠正'];
+const BOOK_FIX_REASONS = ['丢书补发', '误点多发', '退回教材', '漏登记补录', '发错书目'];
 const STOCK_NOTES = ['采购入库', '供应商补货', '损耗报废', '盘点校正', '退回仓库'];
 
 function normKind(kind) {
@@ -252,8 +252,8 @@ export function openBookFixDialog({ studentId, studentName, book, currentCount =
   renderPreview();
 
   const res = openDialog({
-    title: `教材数量修正：${studentName || ''} · ${book.name}`,
-    description: `${cp ? `所属校区「${cp}」 · ` : ''}直接输入正确的实发本数，系统自动按差值调整库存并写入修正流水`,
+    title: `改数量 / 补发修正：${studentName || ''} · ${book.name}`,
+    description: `${cp ? `所属校区「${cp}」 · ` : ''}每人同书默认限发 1 本；如丢书需补发或误操作退书，请在此填原因修正，系统自动按差值调整库存并留痕`,
     content: el('div', { class: 'stack-sm' },
       cp ? el('div', { class: 'row gap-1' }, el('span', { class: 'muted-sm' }, '归属校区：'), pill(cp, 'info')) : null,
       el('div', { class: 'field' }, el('label', {}, `修正后实发数量（0–999 ${unit}）`), cntInp),

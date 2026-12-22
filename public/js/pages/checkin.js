@@ -608,7 +608,47 @@ export async function checkin(m) {
           const cat = bj.catalog || [];
           const counts = new Map((bj.records || []).map(r => [r.book_id, r.count]));
           const tbody = el('tbody');
+          const batchBtnHost = el('div');
+          const renderBatchBtn = () => {
+            if (!cat.length) {
+              batchBtnHost.replaceChildren();
+              return;
+            }
+            const allGot = cat.every(bk => (counts.get(bk.id) || 0) >= 1);
+            batchBtnHost.replaceChildren(btn(allGot ? '已全套领齐' : '全套各发 1 本', {
+              size: 'sm',
+              variant: 'outline',
+              iconName: allGot ? 'check' : 'check-check',
+              disabled: allGot,
+              onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 }), {
+                onDone: (r) => {
+                  if (!r) return;
+                  const updated = Number(r.updated) || 0;
+                  const skipped = Number(r.skipped) || 0;
+                  if (updated > 0) {
+                    cat.forEach(bk => {
+                      const prev = counts.get(bk.id) || 0;
+                      if (prev === 0) {
+                        counts.set(bk.id, 1);
+                        if (bk.stock !== undefined) {
+                          bk.stock = Number(bk.stock) - 1;
+                          bk.low_stock = bk.min_stock > 0 && bk.stock <= bk.min_stock;
+                        }
+                      }
+                    });
+                    sfx('ok');
+                    toast(`已发 ${updated} 本${skipped ? `（跳过已领 ${skipped} 本）` : ''}`, 'ok');
+                  } else {
+                    toast('全部书目均已领过', 'info');
+                  }
+                  renderBooks();
+                  refreshDetail();
+                },
+              }),
+            }));
+          };
           const renderBooks = () => {
+            renderBatchBtn();
             tbody.replaceChildren(...cat.map(bk => {
               const cnt = counts.get(bk.id) || 0;
               const give = (btnEl, delta) => runAction(btnEl, () => api('/api/book/give', { student_id: stu.id, book_id: bk.id, delta }), {
@@ -634,8 +674,12 @@ export async function checkin(m) {
                 )),
                 el('td', { class: 'num' }, pill(cnt > 0 ? `${cnt} 本` : '未发', cnt > 0 ? 'ok' : 'neutral')),
                 el('td', {}, el('div', { class: 'row gap-1' },
-                  btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => give(e.currentTarget, 1) }),
-                  cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => give(e.currentTarget, -1) }) : null
+                  cnt === 0
+                    ? btn('发 1 本', { size: 'sm', iconName: 'plus', onClick: (e) => give(e.currentTarget, 1) })
+                    : el('span', { class: 'row gap-1' },
+                        pill(`已领 ${cnt} 本`, 'ok'),
+                        btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => give(e.currentTarget, -1) })
+                      )
                 ))
               );
             }));
@@ -643,25 +687,8 @@ export async function checkin(m) {
           renderBooks();
           stepBody.replaceChildren(el('div', { class: 'stack-sm' },
             el('div', { class: 'row-between' },
-              el('span', { class: 'muted' }, `仅显示「${stu.campus || '未分校区'}」教材，点击即发即保存`),
-              cat.length ? btn('全套各发 1 本', {
-                size: 'sm', variant: 'outline', iconName: 'check-check',
-                onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 }), {
-                  onDone: () => {
-                    cat.forEach(bk => {
-                      counts.set(bk.id, (counts.get(bk.id) || 0) + 1);
-                      if (bk.stock !== undefined) {
-                        bk.stock = Number(bk.stock) - 1;
-                        bk.low_stock = bk.min_stock > 0 && bk.stock <= bk.min_stock;
-                      }
-                    });
-                    sfx('ok');
-                    toast('已全套发放各 1 本', 'ok');
-                    renderBooks();
-                    refreshDetail();
-                  },
-                }),
-              }) : null
+              el('span', { class: 'muted' }, `仅显示「${stu.campus || '未分校区'}」教材，每人同书限发 1 本`),
+              batchBtnHost
             ),
             cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
               el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发'), el('th', {}, '操作'))),

@@ -105,8 +105,10 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   await call('POST', '/api/books/catalog', { name: '解剖学' });
   r = await call('POST', '/api/book/give', { student_id: zhang.id, book_id: 1 });
   ok('发书计数', r.j.count === 1);
-  r = await call('POST', '/api/book/give', { student_id: zhang.id, book_id: 1 });
-  ok('再发一本', r.j.count === 2);
+  const dupBook = await call('POST', '/api/book/give', { student_id: zhang.id, book_id: 1 });
+  ok('重复发书被拦 400', dupBook.status === 400, JSON.stringify(dupBook.j));
+  r = await call('POST', '/api/book/give', { student_id: zhang.id, book_id: 1, force: true });
+  ok('显式补发再发一本', r.status === 200 && r.j.count === 2, JSON.stringify(r.j));
   // 9. 成绩导入（CSV 列映射）
   const scsv = '身份证号,分数\n' + IDS.张伟 + ',85\n' + IDS.李娜 + ',92\n';
   r = await call('POST', '/api/scores/import', { filename: 'x.csv', b64: Buffer.from(scsv).toString('base64'), exam: '入学模考一', subject: '行测' });
