@@ -1,8 +1,8 @@
 // 统计报表：缴费汇总、收银日结对账、报到、宿舍、物资教材、成绩、缺勤（支持 Excel/CSV 导出与打印）
 import {
-  api, state, has, downloadFile, fmtDT, fmtMoney, todaySh, getHashParams, setHashParams,
+  api, state, has, downloadFile, fmtDT, fmtMoney, todaySh, getHashParams, setHashParams, getCampuses,
 } from '../api.js';
-import { el, btn, pill, pageHeader, emptyState, skeletonRows, toast, opText, matchKw, runAction, truncatedNotice } from '../ui.js';
+import { el, btn, pill, pageHeader, emptyState, skeletonRows, toast, opText, matchKw, runAction, truncatedNotice, fillSelect } from '../ui.js';
 import { printTableSheet } from '../print.js';
 
 export async function reports(m) {
@@ -19,10 +19,12 @@ export async function reports(m) {
     { key: 'attendance', label: '缺勤名单', url: '/api/report/attendance' },
   ];
 
+  const CAMPUS_TABS = new Set(['dorm', 'dorm-assign', 'supplies']);
   const initKey = hp.get('tab') || '';
   let cur = tabs.find(t => t.key === initKey) || tabs[0];
   let seq = 0;
   let selectedExam = hp.get('exam') || '';
+  let selectedCampus = hp.get('campus') || '';
   let lastHeads = [];
   let lastRows = [];
   let lastPayload = null;
@@ -31,6 +33,7 @@ export async function reports(m) {
   const fromInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('from') || todaySh(), style: 'width:150px', 'aria-label': '开始日期' });
   const toInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('to') || todaySh(), style: 'width:150px', 'aria-label': '结束日期' });
   const examSel = el('select', { class: 'select select-sm', style: 'width:auto;min-width:150px', 'aria-label': '筛选考试' }, el('option', { value: '' }, '全部考试'));
+  const campusSel = el('select', { class: 'select select-sm', style: 'width:auto;min-width:140px', 'aria-label': '筛选校区' }, el('option', { value: '' }, '全部校区'));
   const kwInput = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '筛选当前报表（支持空格多词）…', 'aria-label': '筛选报表' });
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const filterBar = el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' });
@@ -56,6 +59,7 @@ export async function reports(m) {
       if (toInput.value) qs.set('to', toInput.value);
     }
     if (t.key === 'scores' && selectedExam) qs.set('exam', selectedExam);
+    if (CAMPUS_TABS.has(t.key) && selectedCampus) qs.set('campus', selectedCampus);
     const s = qs.toString();
     return s ? `${t.url}?${s}` : t.url;
   }
@@ -86,9 +90,13 @@ export async function reports(m) {
 
   async function show(t) {
     cur = t;
-    setHashParams({ tab: t.key === 'fees' ? '' : t.key });
+    setHashParams({
+      tab: t.key === 'fees' ? '' : t.key,
+      campus: CAMPUS_TABS.has(t.key) && selectedCampus ? selectedCampus : '',
+    });
     tabBar.querySelectorAll('.seg-tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.key === t.key)));
     filterBar.replaceChildren();
+    if (CAMPUS_TABS.has(t.key)) filterBar.append(el('label', { class: 'muted' }, '校区：'), campusSel);
     if (t.key === 'attendance') filterBar.append(el('label', { class: 'muted' }, '日期：'), dateInput);
     if (t.key === 'scores') filterBar.append(el('label', { class: 'muted' }, '考试：'), examSel);
     if (t.key === 'reconcile') {
@@ -165,11 +173,11 @@ export async function reports(m) {
         const totalBeds = list.reduce((a, r) => a + (r.beds || 0), 0);
         const usedBeds = list.reduce((a, r) => a + (r.used || 0), 0);
         stats = [['总房间', list.length], ['总床位', totalBeds], ['已住', usedBeds], ['空床', Math.max(0, totalBeds - usedBeds)]];
-        heads = ['楼栋', '楼层', '宿舍', '性别', '已住 / 床位', '状态'];
-        rows = list.map(r => [r.building, `${r.floor} 层`, r.room, r.sex, `${r.used} / ${r.beds}`, r.bad ? '坏' : '好']);
+        heads = ['校区', '楼栋', '楼层', '宿舍', '性别', '已住 / 床位', '状态'];
+        rows = list.map(r => [r.campus || '未归属', r.building, `${r.floor} 层`, r.room, r.sex, `${r.used} / ${r.beds}`, r.bad ? '坏' : '好']);
       } else if (t.key === 'dorm-assign') {
-        heads = ['姓名', '性别', '班级', '手机号', '楼栋', '楼层', '宿舍号', '状态', '分配时间', '经办人'];
-        rows = (j.rows || []).map(r => [r.name, r.sex, r.class_name || '未分班', r.phone || '', r.building, `${r.floor} 层`, r.room, r.status, fmtDT(r.at) || '—', opText(r)]);
+        heads = ['姓名', '性别', '班级', '手机号', '校区', '楼栋', '楼层', '宿舍号', '状态', '分配时间', '经办人'];
+        rows = (j.rows || []).map(r => [r.name, r.sex, r.class_name || '未分班', r.phone || '', r.campus || '未归属', r.building, `${r.floor} 层`, r.room, r.status, fmtDT(r.at) || '—', opText(r)]);
       } else if (t.key === 'supplies') {
         const fmtStock = (r, defUnit) => {
           const stock = Number(r.stock) || 0;
@@ -182,20 +190,22 @@ export async function reports(m) {
           return { text, node };
         };
         stats = [['在营未离校学生', j.activeTotal || 0], ['物资品类', (j.supplies || []).length], ['教材品类', (j.books || []).length]];
-        heads = ['类别', '名称', '当前剩余库存', '已领 / 已发人数', '总本数', '缺项人数', '已还人数', '未领人数'];
+        heads = ['类别', '校区', '名称', '当前剩余库存', '已领 / 已发人数', '总本数', '缺项人数', '已还人数', '未领人数'];
         rows = [
           ...(j.supplies || []).map(r => {
             const st = fmtStock(r, '件');
+            const cp = r.campus || '未归属';
             return {
-              raw: ['物资', r.name, st.text, r.got, '—', r.lack, r.ret, r.unissued],
-              cells: ['物资', r.name, st.node, r.got, '—', r.lack, r.ret, r.unissued],
+              raw: ['物资', cp, r.name, st.text, r.got, '—', r.lack, r.ret, r.unissued],
+              cells: ['物资', cp, r.name, st.node, r.got, '—', r.lack, r.ret, r.unissued],
             };
           }),
           ...(j.books || []).map(r => {
             const st = fmtStock(r, '本');
+            const cp = r.campus || '未归属';
             return {
-              raw: ['教材', r.name, st.text, r.student_count, r.total_count, '—', '—', '—'],
-              cells: ['教材', r.name, st.node, r.student_count, r.total_count, '—', '—', '—'],
+              raw: ['教材', cp, r.name, st.text, r.student_count, r.total_count, '—', '—', '—'],
+              cells: ['教材', cp, r.name, st.node, r.student_count, r.total_count, '—', '—', '—'],
             };
           }),
         ];
@@ -267,11 +277,13 @@ export async function reports(m) {
   dateInput.addEventListener('change', () => { if (cur.key === 'attendance') show(cur); });
   [fromInput, toInput].forEach(i => i.addEventListener('change', () => { if (cur.key === 'reconcile') show(cur); }));
   examSel.addEventListener('change', () => { selectedExam = examSel.value; if (cur.key === 'scores') show(cur); });
+  campusSel.addEventListener('change', () => { selectedCampus = campusSel.value; if (CAMPUS_TABS.has(cur.key)) show(cur); });
 
   function fileSuffix() {
     if (cur.key === 'attendance') return `_${dateInput.value}`;
     if (cur.key === 'reconcile') return `_${fromInput.value}_${toInput.value}`;
     if (cur.key === 'scores' && selectedExam) return `_${selectedExam}`;
+    if (CAMPUS_TABS.has(cur.key) && selectedCampus) return `_${selectedCampus === '__none__' ? '未归属' : selectedCampus}`;
     return '';
   }
 
@@ -317,5 +329,8 @@ export async function reports(m) {
       tableWrap
     )
   );
+  const campuses = await getCampuses().catch(() => []);
+  fillSelect(campusSel, '全部校区', campuses, [['__none__', '未归属校区']]);
+  if (selectedCampus) campusSel.value = selectedCampus;
   await show(cur);
 }

@@ -22,8 +22,9 @@ function quickChips(items, inputEl) {
 }
 
 /* ---- 出入库 / 盘点调整弹窗 ---- */
-export function openStockAdjustDialog({ kind, item, defaultMode = 'in', onSaved }) {
+export function openStockAdjustDialog({ kind, item, defaultMode = 'in', onSaved, campus }) {
   const k = normKind(kind);
+  const cp = String(campus ?? item.campus ?? '').trim();
   const unit = item.unit || (k === 'book' ? '本' : '件');
   const before = Number(item.stock) || 0;
   let mode = ['in', 'out', 'set'].includes(defaultMode) ? defaultMode : 'in';
@@ -87,8 +88,9 @@ export function openStockAdjustDialog({ kind, item, defaultMode = 'in', onSaved 
 
   const res = openDialog({
     title: `库存调整：${item.name}`,
-    description: `当前库存 ${before} ${unit}${item.min_stock ? ` · 预警线 ${item.min_stock} ${unit}` : ''}`,
+    description: `${cp ? `所属校区「${cp}」 · ` : ''}当前库存 ${before} ${unit}${item.min_stock ? ` · 预警线 ${item.min_stock} ${unit}` : ''}`,
     content: el('div', { class: 'stack-sm' },
+      cp ? el('div', { class: 'row gap-1' }, el('span', { class: 'muted-sm' }, '归属校区：'), pill(cp, 'info')) : null,
       modeSeg,
       el('div', { class: 'field' }, qtyLabel, qtyInp),
       previewWrap,
@@ -132,8 +134,9 @@ export function openStockAdjustDialog({ kind, item, defaultMode = 'in', onSaved 
 }
 
 /* ---- 单人物资误操作修改弹窗 ---- */
-export function openSupplyFixDialog({ studentId, studentName, item, currentStatus = '未领', currentNote = '', onSaved }) {
+export function openSupplyFixDialog({ studentId, studentName, item, currentStatus = '未领', currentNote = '', onSaved, campus }) {
   const itemId = item.item_id ?? item.id;
+  const cp = String(campus ?? item.campus ?? '').trim();
   const unit = item.unit || '件';
   let nextStatus = currentStatus;
 
@@ -172,8 +175,9 @@ export function openSupplyFixDialog({ studentId, studentName, item, currentStatu
 
   const res = openDialog({
     title: `误操作修正：${studentName || ''} · ${item.name}`,
-    description: '修正结果与库存变更将在同一事务内完成，并写入「误操作修正」流水留痕',
+    description: `${cp ? `所属校区「${cp}」 · ` : ''}修正结果与库存变更将在同一事务内完成，并写入「误操作修正」流水留痕`,
     content: el('div', { class: 'stack-sm' },
+      cp ? el('div', { class: 'row gap-1' }, el('span', { class: 'muted-sm' }, '归属校区：'), pill(cp, 'info')) : null,
       el('div', { class: 'field' }, el('label', {}, '修正为目标状态'), stSeg),
       previewWrap,
       el('div', { class: 'field' }, el('label', {}, '物资备注'), noteInp),
@@ -210,8 +214,9 @@ export function openSupplyFixDialog({ studentId, studentName, item, currentStatu
 }
 
 /* ---- 单人教材精确本数修正弹窗 ---- */
-export function openBookFixDialog({ studentId, studentName, book, currentCount = 0, onSaved }) {
+export function openBookFixDialog({ studentId, studentName, book, currentCount = 0, onSaved, campus }) {
   const bookId = book.book_id ?? book.id;
+  const cp = String(campus ?? book.campus ?? '').trim();
   const unit = book.unit || '本';
   const cur = Math.max(0, Number(currentCount) || 0);
 
@@ -248,8 +253,9 @@ export function openBookFixDialog({ studentId, studentName, book, currentCount =
 
   const res = openDialog({
     title: `教材数量修正：${studentName || ''} · ${book.name}`,
-    description: '直接输入正确的实发本数，系统自动按差值调整库存并写入修正流水',
+    description: `${cp ? `所属校区「${cp}」 · ` : ''}直接输入正确的实发本数，系统自动按差值调整库存并写入修正流水`,
     content: el('div', { class: 'stack-sm' },
+      cp ? el('div', { class: 'row gap-1' }, el('span', { class: 'muted-sm' }, '归属校区：'), pill(cp, 'info')) : null,
       el('div', { class: 'field' }, el('label', {}, `修正后实发数量（0–999 ${unit}）`), cntInp),
       previewWrap,
       quickChips(BOOK_FIX_REASONS, reasonInp),
@@ -291,14 +297,23 @@ export function openBookFixDialog({ studentId, studentName, book, currentCount =
 }
 
 /* ---- 批量物资误操作修正 / 撤回弹窗 ---- */
-export function openBatchSupplyFixDialog({ studentIds, catalog = [], onSaved }) {
+export function openBatchSupplyFixDialog({ studentIds, catalog = [], onSaved, campus }) {
   const ids = [...new Set((studentIds || []).map(Number).filter(Boolean))];
   if (!ids.length) { toast('请先勾选学生', 'warn'); return; }
-  if (!catalog.length) { toast('请先添加物资目录', 'warn'); return; }
+  const filterCp = (campus !== undefined && campus !== null) ? String(campus).trim() : null;
+  const scopedCatalog = filterCp !== null
+    ? catalog.filter(c => String(c.campus || '').trim() === filterCp)
+    : catalog;
+  if (!scopedCatalog.length) {
+    toast(filterCp ? `「${filterCp}」暂无可修正的物资目录` : '请先添加物资目录', 'warn');
+    return;
+  }
+  const uniqCampuses = [...new Set(scopedCatalog.map(c => String(c.campus || '').trim()).filter(Boolean))];
+  const cpLabel = filterCp || (uniqCampuses.length === 1 ? uniqCampuses[0] : '');
 
   const itemSel = el('select', { class: 'select', 'aria-label': '选择物资范围' },
-    el('option', { value: '__all__' }, `全部物资（共 ${catalog.length} 项）`),
-    ...catalog.map(c => el('option', { value: String(c.id) }, `${c.name}（库存 ${c.stock ?? 0}${c.unit || '件'}）`))
+    el('option', { value: '__all__' }, `全部物资（共 ${scopedCatalog.length} 项）`),
+    ...scopedCatalog.map(c => el('option', { value: String(c.id) }, `${c.name}${!cpLabel && c.campus ? ` [${c.campus}]` : ''}（库存 ${c.stock ?? 0}${c.unit || '件'}）`))
   );
   let targetStatus = '未领';
   const stSeg = segControl([
@@ -311,8 +326,9 @@ export function openBatchSupplyFixDialog({ studentIds, catalog = [], onSaved }) 
 
   const res = openDialog({
     title: `批量误操作修正 / 撤回（已选 ${ids.length} 人）`,
-    description: '按真实状态跃迁自动同步扣减或退回库存，并写入「误操作修正」流水',
+    description: `${cpLabel ? `所属校区「${cpLabel}」 · ` : ''}按真实状态跃迁自动同步扣减或退回库存，并写入「误操作修正」流水`,
     content: el('div', { class: 'stack-sm' },
+      cpLabel ? el('div', { class: 'row gap-1' }, el('span', { class: 'muted-sm' }, '归属校区：'), pill(cpLabel, 'info')) : null,
       el('div', { class: 'field' }, el('label', {}, '修正物资范围'), itemSel),
       el('div', { class: 'field' }, el('label', {}, '目标状态'), stSeg),
       quickChips(FIX_REASONS, reasonInp),

@@ -1,5 +1,5 @@
 // 宿舍建楼与单间维护弹窗（从 dorm.js 拆出）
-import { api } from '../api.js';
+import { api, getCampusItems, invalidateMetaCache } from '../api.js';
 import {
   el, btn, openDialog, toast, segControl, classCombo, runAction,
 } from '../ui.js';
@@ -8,8 +8,25 @@ import { celebrate } from '../fx.js';
 const QUICK_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中'];
 const BUILDER_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中', '不可用'];
 
+function buildCampusSelect(campusNames, defaultVal, disabled = false) {
+  const opts = campusNames.map(nm => el('option', { value: nm, selected: nm === defaultVal }, nm));
+  opts.push(el('option', { value: '', selected: defaultVal === '' }, '未归属校区'));
+  return el('select', { class: 'select', 'aria-label': '归属校区', disabled }, ...opts);
+}
+
 /* ---- 单个新建 / 编辑宿舍 ---- */
-export function openDormModal({ existing = null, activeBuilding = '', onSaved, onDone } = {}) {
+export async function openDormModal({ existing = null, activeBuilding = '', campus = '', onSaved, onDone } = {}) {
+  const campusItems = await getCampusItems().catch(() => []);
+  const campusNames = campusItems.map(c => c.name).filter(Boolean);
+  if (existing && existing.campus && !campusNames.includes(existing.campus)) campusNames.push(existing.campus);
+  if (!existing && campus && !campusNames.includes(campus)) campusNames.push(campus);
+
+  const defaultCampus = existing
+    ? String(existing.campus || '')
+    : (campus || campusNames[0] || '');
+  const lockedCampus = !!(existing && Number(existing.used) > 0);
+  const cpSel = buildCampusSelect(campusNames, defaultCampus, lockedCampus);
+
   const b = el('input', { class: 'input', value: existing ? existing.building : activeBuilding, placeholder: '如 1号楼' });
   const f = el('input', { class: 'input num', type: 'number', min: '1', max: '200', value: existing ? existing.floor : '1' });
   const r = el('input', { class: 'input', value: existing ? existing.room : '', placeholder: '如 101' });
@@ -24,6 +41,11 @@ export function openDormModal({ existing = null, activeBuilding = '', onSaved, o
   openDialog({
     title: existing ? `编辑宿舍：${existing.building} ${existing.room}` : '单间补充宿舍',
     content: el('div', { class: 'stack-sm' },
+      el('div', { class: 'field' },
+        el('label', {}, '归属校区'),
+        cpSel,
+        lockedCampus ? el('span', { class: 'field-hint text-warn' }, '已有学生入住，请先退床后再调校区') : null
+      ),
       el('div', { class: 'grid-2' },
         el('div', { class: 'field' }, el('label', {}, '楼栋'), b),
         el('div', { class: 'field' }, el('label', {}, '楼层'), f)
@@ -53,8 +75,10 @@ export function openDormModal({ existing = null, activeBuilding = '', onSaved, o
           const room = r.value.trim();
           if (!building) { toast('请填写楼栋', 'warn'); b.focus(); return false; }
           if (!room) { toast('请填写宿舍号', 'warn'); r.focus(); return false; }
+          const nextCampus = lockedCampus ? String(existing.campus || '') : cpSel.value;
           const ret = await runAction(event && event.currentTarget, () => api('/api/dorms/save', {
             id: existing ? existing.id : undefined,
+            campus: nextCampus,
             building,
             floor: Number(f.value),
             room,
@@ -66,6 +90,7 @@ export function openDormModal({ existing = null, activeBuilding = '', onSaved, o
             okMsg: existing ? '宿舍已更新' : '宿舍已创建',
           });
           if (ret === undefined) return false;
+          invalidateMetaCache('campuses');
           if (onSaved) await onSaved(ret);
           if (onDone) await onDone(ret);
         },
@@ -75,7 +100,14 @@ export function openDormModal({ existing = null, activeBuilding = '', onSaved, o
 }
 
 /* ---- 智能新建宿舍（楼号 + 楼层 + 男女 + 智能生成宿舍号 + 标不可用/厕所/跳过） ---- */
-export function openSmartDormBuilder({ dorms = [], activeBuilding = '', onCreated, onSingleCreate } = {}) {
+export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', campus = '', onCreated, onSingleCreate } = {}) {
+  const campusItems = await getCampusItems().catch(() => []);
+  const campusNames = campusItems.map(c => c.name).filter(Boolean);
+  if (campus && !campusNames.includes(campus)) campusNames.push(campus);
+  const defaultCampus = campus || campusNames[0] || '';
+  const cpSel = buildCampusSelect(campusNames, defaultCampus, false);
+  cpSel.className = 'select input-sm';
+
   const existingBuildings = [...new Set(dorms.map(d => d.building).filter(Boolean))].sort();
   const bCombo = classCombo(activeBuilding || existingBuildings[0] || '1号楼', existingBuildings, '如 1号楼 / A栋', 'input input-sm');
   const fStart = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '100', value: '1' });
@@ -268,6 +300,7 @@ export function openSmartDormBuilder({ dorms = [], activeBuilding = '', onCreate
     size: 'lg',
     content: el('div', { class: 'stack-sm' },
       el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;align-items:end' },
+        el('div', { class: 'field' }, el('label', {}, '归属校区'), cpSel),
         el('div', { class: 'field' }, el('label', {}, '楼号'), bCombo),
         el('div', { class: 'field' }, el('label', {}, '起始楼层'), fStart),
         el('div', { class: 'field' }, el('label', {}, '结束楼层'), fEnd),
@@ -313,19 +346,23 @@ export function openSmartDormBuilder({ dorms = [], activeBuilding = '', onCreate
         variant: 'primary',
         iconName: 'sparkles',
         onClick: async ({ event }) => {
+          const selectedCampus = cpSel.value;
           const building = bCombo.input.value.trim();
           if (!building) { toast('请填写楼号', 'warn'); bCombo.input.focus(); return false; }
           const toCreate = generated.filter(x => !x.skip).map(({ building: bName, floor, room, sex, beds, bad, note }) => ({
-            building: bName, floor, room, sex, beds, bad, note,
+            campus: selectedCampus, building: bName, floor, room, sex, beds, bad, note,
           }));
           if (!toCreate.length) { toast('没有可创建的宿舍（全部被跳过）', 'warn'); return false; }
           const badN = toCreate.filter(x => x.bad).length;
-          const r = await runAction(event && event.currentTarget, () => api('/api/dorms/batch-create', { rooms: toCreate, skip_existing: true }), {
+          const r = await runAction(event && event.currentTarget, () => api('/api/dorms/batch-create', {
+            campus: selectedCampus, rooms: toCreate, skip_existing: true,
+          }), {
             okMsg: (ret) => `已创建 ${ret.created} 间宿舍${badN ? `（含不可用 ${badN} 间）` : ''}${ret.skipped ? `，跳过已存在 ${ret.skipped} 间` : ''}`,
           });
           if (r === undefined) return false;
+          invalidateMetaCache('campuses');
           if (r.created > 0) celebrate();
-          if (onCreated) await onCreated(building, r);
+          if (onCreated) await onCreated(building, r, selectedCampus);
         },
       },
     ],

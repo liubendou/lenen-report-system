@@ -1,5 +1,5 @@
 // 共享物资/教材目录新建、批量维护与元数据编辑弹窗（供 supplies_books.js 与 checkin.js 复用）
-import { api } from './api.js';
+import { api, getCampusItems, invalidateMetaCache } from './api.js';
 import { el, btn, openDialog, toast, segControl, runAction } from './ui.js';
 import { openStockAdjustDialog } from './gear_dialogs.js';
 
@@ -31,13 +31,46 @@ export function parseCatalogLines(raw, defaultUnit = '件') {
   return items;
 }
 
-/* kind: 'supplies' | 'books'（兼容 'supply' | 'book'） */
-export function openCatalogBatchDialog(kind, onSaved) {
+function fillCampusSelect(sel, campusNames, selectedVal) {
+  const uniq = [...new Set((campusNames || []).map(x => String(x || '').trim()).filter(Boolean))];
+  if (selectedVal && !uniq.includes(selectedVal)) uniq.unshift(selectedVal);
+  const opts = [
+    ...uniq.map(n => el('option', { value: n }, n)),
+    el('option', { value: '' }, '未归属校区'),
+  ];
+  sel.replaceChildren(...opts);
+  if (selectedVal !== undefined && selectedVal !== null && (selectedVal === '' || uniq.includes(selectedVal))) {
+    sel.value = selectedVal;
+  } else {
+    sel.value = uniq.length ? uniq[0] : '';
+  }
+}
+
+/* kind: 'supplies' | 'books'（兼容 'supply' | 'book'）
+ * opts: { campus?: string, campuses?: string[] } */
+export function openCatalogBatchDialog(kind, onSaved, opts = {}) {
   const isBook = kind === 'books' || kind === 'book';
   const defUnit = isBook ? '本' : '件';
   const title = isBook ? '添加 / 批量维护教材书目' : '添加 / 批量维护物资目录';
   const endpoint = isBook ? '/api/books/catalog' : '/api/supplies/catalog';
   const presets = isBook ? BOOK_PRESETS : SUPPLY_PRESETS;
+
+  const initCampuses = Array.isArray(opts.campuses) ? opts.campuses : [];
+  const hasExplicitCampus = opts.campus !== undefined && opts.campus !== null;
+  const preferredCampus = hasExplicitCampus ? String(opts.campus).trim() : undefined;
+  const campusSel = el('select', { class: 'select', 'aria-label': '归属校区' });
+  fillCampusSelect(campusSel, initCampuses, preferredCampus !== undefined && preferredCampus !== '' ? preferredCampus : (preferredCampus === '' && !initCampuses.length ? '' : undefined));
+  if (!initCampuses.length) {
+    getCampusItems().then(list => {
+      const names = (list || []).map(x => x.name).filter(Boolean);
+      const keep = preferredCampus !== undefined && preferredCampus !== ''
+        ? preferredCampus
+        : (campusSel.value || (names.length ? names[0] : ''));
+      fillCampusSelect(campusSel, names, keep);
+    }).catch(() => {});
+  } else if (preferredCampus === '') {
+    campusSel.value = initCampuses[0];
+  }
 
   let mode = 'single'; // single | batch
   const singleWrap = el('div', { class: 'stack-sm' });
@@ -108,7 +141,14 @@ export function openCatalogBatchDialog(kind, onSaved) {
   const res = openDialog({
     title,
     description: isBook ? '可设置计量单位、初始入库数与低库存预警线，后续随时可入库/出库调整' : '可设置计量单位、初始入库数与低库存预警线，后续随时可入库/出库调整',
-    content: el('div', { class: 'stack-sm' }, modeSeg, singleWrap, batchWrap),
+    content: el('div', { class: 'stack-sm' },
+      el('div', { class: 'field' },
+        el('label', {}, '归属校区'),
+        campusSel,
+        el('span', { class: 'field-hint' }, '物资/教材按校区强隔离，仅可发放给同校区学生')
+      ),
+      modeSeg, singleWrap, batchWrap
+    ),
     actions: [
       { label: '取消', variant: 'outline' },
       {
@@ -117,6 +157,7 @@ export function openCatalogBatchDialog(kind, onSaved) {
         iconName: 'plus',
         onClick: async ({ event }) => {
           const target = event && event.currentTarget;
+          const campus = campusSel.value;
           let items;
           if (mode === 'single') {
             const name = nameInp.value.trim();
@@ -128,19 +169,21 @@ export function openCatalogBatchDialog(kind, onSaved) {
             const unit = unitInp.value.trim() || defUnit;
             const init_stock = Math.max(0, Math.min(1_000_000, Math.trunc(Number(initStockInp.value) || 0)));
             const min_stock = Math.max(0, Math.min(1_000_000, Math.trunc(Number(minStockInp.value) || 0)));
-            items = [{ name, unit, init_stock, min_stock }];
+            items = [{ name, unit, init_stock, min_stock, campus }];
           } else {
-            items = parseCatalogLines(ta.value, defUnit);
-            if (!items.length) {
+            const parsed = parseCatalogLines(ta.value, defUnit);
+            if (!parsed.length) {
               toast(isBook ? '请输入至少一个书名' : '请输入至少一个物资名', 'warn');
               ta.focus();
               return false;
             }
+            items = parsed.map(x => ({ ...x, campus }));
           }
-          const r = await runAction(target, () => api(endpoint, { items }), {
+          const r = await runAction(target, () => api(endpoint, { campus, items }), {
             okMsg: (ret) => `新增 ${ret.added || 0} 项` + (ret.restored ? `，恢复 ${ret.restored} 项` : '') + (ret.skipped ? `，跳过已存在 ${ret.skipped} 项` : ''),
           });
           if (r === undefined) return false;
+          invalidateMetaCache('campuses');
           if (onSaved) await onSaved(r);
         },
       },
@@ -150,11 +193,23 @@ export function openCatalogBatchDialog(kind, onSaved) {
   return res;
 }
 
-/* ---- 编辑已有目录元数据（名称、单位、预警线） ---- */
-export function openCatalogEditDialog(kind, item, onSaved, onOpenAdjust) {
+/* ---- 编辑已有目录元数据（名称、单位、预警线、归属校区） ----
+ * opts: { campuses?: string[] } */
+export function openCatalogEditDialog(kind, item, onSaved, onOpenAdjust, opts = {}) {
   const isBook = kind === 'books' || kind === 'book';
   const defUnit = isBook ? '本' : '件';
   const endpoint = isBook ? '/api/books/catalog' : '/api/supplies/catalog';
+
+  const curCampus = String(item.campus || '').trim();
+  const initCampuses = Array.isArray(opts.campuses) ? opts.campuses : [];
+  const campusSel = el('select', { class: 'select', 'aria-label': '归属校区' });
+  fillCampusSelect(campusSel, initCampuses, curCampus);
+  if (!initCampuses.length) {
+    getCampusItems().then(list => {
+      const names = (list || []).map(x => x.name).filter(Boolean);
+      fillCampusSelect(campusSel, names, campusSel.value !== undefined ? campusSel.value : curCampus);
+    }).catch(() => {});
+  }
 
   const nameInp = el('input', { class: 'input', maxlength: 40, value: item.name || '' });
   const unitInp = el('input', { class: 'input', maxlength: 10, value: item.unit || defUnit, placeholder: defUnit });
@@ -172,9 +227,14 @@ export function openCatalogEditDialog(kind, item, onSaved, onOpenAdjust) {
 
   dlgRef = openDialog({
     title: `编辑${isBook ? '教材' : '物资'}：${item.name}`,
-    description: `当前库存 ${item.stock ?? 0} ${item.unit || defUnit}（如需增减库存请点击下方「入库/出库调整」）`,
+    description: `${curCampus ? `当前归属「${curCampus}」 · ` : '未归属校区 · '}库存 ${item.stock ?? 0} ${item.unit || defUnit}`,
     content: el('div', { class: 'stack-sm' },
       el('div', { class: 'field' }, el('label', {}, '名称'), nameInp),
+      el('div', { class: 'field' },
+        el('label', {}, '归属校区'),
+        campusSel,
+        el('span', { class: 'field-hint' }, '已有发放记录时不可更改所属校区；历史未归属品项可在此归类')
+      ),
       el('div', { class: 'grid-2 gap-2' },
         el('div', { class: 'field' }, el('label', {}, '计量单位'), unitInp),
         el('div', { class: 'field' }, el('label', {}, '低库存预警线'), minInp)
@@ -197,12 +257,14 @@ export function openCatalogEditDialog(kind, item, onSaved, onOpenAdjust) {
           const r = await runAction(target, () => api(endpoint, {
             id: item.id,
             name,
+            campus: campusSel.value,
             unit: unitInp.value.trim() || defUnit,
             min_stock: Math.max(0, Math.min(1_000_000, Math.trunc(Number(minInp.value) || 0))),
           }), {
             okMsg: '已保存修改',
           });
           if (r === undefined) return false;
+          invalidateMetaCache('campuses');
           if (onSaved) await onSaved(r);
         },
       },

@@ -4,7 +4,8 @@
 - 面向线下集训营的内部员工管理系统（无学生端）。
 - **纯 Node.js ≥ 22.13（内置 `node:sqlite`），零 npm 运行时依赖**。严禁随意引入第三方 npm 依赖或重写为框架。
 - 入口：`server.js`（默认端口 `8800`，`LENEN_PORT` 可改）；后端模块：`lib/`（含 `events.js` 轻量 SSE 代理与 `routes_settings.js` 设置/模板/角标/校区班级/备份路由）；前端：`public/`（原生 ESM 模块化，v3.3 含 `campuses_classes.js` 与 `gear_dialogs.js` 共享弹窗）；测试：`test/`；部署脚本：`deploy/`。
-- 数据库 schema 当前版本 `user_version = 14`（含 `campuses`、`classes`、`inventory_log` 表，`supplies_catalog`/`books_catalog` 含 `stock`/`min_stock`/`unit`，`fee_log.method` 支付方式快照）；所有迁移集中在 `lib/db.js`。
+- 数据库 schema 当前版本 `user_version = 15`（`dorms`、`supplies_catalog`、`books_catalog`、`inventory_log` 均带 `campus` 字段实施多校区强隔离；唯一键分别为 `UNIQUE(campus, building, room)` 与 `UNIQUE(campus, name)`）；所有迁移集中在 `lib/db.js`。
+- 多校区强隔离红线：学生只能分配同校区宿舍、领取同校区物资/教材（统一经 `lib/util.js` 的 `assertSameCampus()` 校验）；在住宿舍学生必须先退床再更换校区；校区改名级联 5 张表，删除须检查学生/宿舍/物资/教材引用。
 - 库存联动单源真相：所有影响物资/教材库存的写入点必须包在 `D.tx()` 中并经 `lib/util.js` 的 `adjustStock()` 原子扣减/回增并写入 `inventory_log`（严禁物理删除流水，误操作用反向修正）。
 - 4 项必缴单源真相：`lib/perm.js` 的 `REQUIRED_FEE_ITEMS` 与 `lib/util.js` 的 `reqFeePaidSql()` / `REQ_FEE_COUNT`，严禁在路由中重复内联 `'报名费','住宿费','书费','学费'` 子查询。
 - **静态资源版本戳**：`public/js/**/*.js` 内相对 ESM `import` **不要**手写 `?v=`，`server.js` 会在读取并缓存静态文件时按 `ASSET_VER` 自动注入 `?v=`（以及替换 `index.html` 中的 `?v=__V__`）。

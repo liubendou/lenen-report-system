@@ -1,7 +1,7 @@
 // 一站式报到接待大厅：全局刷卡监听 + 5 步按权限流水线向导 + 一键队列胶囊 + 实时列表
 import {
   api, state, has, fmtDT, statusTone, photoUrl, bumpPhoto,
-  getClasses, getCampuses, getFeePresets, invalidateMetaCache,
+  getClasses, getCampuses, getCampusItems, getFeePresets, invalidateMetaCache,
   getHashParams, setHashParams, onDataChange,
   safeGet, safeSet, safeSessionGet, safeSessionRemove,
 } from '../api.js';
@@ -387,250 +387,301 @@ export async function checkin(m) {
             nextStepKey() ? btn('下一步：分宿 / 物资', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
           )
         ));
-      } else if (key === 'dorm') {
-        stepBody.replaceChildren(skeletonRows(2));
-        let dj;
-        try { dj = await api('/api/dorms', undefined, 'GET', { silent: true }); }
-        catch (e) { stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message)); return; }
-        const avail = (dj.dorms || []).filter(d => !d.bad && d.sex === stu.sex && d.used < d.beds);
-        const sel = el('select', { class: 'select', 'aria-label': '选择同性空床宿舍' },
-          avail.length
-            ? avail.map(d => el('option', { value: d.id }, `${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}）`))
-            : el('option', { value: '' }, `暂无空的「${stu.sex}」宿舍床位`)
-        );
-        const quickAssign = (btnEl, strategy) => runAction(btnEl, async () => {
-          try {
-            return await api('/api/dorm/quick-assign', { student_id: stu.id, strategy });
-          } catch (e) {
-            sfx('err');
-            throw e;
-          }
-        }, {
-          onDone: async (r) => {
-            if (!r) return;
-            sfx('ok');
-            toast(`已分配：${r.dorm.building} ${r.dorm.floor}层 ${r.dorm.room}`, 'ok');
-            await refreshDetail();
-            loadQueueCounts();
-            loadList(false, true);
-            advanceOrFinish();
-          },
-        });
-        stepBody.replaceChildren(el('div', { class: 'stack' },
-          !detail.fee_ok ? el('div', { class: 'notice' }, '提示：该生必缴四项费用尚未齐备。自动分配会跳过未缴齐学生；如确需现场安排，可手动指定宿舍。') : null,
-          detail.dorm
-            ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
-                el('div', {},
-                  el('strong', { style: 'font-size:1.1rem' }, `已入住：${detail.dorm.building} ${detail.dorm.floor}层 ${detail.dorm.room}`),
-                  el('div', { class: 'muted num' }, `分配时间 ${fmtDT(detail.dorm.at)} · 经办 ${opText(detail.dorm)}`)
-                ),
-                btn('退床重分', {
-                  size: 'sm', variant: 'outline',
-                  onClick: (e) => runAction(e.currentTarget, () => api('/api/dorm/unassign', { student_id: stu.id }), {
-                    onDone: async () => {
-                      await refreshDetail();
-                      loadQueueCounts();
-                      loadList(false, true);
-                      switchStep('dorm');
-                    },
-                  }),
-                })
-              )
-            : el('div', { class: 'stack-sm' },
-                el('div', { class: 'row gap-2' },
-                  btn('同班优先一键秒分', { iconName: 'sparkles', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'class') }),
-                  btn('顺序紧凑一键秒分', { variant: 'outline', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'compact') })
-                ),
-                el('div', { class: 'row gap-2' },
-                  sel,
-                  btn('分配到选定宿舍', {
-                    variant: 'outline', disabled: !avail.length,
-                    onClick: (e) => runAction(e.currentTarget, async () => {
-                      try {
-                        return await api('/api/dorm/assign', { student_id: stu.id, dorm_id: Number(sel.value) });
-                      } catch (err) {
-                        sfx('err');
-                        throw err;
-                      }
-                    }, {
-                      onDone: async (r) => {
-                        if (!r) return;
-                        sfx('ok');
-                        toast('宿舍已分配', 'ok');
+      } else if (key === 'dorm' || key === 'supplies' || key === 'books') {
+        const campusItems = await getCampusItems().catch(() => []);
+        if (campusItems.length > 0 && !String(stu.campus || '').trim()) {
+          const stepLabel = key === 'dorm' ? '分宿舍' : (key === 'supplies' ? '领物资' : '发教材');
+          const cpSel = el('select', { class: 'select', 'aria-label': '选择所属校区' },
+            el('option', { value: '' }, '请选择所属校区…'),
+            ...campusItems.map(cp => el('option', { value: cp.name }, cp.name))
+          );
+          const saveCpBtn = has('student.edit') ? btn('保存校区并继续', {
+            iconName: 'check',
+            onClick: (e) => {
+              const target = e && e.currentTarget;
+              const nextCp = cpSel.value.trim();
+              if (!nextCp) { toast('请先选择所属校区', 'warn'); cpSel.focus(); return; }
+              runAction(target, () => api('/api/student/edit', {
+                id: stu.id,
+                name: stu.name,
+                phone: stu.phone || '',
+                campus: nextCp,
+                class_name: stu.class_name || '',
+              }), {
+                okMsg: `已归属到「${nextCp}」`,
+                onDone: async () => {
+                  invalidateMetaCache('campuses');
+                  invalidateMetaCache('classes');
+                  await refreshDetail();
+                  loadList(false, true);
+                  switchStep(key);
+                },
+              });
+            },
+          }) : null;
+          const prevIdx = steps.findIndex(x => x.key === key) - 1;
+          stepBody.replaceChildren(el('div', { class: 'stack' },
+            el('div', { class: 'notice', role: 'status' },
+              el('span', {}, `该生尚未分配校区，请先选择所属校区后再办理「${stepLabel}」。`)
+            ),
+            has('student.edit')
+              ? el('div', { class: 'row gap-2' }, cpSel, saveCpBtn)
+              : el('p', { class: 'muted' }, '当前账号无编辑学生权限，请先联系接待/管理员分配校区。'),
+            el('div', { class: 'row-between' },
+              prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
+              nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
+            )
+          ));
+          return;
+        }
+        if (key === 'dorm') {
+          stepBody.replaceChildren(skeletonRows(2));
+          let dj;
+          const dormQs = stu.campus ? `?campus=${encodeURIComponent(stu.campus)}` : '?campus=__none__';
+          try { dj = await api('/api/dorms' + dormQs, undefined, 'GET', { silent: true }); }
+          catch (e) { stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message)); return; }
+          const stuCampus = String(stu.campus || '').trim();
+          const avail = (dj.dorms || []).filter(d => !d.bad && d.sex === stu.sex && d.used < d.beds && String(d.campus || '').trim() === stuCampus);
+          const sel = el('select', { class: 'select', 'aria-label': '选择同性空床宿舍' },
+            avail.length
+              ? avail.map(d => el('option', { value: d.id }, `${d.campus ? d.campus + ' · ' : ''}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}）`))
+              : el('option', { value: '' }, `「${stuCampus || '未分校区'}」暂无空的「${stu.sex}」宿舍床位`)
+          );
+          const quickAssign = (btnEl, strategy) => runAction(btnEl, async () => {
+            try {
+              return await api('/api/dorm/quick-assign', { student_id: stu.id, strategy });
+            } catch (e) {
+              sfx('err');
+              throw e;
+            }
+          }, {
+            onDone: async (r) => {
+              if (!r) return;
+              sfx('ok');
+              toast(`已分配：${r.dorm.building} ${r.dorm.floor}层 ${r.dorm.room}`, 'ok');
+              await refreshDetail();
+              loadQueueCounts();
+              loadList(false, true);
+              advanceOrFinish();
+            },
+          });
+          stepBody.replaceChildren(el('div', { class: 'stack' },
+            stuCampus ? el('div', { class: 'muted-sm' }, `仅显示「${stuCampus}」的同性别空床宿舍`) : null,
+            !detail.fee_ok ? el('div', { class: 'notice' }, '提示：该生必缴四项费用尚未齐备。自动分配会跳过未缴齐学生；如确需现场安排，可手动指定宿舍。') : null,
+            detail.dorm
+              ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
+                  el('div', {},
+                    el('strong', { style: 'font-size:1.1rem' }, `已入住：${detail.dorm.campus ? detail.dorm.campus + ' · ' : ''}${detail.dorm.building} ${detail.dorm.floor}层 ${detail.dorm.room}`),
+                    el('div', { class: 'muted num' }, `分配时间 ${fmtDT(detail.dorm.at)} · 经办 ${opText(detail.dorm)}`)
+                  ),
+                  btn('退床重分', {
+                    size: 'sm', variant: 'outline',
+                    onClick: (e) => runAction(e.currentTarget, () => api('/api/dorm/unassign', { student_id: stu.id }), {
+                      onDone: async () => {
                         await refreshDetail();
                         loadQueueCounts();
                         loadList(false, true);
-                        advanceOrFinish();
+                        switchStep('dorm');
                       },
                     }),
                   })
                 )
-              ),
-          el('div', { class: 'row-between' },
-            btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'dorm') - 1].key) }),
-            nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
-          )
-        ));
-      } else if (key === 'supplies') {
-        let sj;
-        try {
-          sj = await api('/api/supply/list', { student_id: stu.id }, undefined, { silent: true });
-        } catch (e) {
-          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载物资失败'));
-          return;
-        }
-        const cat = sj.catalog || [];
-        const recs = new Map((sj.records || []).map(r => [r.item_id, r]));
-        const items = [];
-        stepBody.replaceChildren(el('div', { class: 'stack-sm' },
-          el('div', { class: 'row-between' },
-            el('span', { class: 'muted' }, '点击分段按钮一键切换状态，最后点一次保存即可'),
-            cat.length ? btn('全套一键标记已领', {
-              size: 'sm', variant: 'outline', iconName: 'check-check',
-              onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_ids: [stu.id], all_items: true, status: '已领' }), {
-                onDone: async () => {
-                  sfx('ok');
-                  toast('已全套标记已领', 'ok');
-                  await refreshDetail();
-                  advanceOrFinish();
-                },
-              }),
-            }) : null
-          ),
-          cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-            el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'))),
-            el('tbody', {}, cat.map(it => {
-              const r = recs.get(it.id) || { status: '未领', note: '' };
-              if (r.status === '已还') return el('tr', {}, el('td', {}, it.name), el('td', {}, pill('已还', 'ok')), el('td', { class: 'muted' }, r.note || ''));
-              let st = r.status;
-              const seg = segControl([
-                { value: '已领', label: '已领', tone: 'ok' },
-                { value: '未领', label: '未领' },
-                { value: '缺', label: '缺', tone: 'danger' },
-              ], st, v => { st = v; }, 'seg-sm');
-              const note = el('input', { class: 'input input-sm', value: r.note || '', placeholder: '缺什么可备注' });
-              items.push({ item_id: it.id, get: () => ({ item_id: it.id, status: st, note: note.value.trim() }) });
-              return el('tr', {},
-                el('td', {}, el('div', { class: 'row gap-1' },
-                  el('strong', {}, it.name),
-                  it.stock !== undefined ? pill(
-                    Number(it.stock) <= 0 ? `缺货/余 ${it.stock}` : (it.low_stock ? `低库存 ${it.stock}${it.unit || '件'}` : `余 ${it.stock}${it.unit || '件'}`),
-                    Number(it.stock) <= 0 ? 'danger' : (it.low_stock ? 'warn' : 'neutral')
-                  ) : null
-                )),
-                el('td', {}, seg),
-                el('td', {}, note)
-              );
-            }))
-          )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
-            el('span', { class: 'muted' }, '暂未维护物资目录'),
-            btn('立即添加物资', {
-              size: 'sm', iconName: 'plus',
-              onClick: () => openCatalogBatchDialog('supplies', () => switchStep('supplies')),
-            })
-          ),
-          el('div', { class: 'row-between' },
-            btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'supplies') - 1].key) }),
-            el('div', { class: 'row gap-2' },
-              cat.length ? btn('保存物资并下一步', {
-                iconName: 'check',
-                onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_id: stu.id, items: items.map(x => x.get()) }), {
+              : el('div', { class: 'stack-sm' },
+                  el('div', { class: 'row gap-2' },
+                    btn('同班优先一键秒分', { iconName: 'sparkles', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'class') }),
+                    btn('顺序紧凑一键秒分', { variant: 'outline', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'compact') })
+                  ),
+                  el('div', { class: 'row gap-2' },
+                    sel,
+                    btn('分配到选定宿舍', {
+                      variant: 'outline', disabled: !avail.length,
+                      onClick: (e) => runAction(e.currentTarget, async () => {
+                        try {
+                          return await api('/api/dorm/assign', { student_id: stu.id, dorm_id: Number(sel.value) });
+                        } catch (err) {
+                          sfx('err');
+                          throw err;
+                        }
+                      }, {
+                        onDone: async (r) => {
+                          if (!r) return;
+                          sfx('ok');
+                          toast('宿舍已分配', 'ok');
+                          await refreshDetail();
+                          loadQueueCounts();
+                          loadList(false, true);
+                          advanceOrFinish();
+                        },
+                      }),
+                    })
+                  )
+                ),
+            el('div', { class: 'row-between' },
+              btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'dorm') - 1].key) }),
+              nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+            )
+          ));
+        } else if (key === 'supplies') {
+          let sj;
+          try {
+            sj = await api('/api/supply/list', { student_id: stu.id }, undefined, { silent: true });
+          } catch (e) {
+            stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载物资失败'));
+            return;
+          }
+          const cat = sj.catalog || [];
+          const recs = new Map((sj.records || []).map(r => [r.item_id, r]));
+          const items = [];
+          stepBody.replaceChildren(el('div', { class: 'stack-sm' },
+            el('div', { class: 'row-between' },
+              el('span', { class: 'muted' }, `仅显示「${stu.campus || '未分校区'}」物资，点击分段按钮切换状态后保存`),
+              cat.length ? btn('全套一键标记已领', {
+                size: 'sm', variant: 'outline', iconName: 'check-check',
+                onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_ids: [stu.id], all_items: true, status: '已领' }), {
                   onDone: async () => {
                     sfx('ok');
-                    toast('物资已保存', 'ok');
+                    toast('已全套标记已领', 'ok');
                     await refreshDetail();
                     advanceOrFinish();
                   },
                 }),
-              }) : null,
-              nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
+              }) : null
+            ),
+            cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+              el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'))),
+              el('tbody', {}, cat.map(it => {
+                const r = recs.get(it.id) || { status: '未领', note: '' };
+                if (r.status === '已还') return el('tr', {}, el('td', {}, it.name), el('td', {}, pill('已还', 'ok')), el('td', { class: 'muted' }, r.note || ''));
+                let st = r.status;
+                const seg = segControl([
+                  { value: '已领', label: '已领', tone: 'ok' },
+                  { value: '未领', label: '未领' },
+                  { value: '缺', label: '缺', tone: 'danger' },
+                ], st, v => { st = v; }, 'seg-sm');
+                const note = el('input', { class: 'input input-sm', value: r.note || '', placeholder: '缺什么可备注' });
+                items.push({ item_id: it.id, get: () => ({ item_id: it.id, status: st, note: note.value.trim() }) });
+                return el('tr', {},
+                  el('td', {}, el('div', { class: 'row gap-1' },
+                    el('strong', {}, it.name),
+                    it.stock !== undefined ? pill(
+                      Number(it.stock) <= 0 ? `缺货/余 ${it.stock}` : (it.low_stock ? `低库存 ${it.stock}${it.unit || '件'}` : `余 ${it.stock}${it.unit || '件'}`),
+                      Number(it.stock) <= 0 ? 'danger' : (it.low_stock ? 'warn' : 'neutral')
+                    ) : null
+                  )),
+                  el('td', {}, seg),
+                  el('td', {}, note)
+                );
+              }))
+            )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
+              el('span', { class: 'muted' }, `「${stu.campus || '未分校区'}」暂未维护物资目录`),
+              btn('立即添加物资', {
+                size: 'sm', iconName: 'plus',
+                onClick: () => openCatalogBatchDialog('supplies', () => switchStep('supplies'), { campus: stu.campus || '' }),
+              })
+            ),
+            el('div', { class: 'row-between' },
+              btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'supplies') - 1].key) }),
+              el('div', { class: 'row gap-2' },
+                cat.length ? btn('保存物资并下一步', {
+                  iconName: 'check',
+                  onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_id: stu.id, items: items.map(x => x.get()) }), {
+                    onDone: async () => {
+                      sfx('ok');
+                      toast('物资已保存', 'ok');
+                      await refreshDetail();
+                      advanceOrFinish();
+                    },
+                  }),
+                }) : null,
+                nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
+              )
             )
-          )
-        ));
-      } else if (key === 'books') {
-        let bj;
-        try {
-          bj = await api('/api/book/list', { student_id: stu.id }, undefined, { silent: true });
-        } catch (e) {
-          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载书目失败'));
-          return;
-        }
-        const cat = bj.catalog || [];
-        const counts = new Map((bj.records || []).map(r => [r.book_id, r.count]));
-        const tbody = el('tbody');
-        const renderBooks = () => {
-          tbody.replaceChildren(...cat.map(bk => {
-            const cnt = counts.get(bk.id) || 0;
-            const give = (btnEl, delta) => runAction(btnEl, () => api('/api/book/give', { student_id: stu.id, book_id: bk.id, delta }), {
-              onDone: (r) => {
-                if (!r) return;
-                counts.set(bk.id, r.count);
-                if (r.stock !== undefined) {
-                  bk.stock = r.stock;
-                  bk.low_stock = bk.min_stock > 0 && r.stock <= bk.min_stock;
-                }
-                sfx('ok');
-                renderBooks();
-                refreshDetail();
-              },
-            });
-            return el('tr', {},
-              el('td', {}, el('div', { class: 'row gap-1' },
-                el('strong', {}, bk.name),
-                bk.stock !== undefined ? pill(
-                  Number(bk.stock) <= 0 ? `缺货/余 ${bk.stock}` : (bk.low_stock ? `低库存 ${bk.stock}${bk.unit || '本'}` : `余 ${bk.stock}${bk.unit || '本'}`),
-                  Number(bk.stock) <= 0 ? 'danger' : (bk.low_stock ? 'warn' : 'neutral')
-                ) : null
-              )),
-              el('td', { class: 'num' }, pill(cnt > 0 ? `${cnt} 本` : '未发', cnt > 0 ? 'ok' : 'neutral')),
-              el('td', {}, el('div', { class: 'row gap-1' },
-                btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => give(e.currentTarget, 1) }),
-                cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => give(e.currentTarget, -1) }) : null
-              ))
-            );
-          }));
-        };
-        renderBooks();
-        stepBody.replaceChildren(el('div', { class: 'stack-sm' },
-          el('div', { class: 'row-between' },
-            el('span', { class: 'muted' }, '点击即发即保存，支持全套一键发放'),
-            cat.length ? btn('全套各发 1 本', {
-              size: 'sm', variant: 'outline', iconName: 'check-check',
-              onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 }), {
-                onDone: () => {
-                  cat.forEach(bk => {
-                    counts.set(bk.id, (counts.get(bk.id) || 0) + 1);
-                    if (bk.stock !== undefined) {
-                      bk.stock = Number(bk.stock) - 1;
-                      bk.low_stock = bk.min_stock > 0 && bk.stock <= bk.min_stock;
-                    }
-                  });
+          ));
+        } else if (key === 'books') {
+          let bj;
+          try {
+            bj = await api('/api/book/list', { student_id: stu.id }, undefined, { silent: true });
+          } catch (e) {
+            stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载书目失败'));
+            return;
+          }
+          const cat = bj.catalog || [];
+          const counts = new Map((bj.records || []).map(r => [r.book_id, r.count]));
+          const tbody = el('tbody');
+          const renderBooks = () => {
+            tbody.replaceChildren(...cat.map(bk => {
+              const cnt = counts.get(bk.id) || 0;
+              const give = (btnEl, delta) => runAction(btnEl, () => api('/api/book/give', { student_id: stu.id, book_id: bk.id, delta }), {
+                onDone: (r) => {
+                  if (!r) return;
+                  counts.set(bk.id, r.count);
+                  if (r.stock !== undefined) {
+                    bk.stock = r.stock;
+                    bk.low_stock = bk.min_stock > 0 && r.stock <= bk.min_stock;
+                  }
                   sfx('ok');
-                  toast('已全套发放各 1 本', 'ok');
                   renderBooks();
                   refreshDetail();
                 },
-              }),
-            }) : null
-          ),
-          cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-            el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发'), el('th', {}, '操作'))),
-            tbody
-          )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
-            el('span', { class: 'muted' }, '暂未维护教材书目'),
-            btn('立即添加书目', {
-              size: 'sm', iconName: 'plus',
-              onClick: () => openCatalogBatchDialog('books', () => switchStep('books')),
-            })
-          ),
-          el('div', { class: 'row-between' },
-            btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'books') - 1].key) }),
-            el('div', { class: 'row', style: 'gap:8px' },
-              btn('打印入住回执', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
-              btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
+              });
+              return el('tr', {},
+                el('td', {}, el('div', { class: 'row gap-1' },
+                  el('strong', {}, bk.name),
+                  bk.stock !== undefined ? pill(
+                    Number(bk.stock) <= 0 ? `缺货/余 ${bk.stock}` : (bk.low_stock ? `低库存 ${bk.stock}${bk.unit || '本'}` : `余 ${bk.stock}${bk.unit || '本'}`),
+                    Number(bk.stock) <= 0 ? 'danger' : (bk.low_stock ? 'warn' : 'neutral')
+                  ) : null
+                )),
+                el('td', { class: 'num' }, pill(cnt > 0 ? `${cnt} 本` : '未发', cnt > 0 ? 'ok' : 'neutral')),
+                el('td', {}, el('div', { class: 'row gap-1' },
+                  btn('发一本', { size: 'sm', iconName: 'plus', onClick: (e) => give(e.currentTarget, 1) }),
+                  cnt > 0 ? btn('退一本', { size: 'sm', variant: 'outline', iconName: 'minus', onClick: (e) => give(e.currentTarget, -1) }) : null
+                ))
+              );
+            }));
+          };
+          renderBooks();
+          stepBody.replaceChildren(el('div', { class: 'stack-sm' },
+            el('div', { class: 'row-between' },
+              el('span', { class: 'muted' }, `仅显示「${stu.campus || '未分校区'}」教材，点击即发即保存`),
+              cat.length ? btn('全套各发 1 本', {
+                size: 'sm', variant: 'outline', iconName: 'check-check',
+                onClick: (e) => runAction(e.currentTarget, () => api('/api/book/batch-give', { student_ids: [stu.id], all_books: true, delta: 1 }), {
+                  onDone: () => {
+                    cat.forEach(bk => {
+                      counts.set(bk.id, (counts.get(bk.id) || 0) + 1);
+                      if (bk.stock !== undefined) {
+                        bk.stock = Number(bk.stock) - 1;
+                        bk.low_stock = bk.min_stock > 0 && bk.stock <= bk.min_stock;
+                      }
+                    });
+                    sfx('ok');
+                    toast('已全套发放各 1 本', 'ok');
+                    renderBooks();
+                    refreshDetail();
+                  },
+                }),
+              }) : null
+            ),
+            cat.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
+              el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '已发'), el('th', {}, '操作'))),
+              tbody
+            )) : el('div', { class: 'row gap-2', style: 'padding:10px 0' },
+              el('span', { class: 'muted' }, `「${stu.campus || '未分校区'}」暂未维护教材书目`),
+              btn('立即添加书目', {
+                size: 'sm', iconName: 'plus',
+                onClick: () => openCatalogBatchDialog('books', () => switchStep('books'), { campus: stu.campus || '' }),
+              })
+            ),
+            el('div', { class: 'row-between' },
+              btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'books') - 1].key) }),
+              el('div', { class: 'row', style: 'gap:8px' },
+                btn('打印入住回执', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
+                btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
+              )
             )
-          )
-        ));
+          ));
+        }
       }
     }
 

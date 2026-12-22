@@ -77,11 +77,12 @@ export async function openStudentDrawer(studentId, opts = {}) {
   async function load() {
     const my = ++seq;
     updateNav();
-    let j, presets = [];
+    let j, presets = [], knownCampuses = [];
     try {
-      [j, presets] = await Promise.all([
+      [j, presets, knownCampuses] = await Promise.all([
         api('/api/student/detail', { id: curId }),
         has('fee.record') ? getFeePresets().catch(() => []) : Promise.resolve([]),
+        getCampuses().catch(() => []),
       ]);
     } catch (e) {
       if (my !== seq) return;
@@ -122,7 +123,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
                 el('div', {}, el('div', { class: 'muted' }, '身份证号'), el('div', { class: 'num' }, s.idcard_mask || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')),
                 el('div', {}, el('div', { class: 'muted' }, '性别 / 校区 / 班级'), el('div', {}, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)),
-                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}` : '未分配')),
+                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}` : '未分配')),
                 el('div', {}, el('div', { class: 'muted' }, '报到时间'), el('div', { class: 'num' }, fmtDT(s.checkin_at) || '未报到')),
                 el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`))
               )
@@ -194,14 +195,18 @@ export async function openStudentDrawer(studentId, opts = {}) {
       } else if (activeTab === 'dorm') {
         const hist = j.dorm_history || [];
         const canDorm = has('dorm.assign') && !['离校办理中', '已离校'].includes(s.status);
-        contentWrap.replaceChildren(
+        const missingCampus = !String(s.campus || '').trim() && knownCampuses.length > 0;
+        contentWrap.replaceChildren(...[
+          missingCampus && !j.dorm ? el('div', { class: 'notice', 'data-tone': 'warn' },
+            '该生尚未分配校区，请先点右上角「编辑」选择所属校区后再分宿舍。'
+          ) : null,
           el('div', { class: 'row-between' },
             j.dorm
-              ? el('div', {}, el('strong', { style: 'font-size:1.1rem' }, `${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}`), el('div', { class: 'muted num' }, `入住时间 ${fmtDT(j.dorm.at)} · 经办 ${opText(j.dorm)}`))
+              ? el('div', {}, el('strong', { style: 'font-size:1.1rem' }, `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}`), el('div', { class: 'muted num' }, `入住时间 ${fmtDT(j.dorm.at)} · 经办 ${opText(j.dorm)}`))
               : el('div', { class: 'muted' }, '当前尚未分配宿舍'),
             canDorm ? el('div', { class: 'row', style: 'gap:6px' },
               !j.dorm ? btn('同班优先秒分', {
-                size: 'sm', iconName: 'sparkles',
+                size: 'sm', iconName: 'sparkles', disabled: missingCampus,
                 onClick: (e) => runAction(e.currentTarget, () => api('/api/dorm/quick-assign', { student_id: s.id, strategy: 'class' }), {
                   onDone: (r) => {
                     sfx('ok');
@@ -225,7 +230,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
                   });
                 },
               }),
-              btn('去房态图选择', { size: 'sm', variant: 'outline', onClick: () => { dlg.close(); navigate('#dorm', { assign: s.id }); } })
+              btn('去房态图选择', { size: 'sm', variant: 'outline', onClick: () => { dlg.close(); navigate('#dorm', { assign: s.id, campus: s.campus || '' }); } })
             ) : null
           ),
           el('h3', { class: 'panel-title' }, `住宿 / 调宿历史（${hist.length} 条）`),
@@ -233,17 +238,20 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('span', { class: 'tl-dot', style: h.active ? '' : 'background:var(--muted-foreground)' }),
             el('div', { style: 'flex:1' },
               el('div', { class: 'row-between' },
-                el('strong', {}, h.building ? `${h.building} ${h.floor}层 ${h.room}` : `宿舍#${h.dorm_id}（已删）`),
+                el('strong', {}, h.building ? `${h.campus ? h.campus + ' · ' : ''}${h.building} ${h.floor}层 ${h.room}` : `宿舍#${h.dorm_id}（已删）`),
                 pill(h.active ? '当前在住' : '历史记录', h.active ? 'ok' : 'neutral')
               ),
               el('div', { class: 'muted num' }, `${fmtDT(h.at)} · 经办：${opText(h)}`)
             )
-          ))) : el('p', { class: 'muted' }, '暂无分宿历史')
-        );
+          ))) : el('p', { class: 'muted' }, '暂无分宿历史'),
+        ].filter(Boolean));
       } else if (activeTab === 'gear') {
         const canSup = has('supply.record');
         const canBook = has('book.give');
+        const stuCampus = String(s.campus || '').trim();
+        const isOtherCampus = (rc) => rc !== undefined && String(rc || '').trim() !== stuCampus;
         contentWrap.replaceChildren(
+          el('div', { class: 'muted-sm' }, `当前显示「${stuCampus || '未分校区'}」的物资与教材目录（跨校区历史记录将标出原校区便于纠偏）`),
           el('div', { class: 'row-between' },
             el('h3', { class: 'panel-title' }, '物资领取'),
             canSup ? btn('全套一键已领', {
@@ -265,6 +273,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('tbody', {}, j.supplies.map(x => el('tr', {},
               el('td', {},
                 el('span', {}, x.name),
+                isOtherCampus(x.campus) ? el('span', { style: 'margin-left:6px' }, pill(x.campus || '未归属', 'warn')) : null,
                 x.archived ? el('span', { class: 'muted' }, '（归档）') : null,
                 x.stock !== undefined ? el('span', { class: 'muted fs-xs num', style: 'margin-left:6px' }, `库存 ${x.stock}${x.unit || ''}`) : null
               ),
@@ -277,6 +286,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
                   studentId: s.id,
                   studentName: s.name,
                   item: x,
+                  campus: x.campus !== undefined ? x.campus : stuCampus,
                   currentStatus: x.status,
                   currentNote: x.note || '',
                   onSaved: () => { load(); if (opts.onChanged) opts.onChanged(); },
@@ -306,6 +316,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('tbody', {}, j.books.map(b => el('tr', {},
               el('td', {},
                 el('span', {}, b.name),
+                isOtherCampus(b.campus) ? el('span', { style: 'margin-left:6px' }, pill(b.campus || '未归属', 'warn')) : null,
                 b.stock !== undefined ? el('span', { class: 'muted fs-xs num', style: 'margin-left:6px' }, `库存 ${b.stock}${b.unit || ''}`) : null
               ),
               el('td', { class: 'num' }, pill(`${b.count} 本`, b.count > 0 ? 'ok' : 'neutral')),
@@ -317,6 +328,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
                   studentId: s.id,
                   studentName: s.name,
                   book: b,
+                  campus: b.campus !== undefined ? b.campus : stuCampus,
                   currentCount: b.count,
                   onSaved: () => { load(); if (opts.onChanged) opts.onChanged(); },
                 }),

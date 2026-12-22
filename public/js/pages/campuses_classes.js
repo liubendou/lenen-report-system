@@ -1,6 +1,6 @@
 // 校区与班级管理工作台：校区/班级 CRUD（改名级联）+ 粘性批量分学生面板
 import {
-  api, state, has, statusTone,
+  api, state, has, statusTone, navigate,
   getCampusItems, getClassItems, invalidateMetaCache,
   getHashParams, setHashParams, onDataChange,
 } from '../api.js';
@@ -324,21 +324,40 @@ export async function campusesClasses(m) {
             pill(`${cp.student_count} 人`, cp.student_count ? 'ok' : 'neutral')
           )
         ),
+        el('div', { class: 'row gap-1' },
+          pill(`${cp.dorm_count || 0} 间宿舍`, 'neutral'),
+          pill(`${cp.supply_count || 0} 项物资`, 'neutral'),
+          pill(`${cp.book_count || 0} 本教材`, 'neutral')
+        ),
         cp.note ? el('div', { class: 'cc-card-meta' }, cp.note) : null,
-        canEdit ? el('div', { class: 'cc-card-ops' },
-          btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openCampusModal(cp) }),
-          btn('删除', {
+        (has(['dorm.assign', 'dorm.manage']) || has('supply.record') || has('book.give') || canEdit) ? el('div', { class: 'cc-card-ops' },
+          has(['dorm.assign', 'dorm.manage']) ? btn('宿舍', { size: 'sm', variant: 'outline', iconName: 'bed-double', onClick: () => navigate('#dorm', { campus: cp.name }) }) : null,
+          has('supply.record') ? btn('物资', { size: 'sm', variant: 'outline', iconName: 'package', onClick: () => navigate('#supplies', { campus: cp.name }) }) : null,
+          has('book.give') ? btn('教材', { size: 'sm', variant: 'outline', iconName: 'book-open', onClick: () => navigate('#books', { campus: cp.name }) }) : null,
+          canEdit ? btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openCampusModal(cp) }) : null,
+          canEdit ? btn('删除', {
             size: 'sm', variant: 'destructive-outline', iconName: 'trash',
             onClick: async (e) => {
               const target = e && e.currentTarget;
-              const hasStu = cp.student_count > 0;
-              const msg = hasStu
-                ? `「${cp.name}」下仍有 ${cp.student_count} 名学生。确认删除后，这些学生的校区将被清空为「未分校区」，其下班级将变为「未绑定校区」。`
-                : `确定删除校区「${cp.name}」吗？其下班级将变为「未绑定校区」。`;
-              const ok = await askConfirm('删除校区？', msg, { danger: true, ok: hasStu ? '清空归属并删除' : '确认删除' });
+              const stuN = Number(cp.student_count) || 0;
+              const clsN = Number(cp.class_count) || 0;
+              const dormN = Number(cp.dorm_count) || 0;
+              const supN = Number(cp.supply_count) || 0;
+              const bkN = Number(cp.book_count) || 0;
+              const hasRefs = stuN > 0 || dormN > 0 || supN > 0 || bkN > 0;
+              const parts = [];
+              if (stuN > 0) parts.push(`${stuN} 名学生`);
+              if (clsN > 0) parts.push(`${clsN} 个班级`);
+              if (dormN > 0) parts.push(`${dormN} 间宿舍`);
+              if (supN > 0) parts.push(`${supN} 项物资`);
+              if (bkN > 0) parts.push(`${bkN} 本教材`);
+              const msg = parts.length
+                ? `「${cp.name}」当前关联：${parts.join('、')}。确认删除后，关联学生/宿舍/物资/教材的校区归属将被清空为「未归属」，班级将变为「未绑定校区」（如与已有未归属记录重名将被安全拦截）。`
+                : `确定删除校区「${cp.name}」吗？`;
+              const ok = await askConfirm('删除校区？', msg, { danger: true, ok: hasRefs ? '清空归属并删除' : '确认删除' });
               if (!ok) return;
-              const r = await runAction(target, () => api('/api/campuses/delete', { id: cp.id, force_clear: hasStu }), {
-                okMsg: hasStu ? `已删除校区并清空 ${cp.student_count} 名学生的校区归属` : '校区已删除',
+              const r = await runAction(target, () => api('/api/campuses/delete', { id: cp.id, force_clear: hasRefs }), {
+                okMsg: hasRefs ? '已删除校区并清空关联归属' : '校区已删除',
               });
               if (r === undefined) return;
               if (selectedCampusId === String(cp.id)) selectedCampusId = '';
@@ -346,7 +365,7 @@ export async function campusesClasses(m) {
               invalidateMetaCache('classes');
               await loadMeta(true);
             },
-          })
+          }) : null
         ) : null
       )),
       unboundClsCnt > 0 ? el('button', {

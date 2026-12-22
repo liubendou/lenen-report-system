@@ -1,5 +1,8 @@
 // 物资登记与教材发书：库存看板 + 出入库调整 + 误操作修正全链路 + 出入库流水台账与撤销修正
-import { api, state, has, fmtDT, statusTone, downloadFile, onDataChange } from '../api.js';
+import {
+  api, state, has, fmtDT, statusTone, downloadFile,
+  getCampusItems, getHashParams, setHashParams, invalidateMetaCache, onDataChange,
+} from '../api.js';
 import { icon } from '../icons.js';
 import {
   el, btn, pill, pageHeader, emptyState, askConfirm, openDialog, toast,
@@ -29,15 +32,19 @@ function stockBadge(item) {
   return null;
 }
 
-function buildStockTile({ kind, item, canWrite, onSaved, onDelete, metaNode, progressBar }) {
+function buildStockTile({ kind, item, canWrite, showCampusBadge = false, editCampusOpts = {}, onSaved, onDelete, metaNode, progressBar }) {
   const st = Number(item.stock) || 0;
   const unit = item.unit || (kind === 'book' ? '本' : '件');
   const cls = ['stock-tile', st <= 0 ? 'is-empty' : (item.low_stock ? 'is-low' : '')].filter(Boolean).join(' ');
   const badge = stockBadge(item);
+  const cp = String(item.campus || '').trim();
 
   return el('article', { class: cls },
     el('div', { class: 'row-between gap-1', style: 'align-items:flex-start;flex-wrap:nowrap' },
-      el('strong', { style: 'font-size:var(--text-sm);word-break:break-word' }, item.name),
+      el('div', { class: 'stack-sm', style: 'gap:3px;min-width:0' },
+        el('strong', { style: 'font-size:var(--text-sm);word-break:break-word' }, item.name),
+        showCampusBadge ? el('div', { class: 'row gap-1' }, cp ? pill(cp, 'info') : pill('未归属', 'neutral')) : null
+      ),
       el('div', { class: 'row gap-1', style: 'flex-shrink:0;flex-wrap:nowrap;align-items:center' },
         badge,
         canWrite ? el('button', {
@@ -67,18 +74,21 @@ function buildStockTile({ kind, item, canWrite, onSaved, onDelete, metaNode, pro
       }),
       btn('编辑', {
         size: 'sm', variant: 'ghost',
-        onClick: () => openCatalogEditDialog(kind, item, onSaved, (it) => openStockAdjustDialog({ kind, item: it, defaultMode: 'in', onSaved })),
+        onClick: () => openCatalogEditDialog(kind, item, onSaved, (it) => openStockAdjustDialog({ kind, item: it, defaultMode: 'in', onSaved }), editCampusOpts),
       })
     ) : null
   );
 }
 
 /* ---- 共享出入库流水台账视图 ---- */
-function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onReverted }) {
+function createInventoryLogsPanel({ defaultKind, initialCampus = '', getCampusNames, getOwnCatalog, canExport, onReverted }) {
   const root = el('section', { class: 'panel stack-sm' });
   const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
 
+  const cpSel = el('select', { class: 'select select-sm', 'aria-label': '按校区筛选' },
+    el('option', { value: '' }, '全部校区')
+  );
   const kindSel = el('select', { class: 'select select-sm', 'aria-label': '按品类筛选' },
     el('option', { value: 'supply', selected: defaultKind === 'supply' }, '物资'),
     el('option', { value: 'book', selected: defaultKind === 'book' }, '教材'),
@@ -96,6 +106,17 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
   let seq = 0;
   let timer = null;
   let allRows = [];
+  let pendingCampus = initialCampus || '';
+
+  function syncCampusOptions(forceVal) {
+    const names = (getCampusNames && getCampusNames()) || [];
+    const prev = forceVal !== undefined ? forceVal : (pendingCampus || cpSel.value);
+    pendingCampus = '';
+    const extra = [['__none__', '未归属']];
+    fillSelect(cpSel, '全部校区', names, extra);
+    if (prev && [...cpSel.options].some(o => o.value === prev)) cpSel.value = prev;
+    else cpSel.value = '';
+  }
 
   function canWriteKind(k) {
     return k === 'book' ? has('book.give') : has('supply.record');
@@ -103,14 +124,24 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
 
   function syncItemOptions() {
     const prev = itemSel.value;
+    const showCp = !cpSel.value;
     if (kindSel.value === defaultKind) {
       const cat = getOwnCatalog() || [];
-      fillSelect(itemSel, '全部品项', cat.map(x => [String(x.id), x.name]));
+      fillSelect(itemSel, '全部品项', cat.map(x => {
+        const cp = String(x.campus || '').trim();
+        return [String(x.id), showCp && cp ? `${x.name}（${cp}）` : x.name];
+      }));
     } else {
       const seen = new Map();
       for (const r of allRows) {
         const key = String(r.item_id);
-        if (!seen.has(key)) seen.set(key, `${r.item_name || ('#' + r.item_id)}${kindSel.value === '' ? `（${r.kind === 'book' ? '教材' : '物资'}）` : ''}`);
+        if (!seen.has(key)) {
+          const cp = String(r.campus || '').trim();
+          const tags = [];
+          if (showCp && cp) tags.push(cp);
+          if (kindSel.value === '') tags.push(r.kind === 'book' ? '教材' : '物资');
+          seen.set(key, `${r.item_name || ('#' + r.item_id)}${tags.length ? `（${tags.join('·')}）` : ''}`);
+        }
       }
       fillSelect(itemSel, '全部品项', [...seen.entries()]);
     }
@@ -119,6 +150,7 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
 
   function buildQs(format = '') {
     const qs = new URLSearchParams();
+    if (cpSel.value) qs.set('campus', cpSel.value);
     if (kindSel.value) qs.set('kind', kindSel.value);
     if (itemSel.value) qs.set('item_id', itemSel.value);
     if (actSel.value) qs.set('action', actSel.value);
@@ -185,7 +217,17 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
         key: 'kind', label: '品类', sortable: true, class: 'nowrap',
         render: r => pill(r.kind === 'book' ? '教材' : '物资', r.kind === 'book' ? 'info' : 'neutral'),
       },
-      { key: 'item_name', label: '品项', sortable: true, class: 'nowrap', render: r => el('strong', {}, r.item_name || `#${r.item_id}`) },
+      {
+        key: 'item_name', label: '品项', sortable: true, class: 'nowrap',
+        render: r => {
+          const cp = String(r.campus || '').trim();
+          const title = `${r.item_name || '#' + r.item_id}${cp ? ` · ${cp}` : ''}`;
+          return el('div', { style: 'line-height:1.25', title },
+            el('strong', {}, r.item_name || `#${r.item_id}`),
+            cp ? el('div', { class: 'muted-sm', style: 'font-size:11.5px' }, cp) : null
+          );
+        },
+      },
       {
         key: 'action', label: '动作', sortable: true, class: 'nowrap',
         render: r => pill(r.action, invActionTone(r.action)),
@@ -263,6 +305,7 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
     }
   }
 
+  cpSel.addEventListener('change', () => { itemSel.value = ''; load(false); });
   kindSel.addEventListener('change', () => { itemSel.value = ''; load(false); });
   [itemSel, actSel, fromInp, toInp].forEach(c => c.addEventListener('change', () => load(false)));
   kwInp.addEventListener('input', () => {
@@ -273,6 +316,7 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
   const resetBtn = btn('重置', {
     size: 'sm', variant: 'ghost', className: 'btn-reset',
     onClick: () => {
+      cpSel.value = '';
       kindSel.value = defaultKind;
       itemSel.value = '';
       actSel.value = '';
@@ -287,7 +331,7 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
     el('div', { class: 'panel-head', style: 'margin-bottom:4px' },
       el('div', {},
         el('h2', { class: 'panel-title' }, '出入库与误操作修正流水'),
-        el('p', { class: 'panel-sub' }, '全部库存变动仅追加不可物理删除；支持按流水一键反向撤销修正')
+        el('p', { class: 'panel-sub' }, '全部库存变动仅追加不可物理删除；支持按校区筛选与按流水一键反向撤销修正')
       ),
       el('div', { class: 'row gap-1' },
         canExport ? btn('导出 Excel', {
@@ -303,7 +347,7 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
     ),
     truncHost,
     el('div', { class: 'filter-bar' },
-      kindSel, itemSel, actSel, fromInp, el('span', { class: 'muted' }, '至'), toInp, kwInp, resetBtn, densityButton(), countMeta
+      cpSel, kindSel, itemSel, actSel, fromInp, el('span', { class: 'muted' }, '至'), toInp, kwInp, resetBtn, densityButton(), countMeta
     ),
     dt.el
   );
@@ -312,13 +356,37 @@ function createInventoryLogsPanel({ defaultKind, getOwnCatalog, canExport, onRev
     el: root,
     load,
     syncItemOptions,
+    syncCampusOptions,
     dispose: () => clearTimeout(timer),
   };
 }
 
+function buildCampusPillsBar({ host, campusItems, unassignedCount, activeCampus, onSelect }) {
+  const names = (campusItems || []).map(c => c.name).filter(Boolean);
+  if (activeCampus && activeCampus !== '__none__' && !names.includes(activeCampus)) {
+    names.push(activeCampus);
+  }
+  if (!names.length && !unassignedCount && activeCampus !== '__none__') {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  host.hidden = false;
+  const pills = [
+    { key: '', label: '全部校区' },
+    ...names.map(nm => ({ key: nm, label: nm })),
+  ];
+  if (unassignedCount > 0 || activeCampus === '__none__') {
+    pills.push({ key: '__none__', label: '未归属', tone: 'warn', count: unassignedCount > 0 ? unassignedCount : undefined });
+  }
+  host.replaceChildren(quickPillsBar(pills, activeCampus, onSelect));
+}
+
 export async function supplies(m) {
+  const hp = getHashParams();
   const canWrite = has('supply.record');
   const canExport = has('report.export');
+  const campusBarHost = el('div');
   const catWrap = el('div');
   const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
   const editor = el('div', { hidden: true });
@@ -335,19 +403,48 @@ export async function supplies(m) {
   const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
 
   let activeTab = 'stock'; // stock | logs
+  let activeCampus = hp.get('campus') || '';
+  let campusItems = [];
+  let unassignedCount = 0;
   let catalog = [];
   let allStudents = [];
   let supQuick = 'all';
   let currentSid = null;
   let seq = 0;
 
+  const currentCampusParam = () => (activeCampus === '__none__' ? '' : activeCampus);
+  const currentCampusLabel = () => (activeCampus === '__none__' ? '未归属校区' : activeCampus);
+
   const logsPanel = createInventoryLogsPanel({
     defaultKind: 'supply',
+    initialCampus: activeCampus,
+    getCampusNames: () => campusItems.map(c => c.name).filter(Boolean),
     getOwnCatalog: () => catalog,
     canExport,
     onReverted: () => loadAll(true),
   });
   logsWrap.append(logsPanel.el);
+
+  function renderCampusBar() {
+    buildCampusPillsBar({
+      host: campusBarHost,
+      campusItems,
+      unassignedCount,
+      activeCampus,
+      onSelect: (next) => {
+        if (next === activeCampus) return;
+        activeCampus = next;
+        currentSid = null;
+        editor.replaceChildren();
+        editor.hidden = true;
+        itemSel.value = '';
+        setHashParams({ campus: activeCampus });
+        logsPanel.syncCampusOptions(activeCampus);
+        loadAll(false);
+        if (activeTab === 'logs') logsPanel.load(false);
+      },
+    });
+  }
 
   async function refreshAllAfterGear() {
     await loadAll(true);
@@ -407,7 +504,10 @@ export async function supplies(m) {
       {
         label: '批量改状态 / 误操作撤回', iconName: 'rotate-ccw', variant: 'outline',
         onClick: (ids, _, clr) => openBatchSupplyFixDialog({
-          studentIds: ids, catalog, onSaved: () => { clr(); loadAll(true); },
+          studentIds: ids,
+          catalog,
+          campus: activeCampus === '__none__' ? '' : (activeCampus || undefined),
+          onSaved: () => { clr(); loadAll(true); },
         }),
       },
     ] : [],
@@ -474,9 +574,12 @@ export async function supplies(m) {
     quickInBtn.disabled = !catalog.length;
     if (!catalog.length) {
       catWrap.hidden = false;
+      const emptyMsg = activeCampus
+        ? `「${currentCampusLabel()}」暂未建立物资目录，点上方「新建 / 批量添加」即可创建。`
+        : '暂未维护物资目录，请先添加物资项并设置初始库存。';
       catWrap.replaceChildren(el('div', { class: 'row gap-2' },
-        el('span', { class: 'muted' }, '暂未维护物资目录，请先添加物资项并设置初始库存。'),
-        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear) }) : null
+        el('span', { class: 'muted' }, emptyMsg),
+        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear, { campus: currentCampusParam() }) }) : null
       ));
       stripWrap.replaceChildren();
       return;
@@ -484,16 +587,31 @@ export async function supplies(m) {
     catWrap.hidden = true;
     catWrap.replaceChildren();
     stripWrap.replaceChildren(...catalog.map(it => {
-      const tot = Math.max(1, (it.got || 0) + (it.lack || 0) + (it.unissued || 0));
-      const pct = Math.round(((it.got || 0) / tot) * 100);
+      const itCampus = String(it.campus || '');
+      const got = Number(it.got) || 0;
+      const lack = Number(it.lack) || 0;
+      let unissued = Number(it.unissued) || 0;
+      if (!activeCampus) {
+        const sameCampusActive = allStudents.filter(
+          st => String(st.campus || '') === itCampus && st.status !== '已离校'
+        );
+        const activeGot = sameCampusActive.filter(st => st.items && st.items[it.id] && st.items[it.id].status === '已领').length;
+        const activeLack = sameCampusActive.filter(st => st.items && st.items[it.id] && st.items[it.id].status === '缺').length;
+        const activeRet = sameCampusActive.filter(st => st.items && st.items[it.id] && st.items[it.id].status === '已还').length;
+        unissued = Math.max(0, sameCampusActive.length - activeGot - activeLack - activeRet);
+      }
+      const denom = got + lack + unissued;
+      const pct = denom > 0 ? Math.round((got / denom) * 100) : 0;
       return buildStockTile({
         kind: 'supply',
         item: it,
         canWrite,
+        showCampusBadge: !activeCampus && (campusItems.length > 0 || unassignedCount > 0),
+        editCampusOpts: { campus: currentCampusParam() },
         onSaved: refreshAllAfterGear,
         onDelete: handleDeleteCatalog,
         progressBar: el('div', { class: 'bar-track', title: `发放进度 ${pct}%` }, el('div', { class: 'bar-fill', style: `width:${pct}%` })),
-        metaNode: el('div', { class: 'stock-meta' }, `已领 ${it.got || 0} · 缺 ${it.lack || 0} · 未领 ${it.unissued || 0}（${pct}%）`),
+        metaNode: el('div', { class: 'stock-meta' }, `已领 ${got} · 缺 ${lack} · 未领 ${unissued}（${pct}%）`),
       });
     }));
   }
@@ -618,7 +736,7 @@ export async function supplies(m) {
         el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'), el('th', {}, '修正'))),
         el('tbody', {}, rows)
       )) : emptyState('package', '请先添加物资目录', '添加物资项后即可在此为该学生勾选领取状态',
-        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear) }) : null
+        canWrite ? btn('立即添加物资', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear, { campus: s.campus || (activeCampus === '__none__' ? '' : activeCampus) }) }) : null
       )
     );
     editor.hidden = false;
@@ -630,14 +748,29 @@ export async function supplies(m) {
   async function loadAll(silent = false) {
     const my = ++seq;
     try {
-      const j = await api('/api/supplies/overview', undefined, 'GET', { silent });
+      const qs = activeCampus ? `?campus=${encodeURIComponent(activeCampus)}` : '';
+      const [j, cps] = await Promise.all([
+        api('/api/supplies/overview' + qs, undefined, 'GET', { silent }),
+        getCampusItems(true).catch(() => campusItems),
+      ]);
       if (my !== seq) return;
+      campusItems = cps || [];
       catalog = j.catalog || [];
       allStudents = j.students || [];
+      if (typeof j.unassigned_count === 'number') {
+        unassignedCount = j.unassigned_count;
+      } else if (!activeCampus) {
+        unassignedCount = catalog.filter(x => !x.campus).length;
+      }
+      renderCampusBar();
+      logsPanel.syncCampusOptions(activeCampus);
       const tn = truncatedNotice(j);
       truncHost.replaceChildren(...(tn ? [tn] : []));
       renderCatalogAndStrip();
-      fillSelect(itemSel, '全部物资项', catalog.map(x => [String(x.id), x.name]));
+      fillSelect(itemSel, '全部物资项', catalog.map(x => {
+        const cp = String(x.campus || '').trim();
+        return [String(x.id), !activeCampus && cp ? `${x.name}（${cp}）` : x.name];
+      }));
       fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
       renderPills();
       renderTable(false);
@@ -669,19 +802,21 @@ export async function supplies(m) {
       e.preventDefault();
       const names = parseCatalogNames(nameInp.value);
       if (!names.length) {
-        openCatalogBatchDialog('supply', refreshAllAfterGear);
+        openCatalogBatchDialog('supply', refreshAllAfterGear, { campus: currentCampusParam() });
         return;
       }
+      const cp = currentCampusParam();
       const r = await runAction(addSubmitBtn, () => (
         names.length === 1
-          ? api('/api/supplies/catalog', { name: names[0] })
-          : api('/api/supplies/catalog', { names })
+          ? api('/api/supplies/catalog', { name: names[0], campus: cp })
+          : api('/api/supplies/catalog', { names, campus: cp })
       ), {
         okMsg: (ret) => (names.length === 1
           ? (ret.restored ? '已恢复归档物资' : '已添加物资')
           : `已新增 ${ret.added || 0} 项物资` + (ret.skipped ? `（跳过重复 ${ret.skipped} 项）` : '')),
       });
       if (r === undefined) return;
+      invalidateMetaCache('campuses');
       nameInp.value = '';
       await refreshAllAfterGear();
     },
@@ -720,7 +855,7 @@ export async function supplies(m) {
         ),
         canWrite ? el('div', { class: 'row gap-1' },
           quickInBtn,
-          btn('新建 / 批量添加', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear) })
+          btn('新建 / 批量添加', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('supply', refreshAllAfterGear, { campus: currentCampusParam() }) })
         ) : null
       ),
       catWrap,
@@ -737,19 +872,26 @@ export async function supplies(m) {
   );
 
   m.append(
-    pageHeader('物资登记', '支持库存预警看板、出入库盘点、单人/批量误操作修正与流水撤销；离校仅需收回「已领」物资', [
+    pageHeader('物资登记', '按校区独立管理物资库存与发放；支持预警看板、出入库盘点、误操作修正与流水撤销', [
       tabSeg,
-      canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/supplies/overview?format=xlsx', '物资领取明细.xlsx').catch(e => toast(e.message, 'err')) }) : null,
+      canExport ? btn('导出 Excel', {
+        variant: 'outline', iconName: 'download',
+        onClick: () => {
+          const qs = activeCampus ? `?format=xlsx&campus=${encodeURIComponent(activeCampus)}` : '?format=xlsx';
+          downloadFile('/api/supplies/overview' + qs, '物资领取明细.xlsx').catch(e => toast(e.message, 'err'));
+        },
+      }) : null,
     ].filter(Boolean)),
-    overviewWrap,
-    logsWrap
+    el('div', { class: 'stack' }, campusBarHost, overviewWrap, logsWrap)
   );
   await loadAll(false);
 }
 
 export async function books(m) {
+  const hp = getHashParams();
   const canWrite = has('book.give');
   const canExport = has('report.export');
+  const campusBarHost = el('div');
   const catWrap = el('div');
   const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
   const editor = el('div', { hidden: true });
@@ -766,19 +908,48 @@ export async function books(m) {
   const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
 
   let activeTab = 'stock'; // stock | logs
+  let activeCampus = hp.get('campus') || '';
+  let campusItems = [];
+  let unassignedCount = 0;
   let catalog = [];
   let allStudents = [];
   let bkQuick = 'all';
   let currentSid = null;
   let seq = 0;
 
+  const currentCampusParam = () => (activeCampus === '__none__' ? '' : activeCampus);
+  const currentCampusLabel = () => (activeCampus === '__none__' ? '未归属校区' : activeCampus);
+
   const logsPanel = createInventoryLogsPanel({
     defaultKind: 'book',
+    initialCampus: activeCampus,
+    getCampusNames: () => campusItems.map(c => c.name).filter(Boolean),
     getOwnCatalog: () => catalog,
     canExport,
     onReverted: () => loadAll(true),
   });
   logsWrap.append(logsPanel.el);
+
+  function renderCampusBar() {
+    buildCampusPillsBar({
+      host: campusBarHost,
+      campusItems,
+      unassignedCount,
+      activeCampus,
+      onSelect: (next) => {
+        if (next === activeCampus) return;
+        activeCampus = next;
+        currentSid = null;
+        editor.replaceChildren();
+        editor.hidden = true;
+        bookSel.value = '';
+        setHashParams({ campus: activeCampus });
+        logsPanel.syncCampusOptions(activeCampus);
+        loadAll(false);
+        if (activeTab === 'logs') logsPanel.load(false);
+      },
+    });
+  }
 
   async function refreshAllAfterBook() {
     await loadAll(true);
@@ -884,9 +1055,12 @@ export async function books(m) {
     quickInBtn.disabled = !catalog.length;
     if (!catalog.length) {
       catWrap.hidden = false;
+      const emptyMsg = activeCampus
+        ? `「${currentCampusLabel()}」暂未建立教材书目，点上方「新建 / 批量添加」即可创建。`
+        : '暂未维护教材书目，请先添加书目并设置初始库存。';
       catWrap.replaceChildren(el('div', { class: 'row gap-2' },
-        el('span', { class: 'muted' }, '暂未维护教材书目，请先添加书目并设置初始库存。'),
-        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook) }) : null
+        el('span', { class: 'muted' }, emptyMsg),
+        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook, { campus: currentCampusParam() }) }) : null
       ));
       stripWrap.replaceChildren();
       return;
@@ -897,6 +1071,8 @@ export async function books(m) {
       kind: 'book',
       item: bk,
       canWrite,
+      showCampusBadge: !activeCampus && (campusItems.length > 0 || unassignedCount > 0),
+      editCampusOpts: { campus: currentCampusParam() },
       onSaved: refreshAllAfterBook,
       onDelete: handleDeleteCatalog,
       metaNode: el('div', { class: 'stock-meta' }, `累计已发 ${bk.total_count || 0} ${bk.unit || '本'} · 已领 ${bk.student_count || 0} 人`),
@@ -1012,7 +1188,7 @@ export async function books(m) {
         )
       ),
       catalog.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '数量'), el('th', {}, '操作'))), tbody)) : emptyState('book-open', '请先添加书目', '添加教材书目后即可在此给学生发书',
-        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook) }) : null
+        canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook, { campus: s.campus || (activeCampus === '__none__' ? '' : activeCampus) }) }) : null
       )
     );
     editor.hidden = false;
@@ -1024,14 +1200,29 @@ export async function books(m) {
   async function loadAll(silent = false) {
     const my = ++seq;
     try {
-      const j = await api('/api/books/overview', undefined, 'GET', { silent });
+      const qs = activeCampus ? `?campus=${encodeURIComponent(activeCampus)}` : '';
+      const [j, cps] = await Promise.all([
+        api('/api/books/overview' + qs, undefined, 'GET', { silent }),
+        getCampusItems(true).catch(() => campusItems),
+      ]);
       if (my !== seq) return;
+      campusItems = cps || [];
       catalog = j.catalog || [];
       allStudents = j.students || [];
+      if (typeof j.unassigned_count === 'number') {
+        unassignedCount = j.unassigned_count;
+      } else if (!activeCampus) {
+        unassignedCount = catalog.filter(x => !x.campus).length;
+      }
+      renderCampusBar();
+      logsPanel.syncCampusOptions(activeCampus);
       const tn = truncatedNotice(j);
       truncHost.replaceChildren(...(tn ? [tn] : []));
       renderCatalogAndStrip();
-      fillSelect(bookSel, '全部书目', catalog.map(x => [String(x.id), x.name]));
+      fillSelect(bookSel, '全部书目', catalog.map(x => {
+        const cp = String(x.campus || '').trim();
+        return [String(x.id), !activeCampus && cp ? `${x.name}（${cp}）` : x.name];
+      }));
       fillSelect(clsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
       renderPills();
       renderTable(false);
@@ -1063,19 +1254,21 @@ export async function books(m) {
       e.preventDefault();
       const names = parseCatalogNames(nameInp.value);
       if (!names.length) {
-        openCatalogBatchDialog('book', refreshAllAfterBook);
+        openCatalogBatchDialog('book', refreshAllAfterBook, { campus: currentCampusParam() });
         return;
       }
+      const cp = currentCampusParam();
       const r = await runAction(addSubmitBtn, () => (
         names.length === 1
-          ? api('/api/books/catalog', { name: names[0] })
-          : api('/api/books/catalog', { names })
+          ? api('/api/books/catalog', { name: names[0], campus: cp })
+          : api('/api/books/catalog', { names, campus: cp })
       ), {
         okMsg: (ret) => (names.length === 1
           ? (ret.restored ? '已恢复归档书目' : '已添加书目')
           : `已新增 ${ret.added || 0} 本书目` + (ret.skipped ? `（跳过重复 ${ret.skipped} 项）` : '')),
       });
       if (r === undefined) return;
+      invalidateMetaCache('campuses');
       nameInp.value = '';
       await refreshAllAfterBook();
     },
@@ -1114,7 +1307,7 @@ export async function books(m) {
         ),
         canWrite ? el('div', { class: 'row gap-1' },
           quickInBtn,
-          btn('新建 / 批量添加', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook) })
+          btn('新建 / 批量添加', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook, { campus: currentCampusParam() }) })
         ) : null
       ),
       catWrap,
@@ -1131,12 +1324,17 @@ export async function books(m) {
   );
 
   m.append(
-    pageHeader('教材发书', '支持库存预警看板、出入库盘点、发一本局部更新、改数量修正与流水撤销', [
+    pageHeader('教材发书', '按校区独立管理教材库存与发放；支持预警看板、出入库盘点、改数量修正与流水撤销', [
       tabSeg,
-      canExport ? btn('导出 Excel', { variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/books/overview?format=xlsx', '教材发放明细.xlsx').catch(e => toast(e.message, 'err')) }) : null,
+      canExport ? btn('导出 Excel', {
+        variant: 'outline', iconName: 'download',
+        onClick: () => {
+          const qs = activeCampus ? `?format=xlsx&campus=${encodeURIComponent(activeCampus)}` : '?format=xlsx';
+          downloadFile('/api/books/overview' + qs, '教材发放明细.xlsx').catch(e => toast(e.message, 'err'));
+        },
+      }) : null,
     ].filter(Boolean)),
-    overviewWrap,
-    logsWrap
+    el('div', { class: 'stack' }, campusBarHost, overviewWrap, logsWrap)
   );
   await loadAll(false);
 }

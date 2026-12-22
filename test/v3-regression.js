@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=33
+    // 1. 静态资源自动注入 ?v=34
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=33 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=33') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=34 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=34') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=33', mainJs.status === 200 && mainJs.text.includes("api.js?v=33"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=34', mainJs.status === 200 && mainJs.text.includes("api.js?v=34"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -287,13 +287,27 @@ function openSse(cookie) {
     const colMap = { name: 0, idcard: 1, phone: 2, class_name: 3 };
     const dryImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, dup_mode: 'update', dry_run: true });
     ok('学生导入 dry_run 不写入新学生', dryImp.status === 200 && (await adm.call('GET', '/api/students?q=' + encodeURIComponent('新同学'))).j.students.length === 0);
+    // 先验证在宿学生导入更换校区会被拦截（防跨校区孤儿在宿数据）
+    const blkImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, default_campus: '石家庄总校', dup_mode: 'update' });
+    const detABlk = (await adm.call('POST', '/api/student/detail', { id: sA })).j.student;
+    ok('v3.4 在宿学生导入更换校区被记入 errors 且不篡改原校区',
+      blkImp.status === 200 && Array.isArray(blkImp.j.errors) && blkImp.j.errors.some(e => String(e.msg || e.reason || e).includes('未退床')) && (detABlk.campus || '') === '',
+      JSON.stringify({ errors: blkImp.j.errors, campus: detABlk.campus }));
+    // 清理上一轮已导入的「新同学」，再给 sA 退床后重新完整测试导入更新与批量分校区
+    for (const nid of (blkImp.j.importedIds || [])) {
+      await adm.call('POST', '/api/student/delete', { id: nid });
+    }
+    await adm.call('POST', '/api/dorm/unassign', { student_id: sA, note: '导入转校前退床' });
     const realImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, default_campus: '石家庄总校', dup_mode: 'update' });
     const detA3 = (await adm.call('POST', '/api/student/detail', { id: sA })).j.student;
-    ok('学生导入列映射+默认校区+update 返回 importedIds 并更新校区', realImp.status === 200 && realImp.j.updated === 1 && detA3.phone === '13900000099' && detA3.campus === '石家庄总校' && Array.isArray(realImp.j.importedIds) && realImp.j.importedIds.length === 2);
+    ok('学生导入列映射+默认校区+update 返回 importedIds 并更新校区', realImp.status === 200 && realImp.j.updated === 1 && detA3.phone === '13900000099' && detA3.campus === '石家庄总校' && Array.isArray(realImp.j.importedIds) && realImp.j.importedIds.length === 2, JSON.stringify({ realImp: realImp.j, campus: detA3.campus }));
 
     // 10b. 批量分校区/分班级 + 校区筛选 + 范围校验
     const ba = await adm.call('POST', '/api/students/batch-assign', { ids: realImp.j.importedIds, campus: '保定校区', class_name: '临床一班' });
     ok('批量分校区/分班级成功', ba.status === 200 && ba.j.updated === 2);
+    await adm.call('POST', '/api/dorms/save', { campus: '保定校区', building: '保定1号楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    const dBaoding = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('保定校区'))).j.dorms[0].id;
+    await adm.call('POST', '/api/dorm/assign', { student_id: sA, dorm_id: dBaoding });
     ok('受限员工 batch-assign 到范围外班级返回 403', (await staff.call('POST', '/api/students/batch-assign', { ids: [sA], class_name: '临床二班' })).status === 403);
     const cpList = await adm.call('GET', '/api/campuses');
     ok('GET /api/campuses 返回已分配校区', cpList.status === 200 && cpList.j.campuses.includes('保定校区'));
@@ -302,10 +316,11 @@ function openSse(cookie) {
     const qNoCp = await adm.call('GET', '/api/students?campus=__none__');
     ok('GET /api/students 支持 ?campus=__none__ 筛选未分校区', qNoCp.status === 200 && qNoCp.j.students.every(x => !x.campus));
 
-    // 11. 物资/教材批量目录维护与批量登记
-    const supBatch = await adm.call('POST', '/api/supplies/catalog', { names: ['被褥', '水杯', '被褥'] });
+    // 11. 物资/教材批量目录维护与批量登记（先将 sB 也迁至保定校区，与 sA 一致）
+    await adm.call('POST', '/api/students/batch-assign', { ids: [sB], campus: '保定校区', class_name: '临床一班' });
+    const supBatch = await adm.call('POST', '/api/supplies/catalog', { names: ['被褥', '水杯', '被褥'], campus: '保定校区' });
     ok('物资目录批量添加去重成功 (added=2)', supBatch.status === 200 && supBatch.j.added === 2, JSON.stringify(supBatch.j));
-    const supCat = (await adm.call('GET', '/api/supplies/overview')).j.catalog;
+    const supCat = (await adm.call('GET', '/api/supplies/overview?campus=' + encodeURIComponent('保定校区'))).j.catalog;
     const sb1 = await adm.call('POST', '/api/supply/batch-set', {
       student_id: sA,
       items: supCat.map(c => ({ item_id: c.id, status: '已领', note: '全套' })),
@@ -314,7 +329,7 @@ function openSse(cookie) {
     const sb2 = await adm.call('POST', '/api/supply/batch-set', { student_ids: [sB], all_items: true, status: '已领' });
     ok('物资多人全套 batch-set 成功', sb2.status === 200 && sb2.j.updated === 2);
 
-    const bkBatch = await adm.call('POST', '/api/books/catalog', { names: ['高数精讲'] });
+    const bkBatch = await adm.call('POST', '/api/books/catalog', { names: ['高数精讲'], campus: '保定校区' });
     ok('教材书目批量添加成功 (added=1)', bkBatch.status === 200 && bkBatch.j.added === 1);
     const bb = await adm.call('POST', '/api/book/batch-give', { student_ids: [sA, sB], all_books: true, delta: 1 });
     ok('教材 batch-give 成功', bb.status === 200 && bb.j.updated === 2);
@@ -426,8 +441,8 @@ function openSse(cookie) {
     for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV33 = relImports.length > 0 && relImports.every(p => p.includes('?v=33'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=33`, mr.status === 200 && !mr.text.includes('__V__') && allV33, JSON.stringify(relImports));
+      const allV34 = relImports.length > 0 && relImports.every(p => p.includes('?v=34'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=34`, mr.status === 200 && !mr.text.includes('__V__') && allV34, JSON.stringify(relImports));
     }
 
     // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存
@@ -457,8 +472,8 @@ function openSse(cookie) {
     const detV33d = (await adm.call('POST', '/api/student/detail', { id: sV33 })).j.student;
     ok('v3.3 force_clear=true 删除校区成功并清空学生归属', campDelOk.status === 200 && detV33d.campus === '', JSON.stringify(campDelOk.j));
 
-    // B. 物资与教材出入库库存闭环
-    const supV33 = await adm.call('POST', '/api/supplies/catalog', { name: 'v33被褥', init_stock: 10, min_stock: 3, unit: '套' });
+    // B. 物资与教材出入库库存闭环（归属保定校区）
+    const supV33 = await adm.call('POST', '/api/supplies/catalog', { name: 'v33被褥', init_stock: 10, min_stock: 3, unit: '套', campus: '保定校区' });
     const supV33Id = supV33.j.id;
     const supCat0 = (await adm.call('GET', '/api/supplies/catalog')).j.catalog.find(x => x.id === supV33Id);
     const initLogs = (await adm.call('GET', `/api/inventory/logs?kind=supply&item_id=${supV33Id}`)).j.rows || [];
@@ -483,7 +498,7 @@ function openSse(cookie) {
     ok('v3.3 depart/supply-undo 撤回库存 -1', undoRet.status === 200 && stockAfterUndo === 8, JSON.stringify({ undoRet: undoRet.j, stockAfterUndo }));
     await adm.call('POST', '/api/depart/cancel', { student_id: sA });
 
-    const bkV33 = await adm.call('POST', '/api/books/catalog', { name: 'v33高数', init_stock: 5, min_stock: 2, unit: '本' });
+    const bkV33 = await adm.call('POST', '/api/books/catalog', { name: 'v33高数', init_stock: 5, min_stock: 2, unit: '本', campus: '保定校区' });
     const bkV33Id = bkV33.j.id;
     const bg1 = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkV33Id, delta: 1 });
     const bg2 = await adm.call('POST', '/api/book/give', { student_id: sA, book_id: bkV33Id, delta: -1 });
@@ -518,7 +533,7 @@ function openSse(cookie) {
       logXlsx.status === 200 && logXlsx.buf[0] === 0x50 && logXlsx.buf[1] === 0x4b && !/\d{17}[\dXx]/.test(logXlsx.buf.toString('latin1')));
 
     // 严格库存模式拦截
-    const supZero = (await adm.call('POST', '/api/supplies/catalog', { name: 'v33零库存物', init_stock: 0, min_stock: 1, unit: '件' })).j.id;
+    const supZero = (await adm.call('POST', '/api/supplies/catalog', { name: 'v33零库存物', init_stock: 0, min_stock: 1, unit: '件', campus: '保定校区' })).j.id;
     await adm.call('POST', '/api/settings/save', { strict_stock: '1' });
     const strictBlocked = await adm.call('POST', '/api/supply/set', { student_id: sA, item_id: supZero, status: '已领' });
     await adm.call('POST', '/api/settings/save', { strict_stock: '0' });
@@ -532,6 +547,108 @@ function openSse(cookie) {
       rSupRow && typeof rSupRow.stock === 'number' && rSupRow.unit === '套' && typeof rSupRow.low_stock === 'boolean' &&
       rBkRow && rBkRow.stock === 2 && rBkRow.unit === '本' && rBkRow.low_stock === true,
       JSON.stringify({ rSupRow, rBkRow }));
+
+    // 17.7 v3.4.0 回归：多校区强隔离（宿舍/物资/教材/流水/报表/改名 5 表级联/防脏数据保护）
+    const cpNorth = (await adm.call('POST', '/api/campuses/save', { name: '北校区' })).j.id;
+    const cpSouth = (await adm.call('POST', '/api/campuses/save', { name: '南校区' })).j.id;
+    const dNorthSave = await adm.call('POST', '/api/dorms/save', { campus: '北校区', building: '1号楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    const dSouthSave = await adm.call('POST', '/api/dorms/save', { campus: '南校区', building: '1号楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    const dNorthId = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('北校区'))).j.dorms[0].id;
+    const dSouthId = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('南校区'))).j.dorms[0].id;
+    const sNorthItem = await adm.call('POST', '/api/supplies/catalog', { name: '军训服', init_stock: 10, min_stock: 2, unit: '套', campus: '北校区' });
+    const sSouthItem = await adm.call('POST', '/api/supplies/catalog', { name: '军训服', init_stock: 20, min_stock: 2, unit: '套', campus: '南校区' });
+    const bNorthItem = await adm.call('POST', '/api/books/catalog', { name: '英语真题', init_stock: 15, min_stock: 2, unit: '本', campus: '北校区' });
+    const bSouthItem = await adm.call('POST', '/api/books/catalog', { name: '英语真题', init_stock: 30, min_stock: 2, unit: '本', campus: '南校区' });
+    const cpMeta = (await adm.call('GET', '/api/campuses')).j.items || [];
+    const northMeta = cpMeta.find(x => x.id === cpNorth);
+    const southMeta = cpMeta.find(x => x.id === cpSouth);
+    ok('v3.4 两校区同名楼栋/物资/教材独立共存且统计准确',
+      dNorthSave.status === 200 && dSouthSave.status === 200 && dNorthId > 0 && dSouthId > 0 && dNorthId !== dSouthId &&
+      sNorthItem.status === 200 && sSouthItem.status === 200 && sNorthItem.j.id !== sSouthItem.j.id &&
+      bNorthItem.status === 200 && bSouthItem.status === 200 && bNorthItem.j.id !== bSouthItem.j.id &&
+      northMeta && northMeta.dorm_count === 1 && northMeta.supply_count === 1 && northMeta.book_count === 1 &&
+      southMeta && southMeta.dorm_count === 1 && southMeta.supply_count === 1 && southMeta.book_count === 1,
+      JSON.stringify({ northMeta, southMeta }));
+
+    const stuN = (await adm.call('POST', '/api/student/add', { name: '北校生', idcard: makeId('13050320010101101'), phone: '13911110001', campus: '北校区', class_name: '临床一班', checkin: true })).j.student.id;
+    const stuS = (await adm.call('POST', '/api/student/add', { name: '南校生', idcard: makeId('13050320010202101'), phone: '13911110002', campus: '南校区', class_name: '临床一班', checkin: true })).j.student.id;
+    const stuU = (await adm.call('POST', '/api/student/add', { name: '未分校生', idcard: makeId('13050320010303101'), phone: '13911110003', campus: '', class_name: '临床一班', checkin: true })).j.student.id;
+    for (const sid of [stuN, stuS, stuU]) {
+      await adm.call('POST', '/api/fees/batch-set', {
+        student_id: sid,
+        items: [
+          { item: '报名费', amount: 1000, paid: true, method: '微信' },
+          { item: '住宿费', amount: 1500, paid: true, method: '微信' },
+          { item: '书费', amount: 300, paid: true, method: '微信' },
+          { item: '学费', amount: 5000, paid: true, method: '微信' },
+        ],
+      });
+    }
+
+    // 全部跨校区强拦截 400
+    const xDorm = await adm.call('POST', '/api/dorm/assign', { student_id: stuN, dorm_id: dSouthId });
+    const xSup1 = await adm.call('POST', '/api/supply/set', { student_id: stuN, item_id: sSouthItem.j.id, status: '已领' });
+    const xSup2 = await adm.call('POST', '/api/supply/batch-set', { student_ids: [stuN], item_ids: [sSouthItem.j.id], status: '已领' });
+    const xSup3 = await adm.call('POST', '/api/supply/correct', { student_id: stuN, item_id: sSouthItem.j.id, status: '已领', reason: '跨校误测' });
+    const xBk1 = await adm.call('POST', '/api/book/give', { student_id: stuN, book_id: bSouthItem.j.id, delta: 1 });
+    const xBk2 = await adm.call('POST', '/api/book/batch-give', { student_ids: [stuN], book_id: bSouthItem.j.id, delta: 1 });
+    const xBk3 = await adm.call('POST', '/api/book/set', { student_id: stuN, book_id: bSouthItem.j.id, count: 1, reason: '跨校误测' });
+    const xUnDorm = await adm.call('POST', '/api/dorm/assign', { student_id: stuU, dorm_id: dNorthId });
+    const xUnSup = await adm.call('POST', '/api/supply/set', { student_id: stuU, item_id: sNorthItem.j.id, status: '已领' });
+    ok('v3.4 跨校区与未分校区强拦截全部返回 400',
+      [xDorm, xSup1, xSup2, xSup3, xBk1, xBk2, xBk3, xUnDorm, xUnSup].every(r => r.status === 400),
+      JSON.stringify([xDorm, xSup1, xSup2, xSup3, xBk1, xBk2, xBk3, xUnDorm, xUnSup].map(r => r.status)));
+
+    // 同校区秒分与自动分配隔离 + 跨校区 swap 拦截
+    const qaN = await adm.call('POST', '/api/dorm/quick-assign', { student_id: stuN });
+    const autoS = await adm.call('POST', '/api/dorm/auto', { campus: '南校区' });
+    const detN = (await adm.call('POST', '/api/student/detail', { id: stuN })).j.dorm;
+    const detS = (await adm.call('POST', '/api/student/detail', { id: stuS })).j.dorm;
+    const xSwap = await adm.call('POST', '/api/dorm/swap', { a: stuN, b: stuS });
+    ok('v3.4 quick-assign/auto 严格按同校区分配且跨校 swap 返回 400',
+      qaN.status === 200 && detN && detN.campus === '北校区' && detN.building === '1号楼' && detN.room === '101' &&
+      autoS.status === 200 && detS && detS.campus === '南校区' && detS.building === '1号楼' && detS.room === '101' &&
+      xSwap.status === 400,
+      JSON.stringify({ qaN: qaN.status, detN, detS, xSwap: xSwap.status }));
+
+    // supply/batch-set 全套发放给异校两人各自独立扣库存
+    const allSup = await adm.call('POST', '/api/supply/batch-set', { student_ids: [stuN, stuS], all_items: true, status: '已领' });
+    const catN = (await adm.call('GET', '/api/supplies/catalog?campus=' + encodeURIComponent('北校区'))).j.catalog.find(x => x.id === sNorthItem.j.id);
+    const catS = (await adm.call('GET', '/api/supplies/catalog?campus=' + encodeURIComponent('南校区'))).j.catalog.find(x => x.id === sSouthItem.j.id);
+    ok('v3.4 batch-set 全套按学生所属校区独立扣库存',
+      allSup.status === 200 && catN && catN.stock === 9 && catS && catS.stock === 19,
+      JSON.stringify({ allSup: allSup.j, catN, catS }));
+
+    // 防脏数据保护：在宿学生/非空宿舍/已发物资与教材禁改校区，退床后可改
+    await adm.call('POST', '/api/book/give', { student_id: stuN, book_id: bNorthItem.j.id, delta: 1 });
+    const blkStuEdit = await adm.call('POST', '/api/student/edit', { id: stuN, campus: '南校区' });
+    const blkStuBa = await adm.call('POST', '/api/students/batch-assign', { ids: [stuN], campus: '南校区' });
+    const blkDormMove = await adm.call('POST', '/api/dorms/save', { id: dNorthId, building: '1号楼', floor: 1, room: '101', sex: '男', beds: 4, campus: '南校区' });
+    const blkSupMove = await adm.call('POST', '/api/supplies/catalog', { id: sNorthItem.j.id, campus: '南校区' });
+    const blkBkMove = await adm.call('POST', '/api/books/catalog', { id: bNorthItem.j.id, campus: '南校区' });
+    const blkDelCp = await adm.call('POST', '/api/campuses/delete', { id: cpNorth });
+    ok('v3.4 在宿学生/非空宿舍/已发资源禁改校区且有资源禁删校区 (400)',
+      [blkStuEdit, blkStuBa, blkDormMove, blkSupMove, blkBkMove, blkDelCp].every(r => r.status === 400),
+      JSON.stringify([blkStuEdit, blkStuBa, blkDormMove, blkSupMove, blkBkMove, blkDelCp].map(r => r.status)));
+
+    // 校区改名级联 5 表 + 流水与 3 张报表按校区精确过滤
+    const rnN = await adm.call('POST', '/api/campuses/save', { id: cpNorth, name: '新北校区' });
+    const repDormN = await adm.call('GET', '/api/report/dorm?campus=' + encodeURIComponent('新北校区'));
+    const repDaN = await adm.call('GET', '/api/report/dorm-assign?campus=' + encodeURIComponent('新北校区'));
+    const repSupN = await adm.call('GET', '/api/report/supplies?campus=' + encodeURIComponent('新北校区'));
+    const logsN = await adm.call('GET', '/api/inventory/logs?campus=' + encodeURIComponent('新北校区'));
+    ok('v3.4 校区改名级联 5 表且流水与 3 报表按校区精确过滤',
+      rnN.status === 200 &&
+      repDormN.status === 200 && (repDormN.j.rows || []).length === 1 && repDormN.j.rows[0].campus === '新北校区' &&
+      repDaN.status === 200 && (repDaN.j.rows || []).length === 1 && repDaN.j.rows[0].campus === '新北校区' &&
+      repSupN.status === 200 && (repSupN.j.supplies || []).every(x => x.campus === '新北校区') &&
+      logsN.status === 200 && (logsN.j.rows || []).length > 0 && logsN.j.rows.every(x => x.campus === '新北校区'),
+      JSON.stringify({ rnN: rnN.status, rd: (repDormN.j.rows || []).length, rda: (repDaN.j.rows || []).length, logs: (logsN.j.rows || []).length }));
+
+    // 退床后可改校区
+    await adm.call('POST', '/api/dorm/unassign', { student_id: stuN });
+    const okMoveAfterUnassign = await adm.call('POST', '/api/student/edit', { id: stuN, campus: '南校区' });
+    ok('v3.4 学生退床后允许更换校区', okMoveAfterUnassign.status === 200, JSON.stringify(okMoveAfterUnassign.j));
 
     // 18. syncLeaveStatuses 跨日自动生效（写入覆盖今日的 open 请假后重启服务验证）
     await stopServer(proc.srv);
