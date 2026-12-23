@@ -42,6 +42,20 @@ export async function openStudentDrawer(studentId, opts = {}) {
 
   const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
 
+  function parseReceipts(stu) {
+    if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false };
+    let obj = stu.receipts;
+    if (!obj && stu.receipts_json) {
+      try { obj = typeof stu.receipts_json === 'string' ? JSON.parse(stu.receipts_json) : stu.receipts_json; } catch { obj = {}; }
+    }
+    obj = obj && typeof obj === 'object' ? obj : {};
+    return {
+      deposit_receipt: Boolean(obj.deposit_receipt),
+      dorm_receipt: Boolean(obj.dorm_receipt),
+      signed: Boolean(obj.signed),
+    };
+  }
+
   function bedSuffix(d) {
     if (!d) return '';
     if (d.bed_name) return ` · ${d.bed_name}`;
@@ -95,6 +109,11 @@ export async function openStudentDrawer(studentId, opts = {}) {
     }
     const nm = el('input', { class: 'input', value: s.name });
     const ph = el('input', { class: 'input num', value: s.phone || '', placeholder: '11 位手机号' });
+    const repNo = el('input', { class: 'input num', value: s.report_no || '', placeholder: '报到号' });
+    const cType = el('input', { class: 'input', value: s.course_type || '', placeholder: '课型' });
+    const eth = el('input', { class: 'input', value: s.ethnicity || '', placeholder: '民族' });
+    const sch = el('input', { class: 'input', value: s.school || '', placeholder: '学校' });
+    const grd = el('input', { class: 'input', value: s.grade || '', placeholder: '年级' });
     const c2n = el('input', { class: 'input', value: s.contact2_name || '', placeholder: '第二联系人姓名' });
     const c2p = el('input', { class: 'input num', value: s.contact2_phone || '', placeholder: '第二联系人电话' });
     const maj = el('input', { class: 'input', value: s.major || '', placeholder: '报考专业' });
@@ -110,6 +129,10 @@ export async function openStudentDrawer(studentId, opts = {}) {
     const arrivedInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.arrived_at || s.checkin_at || '') });
     const cp = classCombo(s.campus || '', campuses, '选已有校区或输入新校区');
     const cl = classCombo(s.class_name || '', classes, '选已有班级或输入新班级');
+    const rcs = parseReceipts(s);
+    const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt });
+    const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt });
+    const rcSign = el('input', { type: 'checkbox', checked: rcs.signed });
     openDialog({
       title: `编辑学生：${s.name}`,
       content: el('div', { class: 'stack-sm' },
@@ -122,6 +145,18 @@ export async function openStudentDrawer(studentId, opts = {}) {
           el('div', { class: 'field' }, el('label', {}, '手机号'), ph)
         ),
         el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '报到号'), repNo),
+          el('div', { class: 'field' }, el('label', {}, '课型'), cType)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '民族'), eth),
+          el('div', { class: 'field' }, el('label', {}, '学校'), sch)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '年级'), grd),
+          el('div', { class: 'field' }, el('label', {}, '报考专业'), maj)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
           el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p)
         ),
@@ -129,12 +164,17 @@ export async function openStudentDrawer(studentId, opts = {}) {
           el('div', { class: 'field' }, el('label', {}, '校区'), cp),
           el('div', { class: 'field' }, el('label', {}, '班级'), cl)
         ),
-        el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
         el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, healthChips),
         el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs),
         el('div', { class: 'grid-2', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp),
           el('div', { class: 'field' }, el('label', {}, '到校时间'), arrivedInp)
+        ),
+        el('div', { class: 'receipt-check-bar' },
+          el('strong', { class: 'muted-sm' }, '凭证与签到：'),
+          el('label', { class: 'check-label' }, rcDep, '定金收据'),
+          el('label', { class: 'check-label' }, rcDorm, '住宿收据'),
+          el('label', { class: 'check-label' }, rcSign, '学员签到')
         )
       ),
       actions: [
@@ -146,6 +186,16 @@ export async function openStudentDrawer(studentId, opts = {}) {
               id: s.id,
               name: nm.value.trim(),
               phone: ph.value.trim(),
+              report_no: repNo.value.trim(),
+              course_type: cType.value.trim(),
+              ethnicity: eth.value.trim(),
+              school: sch.value.trim(),
+              grade: grd.value.trim(),
+              receipts: {
+                deposit_receipt: rcDep.checked,
+                dorm_receipt: rcDorm.checked,
+                signed: rcSign.checked,
+              },
               contact2_name: c2n.value.trim(),
               contact2_phone: c2p.value.trim(),
               major: maj.value.trim(),
@@ -219,6 +269,8 @@ export async function openStudentDrawer(studentId, opts = {}) {
               el('div', { class: 'grid-2', style: 'gap:8px' },
                 el('div', {}, el('div', { class: 'muted' }, '身份证号'), s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : el('div', { class: 'num' }, s.idcard_mask)),
                 el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')),
+                el('div', {}, el('div', { class: 'muted' }, '报到号 / 课型'), el('div', { class: 'num' }, `${s.report_no || '—'} · ${s.course_type || '—'}`)),
+                el('div', {}, el('div', { class: 'muted' }, '民族 / 学校 / 年级'), el('div', {}, `${s.ethnicity || '—'} · ${s.school || '—'} · ${s.grade || '—'}`)),
                 el('div', {}, el('div', { class: 'muted' }, '第二联系人'), el('div', {}, s.contact2_name || s.contact2_phone ? `${s.contact2_name || '—'}${s.contact2_phone ? `（${s.contact2_phone}）` : ''}` : '—')),
                 el('div', {}, el('div', { class: 'muted' }, '报考专业'), el('div', {}, s.major || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '性别 / 校区 / 班级'), el('div', {}, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)),
@@ -227,7 +279,18 @@ export async function openStudentDrawer(studentId, opts = {}) {
                 el('div', {}, el('div', { class: 'muted' }, '学生诉求'), el('div', {}, s.requests || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '报名时间'), el('div', { class: 'num' }, fmtDT(s.signup_at) || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '到校时间'), el('div', { class: 'num' }, fmtDT(s.arrived_at || s.checkin_at) || '未到校')),
-                el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`))
+                el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`)),
+                (() => {
+                  const rcs = parseReceipts(s);
+                  return el('div', {},
+                    el('div', { class: 'muted' }, '凭证与签到'),
+                    el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
+                      pill(rcs.deposit_receipt ? '定金收据✓' : '定金收据未核', rcs.deposit_receipt ? 'ok' : 'neutral'),
+                      pill(rcs.dorm_receipt ? '住宿收据✓' : '住宿收据未核', rcs.dorm_receipt ? 'ok' : 'neutral'),
+                      pill(rcs.signed ? '已签到✓' : '未签到', rcs.signed ? 'ok' : 'neutral')
+                    )
+                  );
+                })()
               )
             )
           ),
@@ -268,9 +331,19 @@ export async function openStudentDrawer(studentId, opts = {}) {
               },
             }) : null
           ),
-          j.departure && j.departure.done ? el('div', { class: 'notice', 'data-tone': 'info' },
-            `已办结离校（${fmtDT(j.departure.at)}）：退押金 ${fmtMoney(j.departure.refund)}${j.departure.refund_note ? ' · ' + j.departure.refund_note : ''} · 经办：${opText(j.departure)}`
-          ) : null,
+          j.departure && j.departure.done ? (() => {
+            const dp = j.departure;
+            const deductSum = (Number(dp.deduct_key) || 0) + (Number(dp.deduct_damage) || 0) + (Number(dp.deduct_supply) || 0);
+            const hasSign = Boolean(dp.has_sign || dp.sign_png);
+            return el('div', { class: 'notice', 'data-tone': 'info' },
+              el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+                el('span', {},
+                  `已办结离校（${fmtDT(dp.at)}）${dp.dorm_snapshot ? ` · 原宿 ${dp.dorm_snapshot}` : ''}：退押金 ${fmtMoney(dp.refund)}${deductSum > 0 ? `（扣款合计 ${fmtMoney(deductSum)}：钥匙${fmtMoney(dp.deduct_key)}/设施${fmtMoney(dp.deduct_damage)}/物资${fmtMoney(dp.deduct_supply)}）` : ''}${dp.refund_note ? ' · ' + dp.refund_note : ''} · 经办：${opText(dp)}`
+                ),
+                pill(hasSign ? '已电子签字' : '未签字', hasSign ? 'ok' : 'neutral')
+              )
+            );
+          })() : null,
         ].filter(Boolean));
       } else if (activeTab === 'fees') {
         const editor = mountFeeEditor({

@@ -1645,6 +1645,105 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
 }
 
+/* ==================== 11.6 v4.1 查房清单 / 电子签名板 / 钥匙徽章与时间轴 ==================== */
+
+/* 离校 8 项交接查房清单与押金扣款核算 */
+.inspect-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.inspect-item {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 10px 12px; background: var(--card); color: var(--foreground);
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.inspect-item:hover { border-color: var(--card-hover-border); }
+.inspect-item.is-bad {
+  border-color: var(--tone-danger-bd); background: var(--tone-danger-bg);
+}
+.inspect-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; font-size: var(--text-sm); font-weight: 600;
+}
+.deduct-summary-card {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px 15px; background: var(--muted); color: var(--foreground);
+  display: flex; flex-direction: column; gap: 7px;
+  font-size: var(--text-sm); font-variant-numeric: tabular-nums;
+}
+.deduct-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  color: var(--foreground); line-height: 1.45;
+}
+.deduct-row.is-total {
+  margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border);
+  font-size: 1rem; font-weight: 700; color: var(--primary);
+}
+.receipt-check-bar {
+  display: flex; align-items: center; gap: 12px 18px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--card);
+  font-size: var(--text-sm);
+}
+
+/* 电子手写签名板（画布保持白底，确保暗色模式与打印均清晰可读） */
+.sig-pad-wrap {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px; background: var(--muted);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.sig-canvas {
+  display: block; width: 100%; max-width: 480px; height: 150px;
+  background: #ffffff; color: #0f172a;
+  border: 1.5px dashed var(--border); border-radius: var(--radius);
+  touch-action: none; cursor: crosshair;
+}
+.sig-canvas:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sig-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap; font-size: var(--text-xs); color: var(--muted-foreground);
+}
+.sig-preview-img {
+  display: inline-block; max-height: 72px; max-width: 240px; object-fit: contain;
+  background: #ffffff; border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px); padding: 4px 8px;
+}
+
+/* 宿舍钥匙/锁状态微徽章与交接时间轴 */
+.key-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: var(--text-xs); font-weight: 500; line-height: 1.35;
+  border: 1px solid transparent; white-space: nowrap; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.key-badge::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; flex-shrink: 0;
+}
+.key-badge.is-idle { color: var(--tone-neutral); background: var(--tone-neutral-bg); border-color: var(--tone-neutral-bd); }
+.key-badge.is-held { color: var(--tone-info); background: var(--tone-info-bg); border-color: var(--tone-info-bd); font-weight: 600; }
+.key-badge.is-returned { color: var(--tone-ok); background: var(--tone-ok-bg); border-color: var(--tone-ok-bd); }
+.key-badge.is-lost { color: var(--tone-danger); background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); font-weight: 600; }
+
+.key-log-list {
+  display: flex; flex-direction: column; gap: 0;
+  margin-left: 6px; padding-left: 14px;
+  border-left: 2px solid var(--border);
+}
+.key-log-item {
+  position: relative; padding: 6px 0 10px;
+  border-bottom: 1px dashed var(--border);
+  font-size: var(--text-xs); line-height: 1.5; color: var(--foreground);
+}
+.key-log-item:last-child { border-bottom: 0; padding-bottom: 2px; }
+.key-log-item::before {
+  content: ""; position: absolute; left: -19px; top: 11px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--primary); border: 2px solid var(--card);
+}
+
 /* ==================== 12. 响应式断点 ==================== */
 @media (max-width: 1024px) {
   .app-sidebar {
@@ -1655,6 +1754,7 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   .workspace { margin-left: 0; }
   .menu-btn { display: inline-flex; }
   .grid-dash, .grid-2, .dorm-layout, .cc-layout, .cc-assign-layout { grid-template-columns: 1fr; }
+  .inspect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cc-assign-side { position: static; }
   .todo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .brand-collapse, .sidebar-expand { display: none !important; }
@@ -1740,6 +1840,7 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   .m-card-k { font-size: var(--text-xs); color: var(--muted-foreground); }
   .m-card-v { overflow: hidden; text-overflow: ellipsis; }
   .checkin-match-list { grid-template-columns: 1fr; }
+  .inspect-grid { grid-template-columns: 1fr; }
   .bed-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .fee-gate-banner { padding: 10px 12px; }
 }
@@ -1782,6 +1883,72 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .pr-tbl th, .pr-tbl td { border: 1px solid #334155; padding: 5px 7px; text-align: left; }
 .pr-tbl th { background: #f1f5f9; }
 
+/* v4.1 乐恩 3 套标准表原样打印模板 */
+.pr-dorm-sheet {
+  display: flex; flex-direction: column; gap: 10mm;
+  color: #000; background: #fff;
+  font-family: "SimSun", "Songti SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+.pr-dorm-block {
+  border: 1.5px solid #000; background: #fff; color: #000;
+  break-inside: avoid; page-break-inside: avoid;
+}
+.pr-dorm-block table {
+  width: 100%; border-collapse: collapse; table-layout: fixed;
+  font-size: 11px; color: #000;
+}
+.pr-dorm-block th,
+.pr-dorm-block td {
+  border: 1px solid #000; padding: 4px 5px;
+  text-align: center; vertical-align: middle; line-height: 1.35;
+  word-break: break-word; overflow-wrap: anywhere;
+}
+.pr-dorm-block thead th { background: #f3f4f6; font-weight: 700; }
+.pr-dorm-kv {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid #000; font-size: 11px;
+}
+.pr-dorm-kv > div {
+  padding: 5px 6px; border-right: 1px solid #000;
+  display: flex; align-items: center; justify-content: flex-start; gap: 4px;
+  min-height: 28px;
+}
+.pr-dorm-kv > div:last-child { border-right: 0; }
+.pr-dorm-notes {
+  border-top: 1px solid #000; padding: 5px 8px;
+  font-size: 10.5px; line-height: 1.45; color: #111;
+}
+
+.pr-handover-tbl {
+  width: 100%; border-collapse: collapse; table-layout: fixed;
+  font-size: 10px; color: #000; background: #fff;
+}
+.pr-handover-tbl th,
+.pr-handover-tbl td {
+  border: 1px solid #000; padding: 3px 4px;
+  text-align: center; vertical-align: middle; line-height: 1.3;
+  word-break: break-word; overflow-wrap: anywhere;
+}
+.pr-handover-tbl thead th { background: #f3f4f6; font-weight: 700; }
+
+.pr-roster-tbl {
+  width: 100%; border-collapse: collapse; table-layout: auto;
+  font-size: 9pt; color: #000; background: #fff;
+}
+.pr-roster-tbl th,
+.pr-roster-tbl td {
+  border: 1px solid #000; padding: 2.5px 4px;
+  text-align: center; vertical-align: middle; line-height: 1.25;
+  word-break: break-word; overflow-wrap: anywhere;
+}
+.pr-roster-tbl thead th { background: #f3f4f6; font-weight: 700; }
+
+.pr-sign-img {
+  display: inline-block; max-height: 48px; max-width: 160px;
+  object-fit: contain; box-shadow: none; background: transparent;
+  vertical-align: middle; filter: contrast(1.15);
+}
+
 @media print {
   .app-sidebar, .topbar, .mob-nav, .toast-stack, .scrim, #loadbar, .no-print { display: none !important; }
   .workspace { margin-left: 0; }
@@ -1791,6 +1958,9 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   body.is-printing #print-root { display: block !important; background: #fff; color: #000; }
   body.is-printing #print-root[data-paper="thermal"] .pr-receipt { width: 76mm; border: 0; padding: 2mm; font-size: 11px; }
   body.is-printing #print-root[data-paper="thermal"] .pr-grid { grid-template-columns: 1fr; }
+  body.is-printing .pr-dorm-block { break-inside: avoid; page-break-inside: avoid; }
+  body.is-printing .pr-handover-tbl tr,
+  body.is-printing .pr-roster-tbl tr { break-inside: avoid; page-break-inside: avoid; }
 }
 
 @media (prefers-reduced-motion: reduce) {

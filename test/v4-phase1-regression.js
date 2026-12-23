@@ -167,7 +167,7 @@ async function stopServer(srv) {
     const das = checkDb.prepare('SELECT student_id, bed_no FROM dorm_assign WHERE dorm_id=7 AND active=1 ORDER BY id ASC').all();
     const oldPos = JSON.parse(checkDb.prepare('SELECT perms FROM positions WHERE id=2').get().perms);
     checkDb.close();
-    ok('v15->v16 schema user_version === 16 且学生 id/时间零丢失', uv === 16 && s42 && s42.name === '老生甲' && s42.signup_at === '2026-12-01T01:00:00Z' && s42.arrived_at === '2026-12-02T01:00:00Z', JSON.stringify({ uv, s42 }));
+    ok('v15->v16->v17 schema user_version >= 16 且学生 id/时间零丢失', uv >= 16 && s42 && s42.name === '老生甲' && s42.signup_at === '2026-12-01T01:00:00Z' && s42.arrived_at === '2026-12-02T01:00:00Z', JSON.stringify({ uv, s42 }));
     ok('v15->v16 dorm_floors 自动回填', fl && fl.sex === '男', JSON.stringify(fl));
     ok('v15->v16 老在宿人员 bed_no 自动顺编 1..2', das.length === 2 && das[0].bed_no === 1 && das[1].bed_no === 2, JSON.stringify(das));
     ok('v15->v16 旧岗位平滑补齐 student.create/student.delete/dorm.view',

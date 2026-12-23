@@ -3,7 +3,10 @@ import {
   api, state, has, downloadFile, fmtDT, fmtMoney, todaySh, getHashParams, setHashParams, getCampuses,
 } from '../api.js';
 import { el, btn, pill, pageHeader, emptyState, skeletonRows, toast, opText, matchKw, runAction, truncatedNotice, fillSelect } from '../ui.js';
-import { printTableSheet } from '../print.js';
+import { icon } from '../icons.js';
+import {
+  printTableSheet, printDormAllocationSheet, printHandoverChecklist, printCampRoster,
+} from '../print.js';
 
 export async function reports(m) {
   const canExport = has('report.export');
@@ -314,8 +317,119 @@ export async function reports(m) {
     canExport ? btn('导出 CSV', { variant: 'ghost', iconName: 'download', onClick: (ev) => doExport('csv', ev.currentTarget) }) : null
   );
 
+  function standardUrl(endpoint, fmt) {
+    const qs = new URLSearchParams();
+    if (fmt) qs.set('format', fmt);
+    if (selectedCampus) qs.set('campus', selectedCampus);
+    const s = qs.toString();
+    return s ? `/api/export/${endpoint}?${s}` : `/api/export/${endpoint}`;
+  }
+
+  function printBeddingSummary(data) {
+    const src = Array.isArray(data) ? { items: data } : (data || {});
+    const items = Array.isArray(src.items) ? src.items : [];
+    const summary = Array.isArray(src.summary) ? src.summary : [];
+    const heads = ['分区', '校区', '物资名称', '单位', '累计发放', '已收回', '未收回', '缺项', '剩余库存'];
+    let matrix = [];
+    if (items.length && items[0].issued_f !== undefined) {
+      matrix = [
+        ...items.map(r => ['女生宿舍', r.campus || '未归属', r.name, r.unit || '件', r.issued_f, r.returned_f, r.unreturned_f, r.lack_f, '']),
+        ...items.map(r => ['男生宿舍', r.campus || '未归属', r.name, r.unit || '件', r.issued_m, r.returned_m, r.unreturned_m, r.lack_m, '']),
+        ...items.map(r => ['合计', r.campus || '未归属', r.name, r.unit || '件', r.issued_total, r.returned_total, r.unreturned_total, r.lack_total, r.stock ?? '']),
+      ];
+    } else if (summary.length) {
+      matrix = summary.map(r => [r.label || '', '—', '全部物资汇总', '件', r.issued ?? 0, r.returned ?? 0, r.unreturned ?? 0, r.lack ?? 0, r.stock ?? '']);
+    }
+    const subParts = summary.map(s => `${s.label}：发${s.issued ?? 0} / 还${s.returned ?? 0} / 未还${s.unreturned ?? 0}`);
+    printTableSheet(
+      src.title || '男女生被褥物资汇总表',
+      src.subtitle || subParts.join(' · ') || `共 ${matrix.length} 条汇总记录`,
+      heads,
+      matrix
+    );
+  }
+
+  const standardSheets = [
+    {
+      endpoint: 'camp-roster',
+      title: '《集训营报到及离校总表》',
+      desc: '横向 A4 完整 23 列（报到/收据/宿舍/离校/退押金）',
+      icon: 'users',
+      filename: '集训营报到及离校总表.xlsx',
+      print: printCampRoster,
+    },
+    {
+      endpoint: 'dorm-sheet',
+      title: '《宿舍分配表》',
+      desc: '按房还原 8 床上下铺、钥匙编号与签字栏',
+      icon: 'bed-double',
+      filename: '宿舍分配表.xlsx',
+      print: printDormAllocationSheet,
+    },
+    {
+      endpoint: 'handover-sheet',
+      title: '《宿舍交接清单》',
+      desc: '双层表头 8 项房间/家具/电器/钥匙验收表',
+      icon: 'clipboard-list',
+      filename: '宿舍交接清单.xlsx',
+      print: printHandoverChecklist,
+    },
+    {
+      endpoint: 'bedding-summary',
+      title: '《男女生被褥物资汇总表》',
+      desc: '按女生宿舍 / 男生宿舍 / 合计汇总发放与余量',
+      icon: 'package',
+      filename: '男女生被褥物资汇总表.xlsx',
+      print: printBeddingSummary,
+    },
+  ];
+
+  const standardBar = el('section', { class: 'panel', style: 'margin-bottom:14px' },
+    el('div', { class: 'panel-head', style: 'margin-bottom:10px' },
+      el('div', {},
+        el('h2', { class: 'panel-title' }, '乐恩标准纸质表（一键原样打印 / Excel 导出）'),
+        el('div', { class: 'muted', style: 'font-size:12px' }, '与线下纸质台账格式一致，自动遵循当前账号数据范围；若下方选择了校区筛选则同步生效')
+      )
+    ),
+    el('div', { class: 'grid-2', style: 'gap:10px' },
+      ...standardSheets.map(sh => el('div', {
+        style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);flex-wrap:wrap',
+      },
+        el('div', { class: 'row', style: 'gap:10px;min-width:0;flex:1' },
+          icon(sh.icon, 18),
+          el('div', { class: 'stack-xs', style: 'min-width:0' },
+            el('strong', { style: 'font-size:13.5px' }, sh.title),
+            el('span', { class: 'muted', style: 'font-size:12px' }, sh.desc)
+          )
+        ),
+        el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+          btn('在线打印', {
+            size: 'sm', variant: 'outline', iconName: 'printer',
+            onClick: async (ev) => {
+              const target = ev.currentTarget;
+              const data = await runAction(target, () => api(standardUrl(sh.endpoint, ''), undefined, 'GET'));
+              if (data !== undefined) sh.print(data);
+            },
+          }),
+          canExport ? btn('导出 .xlsx', {
+            size: 'sm', variant: 'primary', iconName: 'download',
+            onClick: async (ev) => {
+              const target = ev.currentTarget;
+              const suffix = selectedCampus ? `_${selectedCampus === '__none__' ? '未归属' : selectedCampus}` : '';
+              const name = sh.filename.replace(/\.xlsx$/, `${suffix}.xlsx`);
+              await runAction(target, () => downloadFile(standardUrl(sh.endpoint, 'xlsx'), name), {
+                okMsg: `已开始下载 ${name}`,
+              });
+            },
+          }) : null
+        )
+      ))
+    )
+  );
+
   m.append(
     pageHeader('统计报表', '按当前账号数据范围统计；支持收银日结对账、表内多词筛选、Excel/CSV 导出与打印（内置公式注入防护）', headRight),
+    standardBar,
     el('div', { class: 'stack-sm', style: 'margin-bottom:14px' }, tabBar, filterBar),
     el('div', { style: 'margin-bottom:14px' }, statWrap),
     extraWrap,

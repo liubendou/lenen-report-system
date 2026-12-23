@@ -7,11 +7,51 @@ import {
   el, btn, pill, pageHeader, emptyState, openDialog, askConfirm, toast,
   STUDENT_STATUSES, fillSelect, opText, matchKw, segControl, quickPillsBar, runAction, truncatedNotice,
 } from '../ui.js';
+import { icon } from '../icons.js';
 import { openDrawer } from '../drawer.js';
 import { createDataTable, densityButton } from '../table.js';
-import { printDormDoorCards, printTableSheet } from '../print.js';
+import { printDormDoorCards, printTableSheet, printDormAllocationSheet, printHandoverChecklist } from '../print.js';
+import { createSignaturePad } from '../signature_pad.js';
 import { celebrate, sfx } from '../fx.js';
 import { openDormModal, openSmartDormBuilder } from './dorm_builder.js';
+
+const KEY_ACTION_LABELS = {
+  issue: '登记领取',
+  transfer: '钥匙转交',
+  return: '归还老师',
+  lost: '丢失扣款',
+  reset: '补配重置',
+};
+
+function buildKeyBadge(rm, compact = false) {
+  const code = String(rm.key_code || '').trim();
+  const st = rm.key_status || 'idle';
+  if (!code && st === 'idle') return null;
+  if (st === 'held') {
+    const holder = rm.key_holder_name || '保管中';
+    const label = compact ? shortStuName(holder) : `保管中 · ${holder}`;
+    return el('span', {
+      class: 'key-badge is-held',
+      title: `钥匙${code ? ' ' + code : ''}：由 ${holder} 保管`,
+    }, icon('key-round', 11), el('span', {}, label));
+  }
+  if (st === 'returned') {
+    return el('span', {
+      class: 'key-badge is-returned',
+      title: `钥匙${code ? ' ' + code : ''}：已归还老师`,
+    }, icon('key-round', 11), el('span', {}, compact ? '已还' : '已归还老师'));
+  }
+  if (st === 'lost') {
+    return el('span', {
+      class: 'key-badge is-lost',
+      title: `钥匙${code ? ' ' + code : ''}：已丢失，需补配重置`,
+    }, icon('key-round', 11), el('span', {}, compact ? '丢失' : '钥匙/锁丢失'));
+  }
+  return el('span', {
+    class: 'key-badge is-idle',
+    title: `钥匙/锁编号：${code}（未领取）`,
+  }, icon('key-round', 11), el('span', {}, code || '未领'));
+}
 
 function isFeeGateStrict() {
   return !state.settings || state.settings.fee_gate_strict !== '0';
@@ -89,9 +129,218 @@ export async function dorm(m) {
   const hp = getHashParams();
   const canAssign = has('dorm.assign');
   const canManage = has('dorm.manage');
+  const canKey = has(['dorm.assign', 'dorm.manage', 'depart.process']);
   const canOverrideFee = has('fee.override');
   const canViewStu = has('student.view');
   const canExport = has('report.export');
+
+  function getKeyLostFee() {
+    const v = Number(state.settings && state.settings.key_lost_fee);
+    return Number.isFinite(v) && v >= 0 ? v : 10;
+  }
+
+  function buildSheetQuery(withFormat = '') {
+    const qs = new URLSearchParams();
+    if (withFormat) qs.set('format', withFormat);
+    if (activeCampus) qs.set('campus', activeCampus);
+    if (viewMode === 'grid' && activeBuilding) qs.set('building', activeBuilding);
+    const s = qs.toString();
+    return s ? `?${s}` : '';
+  }
+
+  /* ---- 钥匙 / 锁 5 种交接弹窗 ---- */
+  function openKeyIssueDialog(rm, occ, onDone) {
+    if (!occ.length) { toast('该宿舍暂无在宿学生可领取钥匙', 'warn'); return; }
+    const stuSel = el('select', { class: 'select' },
+      ...occ.map(o => el('option', { value: o.student_id }, `${o.name}（${o.bed_name || (o.bed_no ? o.bed_no + '号床' : '在宿')}）`))
+    );
+    const codeInp = el('input', { class: 'input', maxlength: 30, value: rm.key_code || '', placeholder: '如 K-101（可选）' });
+    const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '可选备注（如含锁1个钥匙1把）' });
+    const sigPad = createSignaturePad({ width: 420, height: 130, label: '领取人手写签字（可选）' });
+    openDialog({
+      title: `登记领取钥匙：${rm.building} ${rm.room}`,
+      description: `钥匙 1 把、锁 1 个；若丢失需扣 ${getKeyLostFee()} 元押金。`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '领取学生'), stuSel),
+        el('div', { class: 'field' }, el('label', {}, '钥匙 / 锁编号'), codeInp),
+        el('div', { class: 'field' }, el('label', {}, '备注'), noteInp),
+        sigPad.el
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认领取',
+          variant: 'primary',
+          iconName: 'key-round',
+          onClick: async ({ event }) => {
+            const r = await runAction(event && event.currentTarget, () => api('/api/dorm/key/action', {
+              dorm_id: rm.id,
+              action: 'issue',
+              student_id: Number(stuSel.value),
+              key_code: codeInp.value.trim().slice(0, 30),
+              note: noteInp.value.trim(),
+              sign_to: sigPad.isEmpty() ? '' : sigPad.toDataUrl(),
+            }), { okMsg: '已登记钥匙领取' });
+            if (r === undefined) return false;
+            sfx('ok');
+            await reload(true);
+            if (onDone) await onDone();
+          },
+        },
+      ],
+    });
+  }
+
+  function openKeyTransferDialog(rm, occ, onDone) {
+    const candidates = occ.filter(o => (
+      Number(o.student_id) !== Number(rm.key_holder_id)
+      && o.status !== '离校办理中'
+      && o.status !== '已离校'
+    ));
+    if (!candidates.length) {
+      toast('同宿舍暂无其他可接收钥匙的在宿同学', 'warn');
+      return;
+    }
+    const toSel = el('select', { class: 'select' },
+      ...candidates.map(o => el('option', { value: o.student_id }, `${o.name}（${o.bed_name || (o.bed_no ? o.bed_no + '号床' : '在宿')}）`))
+    );
+    const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '可选备注（如原保管人先离校）' });
+    const sigFrom = createSignaturePad({ width: 420, height: 110, label: `转交人签字：${rm.key_holder_name || '原保管人'}（可选）` });
+    const sigTo = createSignaturePad({ width: 420, height: 110, label: '接收同学签字（可选）' });
+    openDialog({
+      title: `钥匙转交同室同学：${rm.building} ${rm.room}`,
+      description: `当前保管人：${rm.key_holder_name || '未知'}。领取钥匙本人若不再管理，须转交同宿舍其他同学且二人交接确认。`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '接收同学'), toSel),
+        sigFrom.el,
+        sigTo.el,
+        el('div', { class: 'field' }, el('label', {}, '交接备注'), noteInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认二人交接转交',
+          variant: 'primary',
+          iconName: 'arrow-left-right',
+          onClick: async ({ event }) => {
+            const r = await runAction(event && event.currentTarget, () => api('/api/dorm/key/action', {
+              dorm_id: rm.id,
+              action: 'transfer',
+              student_id: rm.key_holder_id,
+              to_student_id: Number(toSel.value),
+              note: noteInp.value.trim(),
+              sign_from: sigFrom.isEmpty() ? '' : sigFrom.toDataUrl(),
+              sign_to: sigTo.isEmpty() ? '' : sigTo.toDataUrl(),
+            }), { okMsg: '已完成钥匙转交' });
+            if (r === undefined) return false;
+            sfx('ok');
+            await reload(true);
+            if (onDone) await onDone();
+          },
+        },
+      ],
+    });
+  }
+
+  function openKeyReturnDialog(rm, onDone) {
+    const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '可选备注（如锁具完好）' });
+    const sigFrom = createSignaturePad({ width: 420, height: 120, label: `归还人签字：${rm.key_holder_name || '学生'}（可选）` });
+    openDialog({
+      title: `归还钥匙给老师：${rm.building} ${rm.room}`,
+      description: `当前保管人：${rm.key_holder_name || '未知'}${rm.key_code ? ` · 编号 ${rm.key_code}` : ''}`,
+      content: el('div', { class: 'stack-sm' },
+        sigFrom.el,
+        el('div', { class: 'field' }, el('label', {}, '归还备注'), noteInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认收回钥匙',
+          variant: 'primary',
+          onClick: async ({ event }) => {
+            const r = await runAction(event && event.currentTarget, () => api('/api/dorm/key/action', {
+              dorm_id: rm.id,
+              action: 'return',
+              note: noteInp.value.trim(),
+              sign_from: sigFrom.isEmpty() ? '' : sigFrom.toDataUrl(),
+            }), { okMsg: '已登记钥匙归还' });
+            if (r === undefined) return false;
+            sfx('ok');
+            await reload(true);
+            if (onDone) await onDone();
+          },
+        },
+      ],
+    });
+  }
+
+  function openKeyLostDialog(rm, onDone) {
+    const feeInp = el('input', { class: 'input num', type: 'number', min: '0', max: '1000', step: '0.01', value: String(getKeyLostFee()) });
+    const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '原因说明（如钥匙丢失/锁损坏）' });
+    openDialog({
+      title: `登记钥匙 / 锁丢失：${rm.building} ${rm.room}`,
+      description: `${rm.key_holder_name ? `原保管人：${rm.key_holder_name} · ` : ''}若原保管人正在办理离校，将同步计入其离校扣款。`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '应扣押金金额（元）'), feeInp),
+        el('div', { class: 'field' }, el('label', {}, '丢失说明'), noteInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认登记丢失',
+          variant: 'destructive',
+          onClick: async ({ event }) => {
+            const deduct = Number(feeInp.value);
+            if (!Number.isFinite(deduct) || deduct < 0 || deduct > 1000) {
+              toast('扣款金额须在 0–1000 元之间', 'warn');
+              feeInp.focus();
+              return false;
+            }
+            const r = await runAction(event && event.currentTarget, () => api('/api/dorm/key/action', {
+              dorm_id: rm.id,
+              action: 'lost',
+              deduct_amount: deduct,
+              note: noteInp.value.trim(),
+            }), { okMsg: `已登记钥匙/锁丢失（扣押金 ¥${deduct}）` });
+            if (r === undefined) return false;
+            await reload(true);
+            if (onDone) await onDone();
+          },
+        },
+      ],
+    });
+  }
+
+  function openKeyResetDialog(rm, onDone) {
+    const codeInp = el('input', { class: 'input', maxlength: 30, value: rm.key_code || '', placeholder: '新钥匙/锁编号（如 K-101B）' });
+    const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '如：已更换新锁并配钥匙' });
+    openDialog({
+      title: `补配重置钥匙 / 锁：${rm.building} ${rm.room}`,
+      description: '重置后状态恢复为「未领取」，可重新登记给新保管学生。',
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '新钥匙 / 锁编号'), codeInp),
+        el('div', { class: 'field' }, el('label', {}, '备注'), noteInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认重置',
+          variant: 'primary',
+          onClick: async ({ event }) => {
+            const r = await runAction(event && event.currentTarget, () => api('/api/dorm/key/action', {
+              dorm_id: rm.id,
+              action: 'reset',
+              key_code: codeInp.value.trim().slice(0, 30),
+              note: noteInp.value.trim(),
+            }), { okMsg: '钥匙/锁状态已重置' });
+            if (r === undefined) return false;
+            await reload(true);
+            if (onDone) await onDone();
+          },
+        },
+      ],
+    });
+  }
 
   let viewMode = hp.get('view') || 'grid'; // grid | occ | rooms
   let activeCampus = hp.get('campus') || ''; // '' = 全部, '__none__' = 未归属, else 校区名
@@ -566,7 +815,70 @@ export async function dorm(m) {
       const floorSex = getFloorSex(rmCampus, rm.building, rm.floor, rm.sex);
       const freeBeds = bedsMap.filter(b => !b.occ).length;
       let hist = [];
-      try { hist = (await api(`/api/dorm/history?dorm_id=${rm.id}`, undefined, 'GET', { silent: true })).rows || []; } catch {}
+      let keyLogs = [];
+      await Promise.all([
+        api(`/api/dorm/history?dorm_id=${rm.id}`, undefined, 'GET', { silent: true })
+          .then(r => { hist = r.rows || []; }).catch(() => {}),
+        api(`/api/dorm/key/logs?dorm_id=${rm.id}`, undefined, 'GET', { silent: true })
+          .then(r => { keyLogs = r.logs || []; }).catch(() => {}),
+      ]);
+
+      const keyRoommates = occ.filter(o => (
+        Number(o.student_id) !== Number(rm.key_holder_id)
+        && o.status !== '离校办理中'
+        && o.status !== '已离校'
+      ));
+      const keySection = el('div', { class: 'stack-sm', style: 'padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--muted)' },
+        el('div', { class: 'row-between gap-1', style: 'align-items:center' },
+          el('div', { class: 'row gap-1', style: 'align-items:center' },
+            icon('key-round', 15),
+            el('h3', { class: 'panel-title', style: 'margin:0;font-size:var(--text-sm)' }, '宿舍钥匙 / 锁管理'),
+            buildKeyBadge(rm, false) || pill('未领取', 'neutral')
+          ),
+          el('span', { class: 'muted-sm num' }, rm.key_code ? `编号：${rm.key_code}` : '未设编号')
+        ),
+        el('div', { class: 'muted-sm' }, rm.key_status === 'held'
+          ? `当前保管人：${rm.key_holder_name || '未知'}${rm.key_updated_at ? ` · ${fmtDT(rm.key_updated_at).slice(5, 16)}` : ''}`
+          : (rm.key_status === 'lost' ? '钥匙/锁已登记丢失，补配后可由管理员重置' : (rm.key_status === 'returned' ? '钥匙已归还老师，待下次领取' : '暂无学生保管钥匙'))),
+        canKey ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
+          rm.key_status !== 'held' && !rm.bad && occ.length > 0 ? btn('登记领取', {
+            size: 'sm', variant: 'primary', iconName: 'key-round',
+            onClick: () => openKeyIssueDialog(rm, occ, renderRoom),
+          }) : null,
+          rm.key_status === 'held' ? btn('钥匙转交同室同学', {
+            size: 'sm', variant: 'outline', iconName: 'arrow-left-right',
+            disabled: !keyRoommates.length,
+            title: keyRoommates.length ? '转交给同宿舍其他在宿同学（二人确认）' : '同宿舍暂无其他可接收同学',
+            onClick: () => openKeyTransferDialog(rm, occ, renderRoom),
+          }) : null,
+          rm.key_status === 'held' ? btn('归还老师', {
+            size: 'sm', variant: 'outline',
+            onClick: () => openKeyReturnDialog(rm, renderRoom),
+          }) : null,
+          rm.key_status !== 'lost' ? btn(`登记丢失（扣${getKeyLostFee()}元）`, {
+            size: 'sm', variant: 'destructive-outline',
+            onClick: () => openKeyLostDialog(rm, renderRoom),
+          }) : null,
+          canManage ? btn('补配重置', {
+            size: 'sm', variant: 'ghost', iconName: 'rotate-ccw',
+            onClick: () => openKeyResetDialog(rm, renderRoom),
+          }) : null
+        ) : null,
+        keyLogs.length ? el('div', { class: 'key-log-list' }, ...keyLogs.slice(0, 8).map(lg => {
+          const actTxt = KEY_ACTION_LABELS[lg.action] || lg.action;
+          const who = lg.action === 'transfer'
+            ? `${lg.from_student_name || '原保管人'} → ${lg.to_student_name || '接收人'}`
+            : (lg.to_student_name || lg.from_student_name || '');
+          const feeTxt = Number(lg.deduct_amount) > 0 ? ` · 扣 ¥${lg.deduct_amount}` : '';
+          return el('div', { class: 'key-log-item' },
+            el('div', { class: 'row-between gap-1' },
+              el('strong', { style: 'font-size:12px' }, actTxt, who ? ` · ${who}` : '', feeTxt),
+              el('span', { class: 'muted-sm num', style: 'font-size:11px' }, fmtDT(lg.at).slice(5, 16))
+            ),
+            el('div', { class: 'muted-sm', style: 'font-size:11.5px' }, `${lg.key_code ? `[${lg.key_code}] ` : ''}${lg.note ? lg.note + ' · ' : ''}经办：${opText({ by: lg.by, by_name: lg.by_name })}`)
+          );
+        })) : el('div', { class: 'muted-sm' }, '暂无钥匙交接记录')
+      );
 
       const bedRows = bedsMap.map(b => {
         const o = b.occ;
@@ -713,6 +1025,7 @@ export async function dorm(m) {
               el('tbody', {}, bedRows)
             ))
           ),
+          keySection,
           el('div', { class: 'row gap-1' },
             btn('打印本房门贴', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printDormDoorCards([rm], occ) })
           ),
@@ -1015,7 +1328,7 @@ export async function dorm(m) {
       const list = data.dorms.filter(d => {
         if (activeBuilding && d.building !== activeBuilding) return false;
         const names = (occByDorm.get(d.id) || []).map(o => o.name).join(' ');
-        return matchKw(roomKw, d.room, `${d.floor}层`, d.sex, d.class_name || '混合', names, d.note);
+        return matchKw(roomKw, d.room, `${d.floor}层`, d.sex, d.class_name || '混合', names, d.note, d.key_code, d.key_holder_name);
       });
       const byFloor = new Map();
       for (const d of list) {
@@ -1099,9 +1412,9 @@ export async function dorm(m) {
                   ? el('span', { class: 'room-class-tag is-exclusive', title: `专属班级：${d.class_name}` }, d.class_name)
                   : el('span', { class: 'room-class-tag is-mixed' }, '混合')
               ),
-              el('div', { class: 'row-between', style: 'gap:4px;margin-top:-2px' },
+              el('div', { class: 'row-between', style: 'gap:4px;margin-top:-2px;align-items:center' },
                 el('span', { class: 'muted-sm num' }, `${!activeCampus && d.campus ? d.campus + ' · ' : ''}${d.bad ? '不可用' : `${d.used}/${d.beds}`}`),
-                prioLabel
+                prioLabel || buildKeyBadge(d, true)
               ),
               d.bad
                 ? el('div', { class: 'room-names' }, d.note || '不可用')
@@ -1357,6 +1670,10 @@ export async function dorm(m) {
             : el('span', { class: 'room-class-tag is-mixed' }, '混合'),
         },
         { key: 'used', label: '已住/床位', sortable: true, class: 'num', render: d => `${d.used} / ${d.beds}` },
+        {
+          key: 'key_code', label: '钥匙/锁', sortable: true, class: 'nowrap',
+          render: d => buildKeyBadge(d, false) || el('span', { class: 'muted' }, '未编号'),
+        },
         { key: 'bad', label: '状态', sortable: true, render: d => d.bad ? pill(d.note ? `不可用·${d.note}` : '不可用', 'danger') : pill(d.used >= d.beds ? '已满' : '可用', d.used >= d.beds ? 'neutral' : 'ok') },
         { key: 'occ', label: '在住学生', class: 'muted', render: d => (occByDorm.get(d.id) || []).join('、') || '空' },
         { key: 'note', label: '备注', class: 'muted', render: d => d.note || '' },
@@ -1393,7 +1710,7 @@ export async function dorm(m) {
       if (roomFilter.status === 'free' && (d.bad || d.used >= d.beds)) return false;
       if (roomFilter.status === 'full' && (d.bad || d.used < d.beds)) return false;
       if (roomFilter.status === 'bad' && !d.bad) return false;
-      return matchKw(roomFilter.kw, d.building, d.room, d.class_name || '混合', `${d.floor}层`, (occByDorm.get(d.id) || []).join(' '), d.note);
+      return matchKw(roomFilter.kw, d.building, d.room, d.class_name || '混合', `${d.floor}层`, (occByDorm.get(d.id) || []).join(' '), d.note, d.key_code, d.key_holder_name);
     }), { resetPage: true });
     kw.addEventListener('input', () => { roomFilter.kw = kw.value; refresh(); });
     bSel.addEventListener('change', () => { roomFilter.b = bSel.value; refresh(); });
@@ -1486,9 +1803,56 @@ export async function dorm(m) {
     canManage ? btn('新建宿舍', { iconName: 'building-2', onClick: launchSmartBuilder }) : null,
   ].filter(Boolean);
 
+  const sheetBar = el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
+    el('div', { class: 'muted-sm' }, '标准表单打印与导出（按当前校区与楼栋筛选）：'),
+    el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
+      btn('打印宿舍分配表', {
+        size: 'sm', variant: 'outline', iconName: 'printer',
+        onClick: async (e) => {
+          const r = await runAction(e && e.currentTarget, () => api('/api/export/dorm-sheet' + buildSheetQuery()));
+          if (r === undefined) return;
+          printDormAllocationSheet(r);
+        },
+      }),
+      canExport ? btn('导出宿舍分配表(.xlsx)', {
+        size: 'sm', variant: 'outline', iconName: 'download',
+        onClick: () => downloadFile('/api/export/dorm-sheet' + buildSheetQuery('xlsx'), '宿舍分配表.xlsx').catch(e => toast(e.message, 'err')),
+      }) : null,
+      btn('打印/导出交接清单', {
+        size: 'sm', variant: 'outline', iconName: 'clipboard-list',
+        onClick: () => openDialog({
+          title: '宿舍交接清单（打印 / 导出）',
+          description: '按当前校区与楼栋筛选生成标准《宿舍交接清单》',
+          content: el('p', { class: 'muted' }, '可直接浏览器 A4 打印，或下载标准 Excel (.xlsx) 表格存档。'),
+          actions: [
+            { label: '关闭', variant: 'outline' },
+            ...(canExport ? [{
+              label: '导出 Excel (.xlsx)',
+              variant: 'outline',
+              iconName: 'download',
+              onClick: () => {
+                downloadFile('/api/export/handover-sheet' + buildSheetQuery('xlsx'), '宿舍交接清单.xlsx').catch(e => toast(e.message, 'err'));
+              },
+            }] : []),
+            {
+              label: '立即打印',
+              variant: 'primary',
+              iconName: 'printer',
+              onClick: async ({ event }) => {
+                const r = await runAction(event && event.currentTarget, () => api('/api/export/handover-sheet' + buildSheetQuery()));
+                if (r === undefined) return false;
+                printHandoverChecklist(r);
+              },
+            },
+          ],
+        }),
+      })
+    )
+  );
+
   m.append(
-    pageHeader('宿舍楼控', '楼层独立分男女、支持班级专属/混合宿舍与床铺级分配；选中左侧待分宿学员后点击空床铺即可入住', actions),
-    el('div', { class: 'stack' }, campusBarHost, claimBarHost, summaryWrap, stageWrap)
+    pageHeader('宿舍楼控', '楼层独立分男女、支持班级专属/混合宿舍、床铺级分配与钥匙/锁全流程交接', actions),
+    el('div', { class: 'stack' }, campusBarHost, claimBarHost, sheetBar, summaryWrap, stageWrap)
   );
   await reload(false);
 
