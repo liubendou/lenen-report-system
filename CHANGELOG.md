@@ -2,6 +2,14 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.2.0] - 2026-12-23 · 乐恩办公系统 Phase 2B
+
+### 新增与升级
+- **教室座位影院式选座与画笔编排（`#classrooms`）**：新增 `classrooms`、`classroom_seats`、`seat_assign`（含部分唯一索引防重复占座/一人多座）与 `lib/routes_classrooms.js`；支持 `rows×cols` 建教室、画笔式编排过道/柱子/不可用/彩色区域（`seats/batch-update` 支持 `row_lr`/`row_snake`/`zone_row` 自动重编座号与在座防误改）、双视角切换（学生讲台在上 / 老师讲台在下）与横向 A4 座位表原样打印（`printClassroomSeatChart`）
+- **按报名先后一键自动排座**：`POST /api/classroom/auto-seat`（支持 `dry_run` 预览与区域/班级/院校/课型过滤）严格遵循 3 级优先级（`signup_at` 报名时间 → 四项必缴缴清时间 → 建档顺序）；支持 `seat/assign`（同生移座自动释放旧座）、`seat/swap`（事务先停后插原子互换）与 `seat/unassign`；跨校区修改在座学员拦截 400、离校退宿（`depart/refund`）自动释放座位，`camp-roster` 导出同步填充真实教室座位号；报到工作台扩充至 `Alt+1~7`（接入教室选座与短信通知步骤）
+- **零依赖短信通知网关（`lib/sms.js`）**：纯 `node:crypto` + 原生 `fetch()` 支持阿里云、腾讯云与自定义 Webhook（Bearer + HMAC-SHA256 `X-Lenen-Signature`）；内置 SSRF 协议/主机防护、60s 单生冷却（429）、`sms_logs` 留痕及离线一键复制（`mode='copy'`）；系统设置接入短信网关配置（仅校长 `_system` 可读写，密钥严格脱敏且 `/api/me`/`/api/settings`/`audit` 零明文泄露）
+- **数据库 `user_version = 17 → 18` 与 31 项权限**：`GROUPS` 新增「教室」（共 **11 组 / 31 项权限**，新增 `classroom.view`/`classroom.manage`/`classroom.assign`/`sms.send`），老非系统岗位平滑补权，校长自动同步全量 31 项权限；版本与资源戳升级至 `4.2.0` / `?v=39`；新增 `test/v4-phase2b-regression.js` 并接入 `test/run-all.js`（9 大套件）
+
 ## [4.1.0] - 2026-12-23 · 乐恩办公系统 Phase 2A
 
 ### 新增与升级

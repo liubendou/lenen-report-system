@@ -27,11 +27,12 @@ export async function settings(m) {
   );
 
   async function load(silent = false) {
-    let sj, pj;
+    let sj, pj, smsj;
     try {
-      [sj, pj] = await Promise.all([
+      [sj, pj, smsj] = await Promise.all([
         api('/api/settings', undefined, 'GET', { silent }),
         api('/api/fee-presets', undefined, 'GET', { silent }),
+        api('/api/sms/config', undefined, 'GET', { silent: true }).catch(() => ({})),
       ]);
     } catch (e) {
       body.replaceChildren(el('div', { class: 'panel text-danger' }, e.message));
@@ -41,6 +42,7 @@ export async function settings(m) {
     const cfg = sj.settings || {};
     const sys = sj.system || {};
     const presets = (pj && pj.presets) || [];
+    const smsCfg = (smsj && (smsj.config || smsj)) || {};
     applySettings(cfg);
 
     // 1. 运行健康与安全状态
@@ -210,7 +212,197 @@ export async function settings(m) {
       prTbl
     );
 
-    body.replaceChildren(healthSec, cfgSec, bkSec, prSec);
+    // 5. 报到完成短信通知网关配置
+    const SMS_PROVIDER_META = {
+      aliyun: { label: '已启用阿里云', tone: 'ok' },
+      tencent: { label: '已启用腾讯云', tone: 'ok' },
+      webhook: { label: '已启用 Webhook', tone: 'ok' },
+    };
+    const initProvider = smsCfg.sms_provider || cfg.sms_provider || '';
+    const smsConfigured = !!(smsCfg.configured && initProvider && SMS_PROVIDER_META[initProvider]);
+    const smsStatusBadge = smsConfigured
+      ? el('span', { class: 'sms-status-pill' }, pill(SMS_PROVIDER_META[initProvider].label, SMS_PROVIDER_META[initProvider].tone))
+      : el('span', { class: 'sms-status-pill' }, pill('未配置（使用一键复制文案兜底）', 'warn'));
+
+    const sProvider = el('select', { class: 'select' },
+      el('option', { value: '', selected: !initProvider }, '暂不启用真发（仅一键复制文案兜底）'),
+      el('option', { value: 'aliyun', selected: initProvider === 'aliyun' }, '阿里云短信（Dysmsapi）'),
+      el('option', { value: 'tencent', selected: initProvider === 'tencent' }, '腾讯云短信（TC3）'),
+      el('option', { value: 'webhook', selected: initProvider === 'webhook' }, '通用 HTTP Webhook')
+    );
+    const sSignName = el('input', { class: 'input', value: smsCfg.sms_sign_name || cfg.sms_sign_name || '', maxlength: 40, placeholder: '如：乐恩教育' });
+    const sTplCode = el('input', { class: 'input', value: smsCfg.sms_template_code || cfg.sms_template_code || '', maxlength: 80, placeholder: '阿里云 TemplateCode / 腾讯云 TemplateId' });
+    const sSdkAppId = el('input', { class: 'input num', value: smsCfg.sms_sdk_app_id || cfg.sms_sdk_app_id || '', maxlength: 40, placeholder: '如：1400000000' });
+    const sRegion = el('input', { class: 'input', value: smsCfg.sms_region || cfg.sms_region || 'ap-guangzhou', maxlength: 40, placeholder: '默认 ap-guangzhou' });
+    const sKeyId = el('input', {
+      class: 'input',
+      value: '',
+      maxlength: 120,
+      autocomplete: 'off',
+      placeholder: smsCfg.access_key_id_mask ? `已配置：${smsCfg.access_key_id_mask}（留空保持不变）` : '请输入 AccessKey ID / SecretId',
+    });
+    const sKeySecret = el('input', {
+      type: 'password',
+      class: 'input',
+      value: '',
+      maxlength: 160,
+      autocomplete: 'new-password',
+      placeholder: smsCfg.has_secret ? '已配置，留空保持不变' : '请输入 AccessKey Secret / SecretKey',
+    });
+    const sClearSecret = el('input', { type: 'checkbox' });
+    const sWebhookUrl = el('input', {
+      class: 'input',
+      value: smsCfg.sms_webhook_url || cfg.sms_webhook_url || '',
+      maxlength: 300,
+      placeholder: 'https://example.com/sms-hook',
+    });
+    const sWebhookToken = el('input', {
+      type: 'password',
+      class: 'input',
+      value: '',
+      maxlength: 200,
+      autocomplete: 'new-password',
+      placeholder: smsCfg.has_webhook_token ? '已配置，留空保持不变' : 'Bearer Token 或签名密钥（可选）',
+    });
+    const sClearToken = el('input', { type: 'checkbox' });
+
+    const defaultSmsTpl = '【{org}】{name}同学您好，您已完成报到！班级：{class}，教室：{classroom}，座位号：{seat}，宿舍：{dorm}。祝学习顺利！';
+    const sMsgTpl = el('textarea', {
+      class: 'input',
+      rows: 3,
+      maxlength: 500,
+      style: 'resize:vertical;min-height:76px;font:inherit',
+    }, smsCfg.sms_message_tpl || cfg.sms_message_tpl || defaultSmsTpl);
+    sMsgTpl.value = smsCfg.sms_message_tpl || cfg.sms_message_tpl || defaultSmsTpl;
+
+    const previewTextEl = el('div', { style: 'white-space:pre-wrap;line-height:1.6' }, '');
+    const sampleVars = {
+      org: cfg.org_name || '乐恩教育',
+      name: '张小明',
+      class: '强化一班',
+      classroom: '大教室101',
+      seat: 'A03',
+      dorm: '1号楼201 · 1上',
+      report_no: 'B012',
+    };
+    const updateSmsPreview = () => {
+      const tpl = sMsgTpl.value || '';
+      previewTextEl.textContent = tpl.replace(/\{(org|name|class|classroom|seat|dorm|report_no)\}/g, (_, k) => sampleVars[k] || '');
+    };
+    sMsgTpl.addEventListener('input', updateSmsPreview);
+    updateSmsPreview();
+
+    const tplVars = ['{org}', '{name}', '{class}', '{classroom}', '{seat}', '{dorm}', '{report_no}'];
+    const insertVar = (token) => {
+      const start = sMsgTpl.selectionStart ?? sMsgTpl.value.length;
+      const end = sMsgTpl.selectionEnd ?? sMsgTpl.value.length;
+      const v = sMsgTpl.value;
+      sMsgTpl.value = v.slice(0, start) + token + v.slice(end);
+      sMsgTpl.focus();
+      const pos = start + token.length;
+      try { sMsgTpl.setSelectionRange(pos, pos); } catch {}
+      updateSmsPreview();
+    };
+
+    const signField = el('div', { class: 'field' }, el('label', {}, '短信签名（sms_sign_name）'), sSignName);
+    const tplCodeField = el('div', { class: 'field' }, el('label', {}, '模板 Code / ID（sms_template_code）'), sTplCode);
+    const sdkAppField = el('div', { class: 'field' }, el('label', {}, 'SmsSdkAppId（腾讯云必填）'), sSdkAppId);
+    const regionField = el('div', { class: 'field' }, el('label', {}, '地域（sms_region）'), sRegion);
+    const keyIdField = el('div', { class: 'field' }, el('label', {}, 'AccessKey ID / SecretId'), sKeyId);
+    const keySecretField = el('div', { class: 'field' },
+      el('label', {}, 'AccessKey Secret / SecretKey'),
+      sKeySecret,
+      smsCfg.has_secret ? el('label', { class: 'check-label', style: 'margin-top:4px;font-size:12px' }, sClearSecret, '清空已保存的 Secret / ID') : null
+    );
+    const webhookUrlField = el('div', { class: 'field' }, el('label', {}, 'Webhook URL（POST JSON）'), sWebhookUrl);
+    const webhookTokenField = el('div', { class: 'field' },
+      el('label', {}, 'Bearer Token / 签名密钥（可选）'),
+      sWebhookToken,
+      smsCfg.has_webhook_token ? el('label', { class: 'check-label', style: 'margin-top:4px;font-size:12px' }, sClearToken, '清空已保存的 Webhook Token') : null
+    );
+
+    const dynamicFields = el('div', { class: 'grid-2', style: 'gap:12px' },
+      signField, tplCodeField, sdkAppField, regionField, keyIdField, keySecretField, webhookUrlField, webhookTokenField
+    );
+    const syncSmsFields = () => {
+      const pv = sProvider.value;
+      const isAli = pv === 'aliyun';
+      const isTx = pv === 'tencent';
+      const isWh = pv === 'webhook';
+      dynamicFields.hidden = !pv;
+      signField.hidden = !(isAli || isTx);
+      tplCodeField.hidden = !(isAli || isTx);
+      sdkAppField.hidden = !isTx;
+      regionField.hidden = !isTx;
+      keyIdField.hidden = !(isAli || isTx);
+      keySecretField.hidden = !(isAli || isTx);
+      webhookUrlField.hidden = !isWh;
+      webhookTokenField.hidden = !isWh;
+    };
+    sProvider.addEventListener('change', syncSmsFields);
+    syncSmsFields();
+
+    const smsSaveBtn = btn('保存短信网关设置', { type: 'submit', iconName: 'check' });
+    const smsForm = el('form', {
+      class: 'stack-sm',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const payload = {
+          sms_provider: sProvider.value,
+          sms_sign_name: sSignName.value.trim(),
+          sms_template_code: sTplCode.value.trim(),
+          sms_sdk_app_id: sSdkAppId.value.trim(),
+          sms_region: sRegion.value.trim() || 'ap-guangzhou',
+          sms_webhook_url: sWebhookUrl.value.trim(),
+          sms_message_tpl: sMsgTpl.value.trim() || defaultSmsTpl,
+        };
+        if (sClearSecret.checked) {
+          payload.clear_secret = true;
+          payload.sms_access_key_id = '';
+          payload.sms_access_key_secret = '';
+        } else {
+          if (sKeyId.value.trim()) payload.sms_access_key_id = sKeyId.value.trim();
+          if (sKeySecret.value.trim()) payload.sms_access_key_secret = sKeySecret.value.trim();
+        }
+        if (sClearToken.checked) {
+          payload.clear_webhook_token = true;
+          payload.sms_webhook_token = '';
+        } else if (sWebhookToken.value.trim()) {
+          payload.sms_webhook_token = sWebhookToken.value.trim();
+        }
+        const r = await runAction(smsSaveBtn, () => api('/api/sms/config', payload), {
+          okMsg: '短信网关设置已保存',
+        });
+        if (r !== undefined) load(true);
+      },
+    },
+      el('div', { class: 'field', style: 'max-width:420px' }, el('label', {}, '短信服务商'), sProvider),
+      dynamicFields,
+      el('div', { class: 'field' },
+        el('label', {}, '报到完成通知文案模板（支持点击下方变量插入）'),
+        el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;margin-bottom:6px' },
+          ...tplVars.map(tv => btn(tv, { size: 'sm', variant: 'outline', onClick: () => insertVar(tv) }))
+        ),
+        sMsgTpl
+      ),
+      el('div', { class: 'sms-preview-box' },
+        el('div', { class: 'muted', style: 'font-size:12px;margin-bottom:4px;font-weight:600' }, '实时示例预览：'),
+        previewTextEl
+      ),
+      el('div', { class: 'row' }, smsSaveBtn)
+    );
+    const smsSec = el('section', { class: 'panel stack-sm' },
+      el('div', { class: 'panel-head', style: 'margin-bottom:0' },
+        el('div', {},
+          el('h2', { class: 'panel-title' }, '报到完成短信通知网关'),
+          el('p', { class: 'panel-sub' }, '零依赖原生对接阿里云 / 腾讯云 / Webhook；密钥仅写入受保护配置，绝不回显或进入审计日志')
+        ),
+        smsStatusBadge
+      ),
+      smsForm
+    );
+
+    body.replaceChildren(healthSec, cfgSec, smsSec, bkSec, prSec);
   }
 
   const unsub = onDataChange(['settings'], () => load(true));

@@ -56,6 +56,88 @@ export async function openStudentDrawer(studentId, opts = {}) {
     };
   }
 
+  async function openSmsDialog(s) {
+    let pv;
+    try {
+      pv = await api('/api/sms/preview', { student_id: s.id }, 'POST');
+    } catch (e) {
+      toast(e.message || '加载短信预览失败', 'err');
+      return;
+    }
+    const msgBox = el('textarea', {
+      class: 'textarea input',
+      rows: 4,
+      style: 'width:100%;min-height:96px;resize:vertical',
+      value: pv.content || '',
+    });
+    const phoneVal = pv.phone || s.phone || '';
+    const logs = (pv.recent_logs || []).slice(0, 5);
+    openDialog({
+      title: `预览 / 发送报到短信：${s.name}`,
+      description: phoneVal ? `目标手机号：${phoneVal}` : '当前未填写手机号，可先复制文案或补充手机号',
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'sms-preview-box' },
+          el('div', { class: 'row gap-2 mb-2' },
+            pill(pv.configured ? `已启用 ${pv.provider}` : '未配置网关（支持一键复制）', pv.configured ? 'ok' : 'warn')
+          ),
+          msgBox
+        ),
+        logs.length ? el('div', { class: 'stack-sm' },
+          el('div', { class: 'muted-sm', style: 'font-weight:600' }, `最近记录（${logs.length} 条）`),
+          ...logs.map(lg => el('div', { class: 'row-between fs-xs' },
+            el('span', { class: 'muted' }, `${fmtDT(lg.at)} · ${lg.provider || 'offline'}`),
+            pill(lg.status === 'copied' ? '已复制' : (lg.status === 'sent' ? '已发送' : lg.status), lg.status === 'failed' ? 'danger' : 'ok')
+          ))
+        ) : null
+      ),
+      actions: [
+        { label: '关闭', variant: 'outline' },
+        {
+          label: '一键复制文案',
+          variant: 'outline',
+          iconName: 'copy',
+          onClick: async ({ event }) => {
+            const target = event && event.currentTarget;
+            const r = await runAction(target, async () => {
+              const text = msgBox.value.trim();
+              if (!text) throw new Error('短信内容不能为空');
+              try {
+                if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+              } catch {}
+              return await api('/api/sms/send', { student_id: s.id, mode: 'copy', content: text });
+            }, { okMsg: '已复制通知文案并记录留痕' });
+            if (r === undefined) return false;
+          },
+        },
+        ...(has('sms.send') ? [{
+          label: '发送短信',
+          variant: 'primary',
+          iconName: 'check',
+          onClick: async ({ event }) => {
+            if (!pv.configured) {
+              toast('尚未配置短信网关，请先使用一键复制或由校长在系统设置配置', 'warn', { duration: 4200 });
+              return false;
+            }
+            if (!phoneVal) {
+              toast('该学员无手机号，请先编辑补填', 'warn');
+              return false;
+            }
+            const r = await runAction(event && event.currentTarget, () => api('/api/sms/send', {
+              student_id: s.id, mode: 'send', content: msgBox.value.trim(),
+            }));
+            if (r === undefined) return false;
+            if (r && r.ok && r.status !== 'failed') {
+              toast('短信已提交发送', 'ok');
+            } else {
+              toast((r && r.error) || '短信发送失败', 'err');
+              return false;
+            }
+          },
+        }] : []),
+      ],
+    });
+  }
+
   function bedSuffix(d) {
     if (!d) return '';
     if (d.bed_name) return ` · ${d.bed_name}`;
@@ -275,6 +357,19 @@ export async function openStudentDrawer(studentId, opts = {}) {
                 el('div', {}, el('div', { class: 'muted' }, '报考专业'), el('div', {}, s.major || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '性别 / 校区 / 班级'), el('div', {}, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)),
                 el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}${bedSuffix(j.dorm)}` : '未分配')),
+                el('div', {}, el('div', { class: 'muted' }, '教室座位'),
+                  el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+                    el('span', {}, j.seat && j.seat.seat_no ? `${j.seat.classroom_name || ''} · ${j.seat.seat_no}号座` : (s.seat_no ? `${s.classroom_name || ''} · ${s.seat_no}号座` : '未排座')),
+                    has(['classroom.view', 'classroom.assign', 'classroom.manage']) ? btn('排座', {
+                      size: 'sm', variant: 'ghost', iconName: 'grid',
+                      onClick: () => {
+                        const cid = (j.seat && j.seat.classroom_id) || s.classroom_id || '';
+                        dlg.close();
+                        navigate('#classrooms', { ...(cid ? { cid } : {}), sid: s.id });
+                      },
+                    }) : null
+                  )
+                ),
                 el('div', {}, el('div', { class: 'muted' }, '健康状况'), el('div', {}, s.health_status || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '学生诉求'), el('div', {}, s.requests || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '报名时间'), el('div', { class: 'num' }, fmtDT(s.signup_at) || '—')),
@@ -315,6 +410,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
               onClick: () => { dlg.close(); navigate('#departure', { sid: s.id }); },
             }) : null,
             btn('打印入住回执', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printReceipt(j) }),
+            has(['student.view', 'sms.send']) ? btn('预览/发报到短信', { size: 'sm', variant: 'outline', iconName: 'copy', onClick: () => openSmsDialog(s) }) : null,
             canDel ? btn('删除误录学生', {
               size: 'sm', variant: 'destructive-outline', iconName: 'trash',
               onClick: async (e) => {

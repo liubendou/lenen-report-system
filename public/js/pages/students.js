@@ -79,9 +79,11 @@ export async function students(m) {
   const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
 
   function dormCellLabel(s) {
-    if (!s.dorm_label) return '未分配';
-    const bTxt = s.dorm_bed_name || (Number(s.dorm_bed_no) > 0 ? `${s.dorm_bed_no}号床` : '');
-    return bTxt ? `${s.dorm_label} · ${bTxt}` : s.dorm_label;
+    const dormPart = s.dorm_label
+      ? `${s.dorm_label}${s.dorm_bed_name || (Number(s.dorm_bed_no) > 0 ? `${s.dorm_bed_no}号床` : '') ? ` · ${s.dorm_bed_name || `${s.dorm_bed_no}号床`}` : ''}`
+      : '未分配';
+    const seatPart = s.seat_no ? `${s.classroom_name ? `${s.classroom_name} ` : ''}${s.seat_no}座` : '';
+    return seatPart ? `${dormPart} / ${seatPart}` : dormPart;
   }
 
   function updateBulkBar() {
@@ -402,7 +404,7 @@ export async function students(m) {
         canEdit ? el('th', { class: 'dt-col-chk' }, headChk) : null,
         el('th', {}, '姓名'), el('th', {}, '报到号'), el('th', {}, '性别'), el('th', {}, '身份证号'),
         el('th', {}, '校区'), el('th', {}, '班级'), el('th', {}, '状态'),
-        el('th', {}, '缴费'), el('th', {}, '宿舍'), el('th', {}, '手机号'),
+        el('th', {}, '缴费'), el('th', {}, '宿舍 / 座位'), el('th', {}, '手机号'),
         el('th', {}, '报到时间'), el('th', {}, '经办人')
       )),
       el('tbody', {}, rows.map(s => {
@@ -440,7 +442,7 @@ export async function students(m) {
       el('div', { class: 'm-card-head' }, el('span', {}, s.name, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)), pill(s.status, statusTone(s.status))),
       el('div', { class: 'm-card-grid' },
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
-        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}`))
+        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍·座位'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}`))
       )
     )));
     listWrap.replaceChildren(el('div', { class: 'table-wrap dt-desktop is-sticky' }, tbl), cards);
