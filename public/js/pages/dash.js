@@ -96,10 +96,19 @@ export async function dash(m) {
       todos.push(todoCard('今日未打卡', d.attendance.missingTotal, 'warn', 'fingerprint', '查看缺勤与补卡', () => navigate('#attendance', { state: '缺勤' })));
     }
     if (has(['leave.record', 'leave.close']) && q.overdueLeaves !== undefined) {
-      todos.push(todoCard('超期未销假', q.overdueLeaves, 'danger', 'alert-triangle', '联系学生并销假', () => navigate('#leaves', { overdue: '1' })));
+      todos.push(todoCard('超期未销假', q.overdueLeaves, 'danger', 'alert-triangle', '联系学生并销假', () => navigate('#attendance', { tab: 'leaves', overdue: '1' })));
     }
     if (has('depart.process') && q.departing !== undefined) {
-      todos.push(todoCard('离校办理中', q.departing, 'warn', 'door-open', '收物资并退押金', () => navigate('#departure')));
+      todos.push(todoCard('离校办理中', q.departing, 'warn', 'door-open', '收物资并退押金', () => navigate('#ops', { tab: 'departure' })));
+    }
+    if (has(['repair.report', 'repair.handle']) && q.openRepairs !== undefined) {
+      todos.push(todoCard('待处理维修', q.openRepairs, 'warn', 'wrench', '查看并跟进维修', () => navigate('#ops', { tab: 'repairs' })));
+    }
+    if (has(['patrol.assign', 'patrol.record']) && q.pendingPatrols !== undefined) {
+      todos.push(todoCard('待完成巡查', q.pendingPatrols, 'info', 'clipboard-list', '前往巡查打卡', () => navigate('#ops', { tab: 'patrols' })));
+    }
+    if (has(['issue.report', 'issue.handle']) && q.openIssues !== undefined) {
+      todos.push(todoCard('待处理问题', q.openIssues, 'danger', 'alert-triangle', '查看并结案问题', () => navigate('#ops', { tab: 'issues' })));
     }
     if (todos.length) {
       blocks.push(el('section', { class: 'todo-grid', 'aria-label': '待办队列' }, ...todos));
@@ -114,6 +123,12 @@ export async function dash(m) {
     if (has('supply.record')) shortcuts.push(btn('物资发放', { size: 'sm', variant: 'outline', iconName: 'package', onClick: () => navigate('#supplies') }));
     if (has('book.give')) shortcuts.push(btn('教材发放', { size: 'sm', variant: 'outline', iconName: 'book-open', onClick: () => navigate('#books') }));
     if (has('score.import')) shortcuts.push(btn('成绩导入', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#scores') }));
+    if (has(['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle'])) {
+      shortcuts.push(btn('维修/巡查/问题', { size: 'sm', variant: 'outline', iconName: 'wrench', onClick: () => navigate('#ops', { tab: 'repairs' }) }));
+    }
+    if (has('att.report')) {
+      shortcuts.push(btn('考勤上报', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#attendance', { tab: 'report' }) }));
+    }
     if (state.me && state.me.system) shortcuts.push(btn('系统设置与备份', { size: 'sm', variant: 'outline', iconName: 'settings', onClick: () => navigate('#settings') }));
     if (shortcuts.length) {
       blocks.push(el('div', { class: 'row gap-2' }, ...shortcuts));

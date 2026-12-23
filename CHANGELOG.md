@@ -2,6 +2,15 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.4.0] - 2026-12-23 · 乐恩办公系统 Phase 4
+
+### 新增与升级
+- **磁盘媒体引擎（`lib/media.js`、`public/js/photo_uploader.js`）**：零依赖图片落盘 `${DATA_DIR}/uploads/YYYY-MM/<uuid>.<ext>`，严格校验 JPEG/PNG/WebP 魔数并拒收 SVG/HTML，单张上限 600KB，严格 `path.resolve` 防路径穿越；`GET /api/media?id=` 强制鉴权、校区隔离与 `ETag`/`304`/`private, no-cache`/`nosniff`；前端直调后置摄像头、Canvas 自动等比压缩至 `<= 1280px` / JPEG `0.75`，支持缩略图与大图预览灯箱
+- **后期管理工作台（`#ops`，`public/js/pages/post_ops.js`）**：收口整合 4 页签工作台（`维修管理 | 巡查记录 | 问题上报 | 离校办理`），保留 `#departure` 历史别名路由；**维修管理**（`/api/repairs/list|report|hold|complete|delete`）：支持关联宿舍/教室/公共区、`hold` 必填暂缓原因、`complete` **强制上传完工照**并记 `fixed_by/fixed_at`；**巡查记录**（`/api/patrols/list|task/save|task/delete|log/submit`）：支持排班分配、**强制现场拍照打卡**（后端写入登录人信息并自动完任务）、异常一键同事务转报维修单或问题单；**问题上报**（`/api/issues/list|report|update|delete`）：关联学员自动带出校区/班级/宿舍，支持指派/跟进/结案与跨校区 403 隔离
+- **学员考勤上报与 3 页签整合（`#attendance`，`public/js/pages/attendance_leaves.js`）**：整合 `刷卡打卡 | 考勤上报 | 请假销假` 3 页签并保留 `#leaves` 兼容别名；新增 `/api/att-reports/roster|submit|list`：支持 5 时段（`早自习 | 上午 | 下午 | 晚自习 | 查寝`）、自动预标当日有效请假、拦非本班学员 400、其余默认出勤、幂等 upsert 修改与异常明细回显；前端 5 秒极速点名网格适配亮/暗双主题与 `390px` 触控热区
+- **导航收口、徽标总览与角色模板**：侧栏精简为 **4 组 17 项**，移动端底栏按外勤/管理角色自适应；新增 `image`/`map-pin`/`clipboard-check`/`pause-circle`/`flag` 5 个 Lucide SVG 图标；`ROLE_PRESETS` 新增「维修师傅」「校园巡查员」「后期主管」3 套模板；`GET /api/badges` 与 `GET /api/dash` `queues` 增量返回 `openRepairs`/`pendingPatrols`/`openIssues`/`opsTotal`；校区列表计数、改名与 `force_clear` 删除完整级联 6 张新表
+- **数据库 `user_version = 19 → 20` 与 42 项权限**：`GROUPS` 新增「后期管理」（共 **13 组 / 42 项权限**，新增 `att.report`/`repair.report`/`repair.handle`/`patrol.assign`/`patrol.record`/`issue.report`/`issue.handle`），老岗位平滑补权（`dorm.manage`/`student.edit`/`att.manual`），校长自动同步全量 42 项权限；版本与资源戳升级至 `4.4.0` / `?v=41`；新增 `test/v4-phase4-regression.js` 并接入 `test/run-all.js`（11 大套件）
+
 ## [4.3.0] - 2026-12-23 · 乐恩办公系统 Phase 3
 
 ### 新增与升级

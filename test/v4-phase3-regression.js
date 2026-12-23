@@ -162,14 +162,14 @@ async function stopServer(srv) {
     const oldSup = JSON.parse(cdb.prepare('SELECT perms FROM positions WHERE id=2').get().perms);
     const oldFront = JSON.parse(cdb.prepare('SELECT perms FROM positions WHERE id=3').get().perms);
     cdb.close();
-    ok('v18->v19 schema user_version === 19、老数据零丢失、5 张新表及关键索引全在位',
-      uv === 19 && s31 && s31.name === '老生V18' &&
+    ok('v18->v19+ schema user_version >= 19、老数据零丢失、5 张新表及关键索引全在位',
+      uv >= 19 && s31 && s31.name === '老生V18' &&
       ['office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs'].every(t => tbls.has(t)) &&
       ['idx_office_campus', 'idx_oloans_item', 'idx_oloans_campus', 'idx_ologs_item', 'idx_ologs_campus', 'idx_wcard_stu_issued', 'idx_wcard_campus', 'idx_wclogs_card', 'idx_wclogs_stu'].every(i => idxs.has(i)),
       JSON.stringify({ uv, s31 }));
-    ok('v18->v19 校长自动同步 35 项权限 / 12 组，且老岗位平滑补权',
-      lres.status === 200 && lres.j.user.perms.length === 35 &&
-      posRes.j.permList.length === 35 && posRes.j.groups.length === 12 &&
+    ok('v18->v19+ 校长自动同步全量 42 项权限 / 13 组，且老岗位平滑补权',
+      lres.status === 200 && lres.j.user.perms.length === 42 &&
+      posRes.j.permList.length === 42 && posRes.j.groups.length === 13 &&
       ['office.manage', 'office.loan', 'watercard.manage', 'watercard.issue'].every(p => oldSup.includes(p)) &&
       oldFront.includes('watercard.issue') && !oldFront.includes('office.manage'),
       JSON.stringify({ admLen: lres.j && lres.j.user && lres.j.user.perms.length, gLen: posRes.j && posRes.j.groups.length, oldSup, oldFront }));

@@ -43,14 +43,29 @@ const ROLE_PRESETS = [
   },
   {
     name: '宿管后勤',
-    desc: '查看/管理宿舍与分宿、发物资发书、办公借还与水卡库管理、离校核验与报表',
-    perms: ['student.view', 'dorm.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue', 'depart.process', 'report.view'],
+    desc: '查看/管理宿舍与分宿、发物资发书、办公借还与水卡库管理、维修巡查问题上报、离校核验与报表',
+    perms: ['student.view', 'dorm.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue', 'repair.report', 'patrol.record', 'issue.report', 'depart.process', 'report.view'],
   },
   {
     name: '班主任',
-    desc: '管理所带班级学员、查看/分配教室座位、发报到短信、考勤补卡、请假销假与成绩',
-    perms: ['student.view', 'student.edit', 'classroom.view', 'classroom.assign', 'sms.send', 'att.view', 'att.manual', 'leave.record', 'leave.close', 'score.view', 'score.import', 'score.edit', 'report.view'],
+    desc: '管理所带班级学员、查看/分配教室座位、发报到短信、考勤上报与补卡、请假销假、问题维修上报与成绩',
+    perms: ['student.view', 'student.edit', 'classroom.view', 'classroom.assign', 'sms.send', 'att.view', 'att.manual', 'att.report', 'leave.record', 'leave.close', 'repair.report', 'issue.report', 'score.view', 'score.import', 'score.edit', 'report.view'],
     hintScope: true,
+  },
+  {
+    name: '维修师傅',
+    desc: '上报故障与接单维修、上传完工照片结案',
+    perms: ['repair.report', 'repair.handle'],
+  },
+  {
+    name: '校园巡查员',
+    desc: '执行现场巡查拍照打卡，发现异常可转报维修或问题',
+    perms: ['patrol.record', 'repair.report', 'issue.report'],
+  },
+  {
+    name: '后期主管',
+    desc: '统筹维修、巡查派单、问题跟进、离校办理与考勤上报查看',
+    perms: ['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle', 'depart.process', 'att.report', 'report.view'],
   },
   {
     name: '副校长',

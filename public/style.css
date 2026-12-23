@@ -2013,6 +2013,184 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .wc-badge.is-lost { color: var(--tone-danger); background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); font-weight: 600; }
 .wc-badge.is-damaged { color: var(--tone-warn); background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); font-weight: 600; }
 
+/* ==================== 11.9 v4.4 拍照上传 / 大图灯箱 / 后期管理 / 考勤点名 ==================== */
+
+/* 拍照上传组件 */
+.photo-up {
+  display: flex; flex-direction: column; gap: 8px; width: 100%;
+}
+.photo-up-drop {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: var(--radius);
+  border: 1.5px dashed var(--input); background: var(--muted);
+  color: var(--muted-foreground); font-size: var(--text-sm);
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.photo-up-drop:hover,
+.photo-up-drop.is-drag {
+  border-color: var(--primary); background: var(--accent); color: var(--accent-foreground);
+}
+.photo-up-thumb {
+  width: 84px; height: 84px; border-radius: calc(var(--radius) - 2px);
+  object-fit: cover; border: 1px solid var(--border); background: var(--card);
+  flex-shrink: 0; cursor: zoom-in;
+  transition: transform 130ms var(--ease-out), box-shadow 130ms var(--ease-out);
+}
+.photo-up-thumb:hover { transform: scale(1.03); box-shadow: var(--shadow-sm); }
+.photo-up-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.photo-up-meta {
+  font-size: var(--text-xs); color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums; line-height: 1.4;
+}
+
+/* 大图预览灯箱 */
+.img-lightbox {
+  position: fixed; inset: 0; z-index: 6000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(6, 10, 15, 0.86);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.img-lightbox-img {
+  max-width: min(92vw, 1200px); max-height: 88dvh;
+  border-radius: calc(var(--radius) + 2px);
+  object-fit: contain; box-shadow: var(--shadow-lg);
+  background: #0b1015;
+}
+.img-lightbox-close {
+  position: fixed; top: 14px; right: 14px; z-index: 6001;
+  width: 44px; height: 44px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.72); color: #f8fafc;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; font-size: 18px;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.img-lightbox-close:hover { background: rgba(15, 23, 42, 0.94); border-color: rgba(255, 255, 255, 0.5); }
+.img-lightbox-close:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* 后期管理：维修 / 巡查 / 问题卡片网格、状态与优先级徽标 */
+.ops-grid {
+  display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+.ops-card {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  padding: 14px 16px; border-radius: calc(var(--radius) + 2px);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+.ops-card:hover { border-color: var(--card-hover-border); box-shadow: var(--shadow-sm); }
+.ops-card-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap;
+}
+.ops-card-meta {
+  display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+  font-size: var(--text-xs); color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.ops-card-media {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.ops-thumb {
+  width: 68px; height: 68px; border-radius: calc(var(--radius) - 2px);
+  object-fit: cover; border: 1px solid var(--border); background: var(--muted);
+  cursor: zoom-in; flex-shrink: 0;
+  transition: transform 130ms var(--ease-out), border-color 130ms var(--ease-out);
+}
+.ops-thumb:hover { transform: scale(1.04); border-color: var(--primary); }
+
+.ops-status-open,
+.ops-status-hold,
+.ops-status-fixed,
+.ops-prio-urgent,
+.ops-prio-high,
+.ops-prio-normal,
+.ops-prio-low {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: var(--text-xs); font-weight: 600; line-height: 1.35;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.ops-status-open { color: var(--tone-info); background: var(--tone-info-bg); border-color: var(--tone-info-bd); }
+.ops-status-hold { color: var(--tone-warn); background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); }
+.ops-status-fixed { color: var(--tone-ok); background: var(--tone-ok-bg); border-color: var(--tone-ok-bd); }
+
+.ops-prio-urgent { color: var(--tone-danger); background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); }
+.ops-prio-high { color: var(--tone-warn); background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); }
+.ops-prio-normal { color: var(--tone-info); background: var(--tone-info-bg); border-color: var(--tone-info-bd); font-weight: 500; }
+.ops-prio-low { color: var(--tone-neutral); background: var(--tone-neutral-bg); border-color: var(--tone-neutral-bd); font-weight: 500; }
+
+/* 学员考勤 5 秒极速点名面板 */
+.att-period-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--muted);
+}
+.att-summary-bar {
+  display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--card);
+  font-size: var(--text-sm); font-variant-numeric: tabular-nums;
+}
+.att-roll-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.att-stu-card {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+  padding: 12px 13px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 130ms var(--ease-out), background-color 130ms var(--ease-out);
+}
+.att-stu-card:hover { border-color: var(--card-hover-border); }
+.att-state-pills {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px;
+}
+.att-st-present,
+.att-st-absent,
+.att-st-late,
+.att-st-leave {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 32px; padding: 4px 6px; border-radius: calc(var(--radius) - 3px);
+  font-family: inherit; font-size: var(--text-xs); font-weight: 500;
+  border: 1px solid var(--border); background: var(--card); color: var(--muted-foreground);
+  cursor: pointer; white-space: nowrap;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.att-st-present:hover { border-color: var(--tone-ok-bd); color: var(--tone-ok); }
+.att-st-absent:hover { border-color: var(--tone-danger-bd); color: var(--tone-danger); }
+.att-st-late:hover { border-color: var(--tone-warn-bd); color: var(--tone-warn); }
+.att-st-leave:hover { border-color: var(--tone-info-bd); color: var(--tone-info); }
+
+.att-st-present.is-active,
+.att-st-present[aria-pressed="true"],
+.att-stu-card.is-present .att-st-present {
+  background: var(--tone-ok-bg); border-color: var(--tone-ok-bd); color: var(--tone-ok); font-weight: 600;
+}
+.att-st-absent.is-active,
+.att-st-absent[aria-pressed="true"],
+.att-stu-card.is-absent .att-st-absent {
+  background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); color: var(--tone-danger); font-weight: 600;
+}
+.att-st-late.is-active,
+.att-st-late[aria-pressed="true"],
+.att-stu-card.is-late .att-st-late {
+  background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); color: var(--tone-warn); font-weight: 600;
+}
+.att-st-leave.is-active,
+.att-st-leave[aria-pressed="true"],
+.att-stu-card.is-leave .att-st-leave {
+  background: var(--tone-info-bg); border-color: var(--tone-info-bd); color: var(--tone-info); font-weight: 600;
+}
+.att-stu-card.is-absent { border-color: var(--tone-danger-bd); background: linear-gradient(180deg, var(--tone-danger-bg) 0%, var(--card) 60%); }
+.att-stu-card.is-late { border-color: var(--tone-warn-bd); background: linear-gradient(180deg, var(--tone-warn-bg) 0%, var(--card) 60%); }
+.att-stu-card.is-leave { border-color: var(--tone-info-bd); background: linear-gradient(180deg, var(--tone-info-bg) 0%, var(--card) 60%); }
+
 /* ==================== 12. 响应式断点 ==================== */
 @media (max-width: 1024px) {
   .app-sidebar {
@@ -2110,6 +2288,16 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   .m-card-v { overflow: hidden; text-overflow: ellipsis; }
   .checkin-match-list { grid-template-columns: 1fr; }
   .inspect-grid { grid-template-columns: 1fr; }
+  .ops-grid { grid-template-columns: 1fr; }
+  .att-roll-grid { grid-template-columns: 1fr; }
+  .photo-up-actions .btn,
+  .ops-card .btn,
+  .att-period-bar .qp-btn,
+  .att-period-bar .btn,
+  .att-st-present,
+  .att-st-absent,
+  .att-st-late,
+  .att-st-leave { min-height: 44px; }
   .bed-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .fee-gate-banner { padding: 10px 12px; }
 }

@@ -239,12 +239,12 @@ function rawGet(rawPath) {
     const plainAud = db.prepare("SELECT COUNT(*) AS n FROM audit WHERE target='130503196704015618' OR detail LIKE '%130503196704015618%'").get().n;
     ok('审计日志不含明文身份证号', plainAud === 0, plainAud);
     const uv = db.prepare('PRAGMA user_version').get().user_version;
-    ok('schema user_version=19', uv === 19, uv);
+    ok('schema user_version=20', uv === 20, uv);
     const tbls = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
-    ok('v3.3~v4.3 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs', 'office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs'].every(t => tbls.has(t)), [...tbls].join(','));
+    ok('v3.3~v4.4 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs', 'office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs', 'media_files', 'repairs', 'patrol_tasks', 'patrol_logs', 'issues', 'att_reports', 'att_report_items'].every(t => tbls.has(t)), [...tbls].join(','));
     const idxs = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));
-    ok('v3.2~v4.3 关键索引存在',
-      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus', 'idx_students_phone', 'idx_students_idcard_nonempty', 'idx_dorms_class', 'idx_da_dorm_bed', 'idx_students_report_no', 'idx_dorms_key_holder', 'idx_keylog_dorm', 'idx_sa_room', 'idx_sms_stu', 'idx_sms_at', 'idx_office_campus', 'idx_oloans_item', 'idx_oloans_campus', 'idx_ologs_item', 'idx_ologs_campus', 'idx_wcard_stu_issued', 'idx_wcard_campus', 'idx_wclogs_card', 'idx_wclogs_stu'].every(n => idxs.has(n)),
+    ok('v3.2~v4.4 关键索引存在',
+      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus', 'idx_students_phone', 'idx_students_idcard_nonempty', 'idx_dorms_class', 'idx_da_dorm_bed', 'idx_students_report_no', 'idx_dorms_key_holder', 'idx_keylog_dorm', 'idx_sa_room', 'idx_sms_stu', 'idx_sms_at', 'idx_office_campus', 'idx_oloans_item', 'idx_oloans_campus', 'idx_ologs_item', 'idx_ologs_campus', 'idx_wcard_stu_issued', 'idx_wcard_campus', 'idx_wclogs_card', 'idx_wclogs_stu', 'idx_media_campus', 'idx_repairs_campus_status', 'idx_ptasks_campus_date', 'idx_plogs_campus_at', 'idx_plogs_task', 'idx_issues_campus_status', 'idx_attrep_date_cls', 'idx_attitem_rep', 'idx_attitem_stu'].every(n => idxs.has(n)),
       [...idxs].join(','));
     const hasCampusCol = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map(r => r.name)).has('campus');
     ok('v3.4 dorms/supplies_catalog/books_catalog/inventory_log 均含 campus 列',

@@ -1,13 +1,13 @@
 'use strict';
-// 乐恩办公系统 v4.3.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
+// 乐恩办公系统 v4.4.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
 const http = require('node:http');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 
-const VERSION = '4.3.0';
-const ASSET_VER = '40';
+const VERSION = '4.4.0';
+const ASSET_VER = '41';
 const ASSET_CACHE = new Map(); // path -> { mtimeMs, size, raw, gz, etag }
 const GZ_TYPES = new Set([
   'text/css',
@@ -84,7 +84,7 @@ const D = {
 };
 
 const ROUTES = new Map();
-for (const mod of ['./lib/routes_core', './lib/routes_ops', './lib/routes_classrooms', './lib/routes_inventory', './lib/routes_admin', './lib/routes_settings']) {
+for (const mod of ['./lib/routes_core', './lib/routes_ops', './lib/routes_classrooms', './lib/routes_inventory', './lib/routes_postops', './lib/routes_admin', './lib/routes_settings']) {
   for (const r of require(mod)(D)) {
     const key = r.m + ' ' + r.p;
     if (ROUTES.has(key)) throw new Error('路由重复: ' + key);
