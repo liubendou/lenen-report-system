@@ -239,12 +239,12 @@ function rawGet(rawPath) {
     const plainAud = db.prepare("SELECT COUNT(*) AS n FROM audit WHERE target='130503196704015618' OR detail LIKE '%130503196704015618%'").get().n;
     ok('审计日志不含明文身份证号', plainAud === 0, plainAud);
     const uv = db.prepare('PRAGMA user_version').get().user_version;
-    ok('schema user_version=18', uv === 18, uv);
+    ok('schema user_version=19', uv === 19, uv);
     const tbls = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
-    ok('v3.3~v4.2 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs'].every(t => tbls.has(t)), [...tbls].join(','));
+    ok('v3.3~v4.3 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs', 'office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs'].every(t => tbls.has(t)), [...tbls].join(','));
     const idxs = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));
-    ok('v3.2~v4.2 关键索引存在',
-      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus', 'idx_students_phone', 'idx_students_idcard_nonempty', 'idx_dorms_class', 'idx_da_dorm_bed', 'idx_students_report_no', 'idx_dorms_key_holder', 'idx_keylog_dorm', 'idx_sa_room', 'idx_sms_stu', 'idx_sms_at'].every(n => idxs.has(n)),
+    ok('v3.2~v4.3 关键索引存在',
+      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus', 'idx_students_phone', 'idx_students_idcard_nonempty', 'idx_dorms_class', 'idx_da_dorm_bed', 'idx_students_report_no', 'idx_dorms_key_holder', 'idx_keylog_dorm', 'idx_sa_room', 'idx_sms_stu', 'idx_sms_at', 'idx_office_campus', 'idx_oloans_item', 'idx_oloans_campus', 'idx_ologs_item', 'idx_ologs_campus', 'idx_wcard_stu_issued', 'idx_wcard_campus', 'idx_wclogs_card', 'idx_wclogs_stu'].every(n => idxs.has(n)),
       [...idxs].join(','));
     const hasCampusCol = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map(r => r.name)).has('campus');
     ok('v3.4 dorms/supplies_catalog/books_catalog/inventory_log 均含 campus 列',

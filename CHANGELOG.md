@@ -2,6 +2,15 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.3.0] - 2026-12-23 · 乐恩办公系统 Phase 3
+
+### 新增与升级
+- **统一库管中心（`#inventory`，`public/js/pages/inventory_office_water.js`）**：将原 `宿舍物资` 与 `教材发书` 合并为一级菜单「库管中心」4 页签工作台（`宿舍物资 | 教材发书 | 办公借还 | 水卡库`），并保留 `#supplies` / `#books` 历史别名路由无缝兼容；页签切换与离开页面时严格清理 SSE 订阅与异步竞态
+- **办公物资借还台账（`lib/routes_inventory.js`）**：新增 `office_supplies`、`office_loans`、`office_logs` 及 `GET/POST /api/office/list|save|stock|delete|borrow|return`；按校区隔离（越界 403）、同名 409、负库存/超借 400、在借防删 400；支持在职员工下拉或手填借用人、醒目「当前在借清单」卡片、全额/部分归还自动回增库存并记录完整流水
+- **水卡库与 ID 读卡器直刷采集**：新增 `water_cards`（含部分唯一索引 `idx_wcard_stu_issued` 防一人多卡）、`water_card_logs` 及 `GET/POST /api/watercards/list|batch-add|issue|return|status|delete`；支持批量连刷入库（去重/非法卡号过滤，1-500 张）、报到「登记水卡」步骤（`Alt+1~8`）聚焦读卡框一刷自动建卡并绑定、缴费门禁与 `fee.override` 特批、同生防双卡 409、跨校区拦截 400、原子挂失补卡（`replace`）、恢复权限校验（`watercard.manage`）、在持禁删 400；水卡列表与日志全程脱敏不返回明文身份证
+- **全链路联动与打印导出**：学员搜索（`GET /api/students?q=`）与 `checkin/lookup` 均支持水卡号直查；在持水卡禁换校区（`edit`/`batch-assign`/`import`）、禁删生与禁撤销报到（400）；`depart/refund` 办结离校自动退卡回库并广播 `watercards`；`export/camp-roster` 与 `printCampRoster` 补充 `水卡号` 列，收费/报到回执单同步打印 `水卡编号`；校区卡片新增 `office_count`/`watercard_count`，改名/删校区（`force_clear`）级联同步 5 张新表
+- **数据库 `user_version = 18 → 19` 与 35 项权限**：`GROUPS` 新增「办公与水卡」（共 **12 组 / 35 项权限**，新增 `office.manage`/`office.loan`/`watercard.manage`/`watercard.issue`），老非系统岗位平滑补权（`supply.record` 补齐 4 项，`student.edit` 补 `watercard.issue`），校长自动同步全量 35 项权限；版本与资源戳升级至 `4.3.0` / `?v=40`；新增 `test/v4-phase3-regression.js` 并接入 `test/run-all.js`（10 大套件）
+
 ## [4.2.0] - 2026-12-23 · 乐恩办公系统 Phase 2B
 
 ### 新增与升级

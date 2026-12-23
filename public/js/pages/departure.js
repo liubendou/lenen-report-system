@@ -157,8 +157,11 @@ export async function departure(m) {
       },
       { key: 'status', label: '状态', sortable: true, render: s => pill(s.status, statusTone(s.status)) },
       {
-        key: 'unreturned', label: '未还物资', sortable: true,
-        render: s => s.unreturned > 0 ? pill(`待还 ${s.unreturned}`, 'danger') : pill('已清', 'ok'),
+        key: 'unreturned', label: '未还物资 / 水卡', sortable: true,
+        render: s => el('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' },
+          s.unreturned > 0 ? pill(`待还 ${s.unreturned}`, 'danger') : pill('已清', 'ok'),
+          s.water_card_no ? el('span', { class: 'wc-badge is-issued', title: '在持水卡，办结离校时自动退卡回库' }, `水卡 ${s.water_card_no}`) : null
+        ),
       },
       {
         key: 'key_status', label: '钥匙状态', sortable: true, class: 'nowrap',
@@ -247,7 +250,7 @@ export async function departure(m) {
       return matchKw(
         kwInput.value,
         s.name, s.report_no, s.campus, s.phone, s.idcard_mask,
-        s.class_name, s.dorm_label, s.dorm_snapshot, s.bed_name, s.key_code, s.by_name
+        s.class_name, s.dorm_label, s.dorm_snapshot, s.bed_name, s.key_code, s.water_card_no, s.by_name
       );
     });
     countMeta.textContent = `显示 ${rows.length} / ${allStudents.length} 人`;
@@ -544,6 +547,30 @@ export async function departure(m) {
               : el('span', { class: 'muted' }, '无需收回')))
           )))
         )) : el('p', { class: 'muted', style: 'margin:0' }, '无物资领取记录，无需收回'),
+        (() => {
+          const wcNo = (j.water_card && j.water_card.card_no) || j.water_card_no || s.water_card_no || '';
+          if (!wcNo) return null;
+          const canReturnWc = has(['watercard.issue', 'depart.process']);
+          return el('div', { class: 'receipt-check-bar', style: 'margin-top:8px' },
+            el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;flex:1' },
+              el('span', { class: 'wc-badge is-issued' }, `在持水卡 ${wcNo}`),
+              el('span', { class: 'muted', style: 'font-size:12.5px' }, '若未提前退卡，办结退押金时系统也会自动退卡回库')
+            ),
+            canReturnWc ? btn('退水卡回库', {
+              size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+              onClick: async (ev) => {
+                const target = ev.currentTarget;
+                const ok = await askConfirm('确认退水卡回库？', `将 ${s.name} 在持的水卡「${wcNo}」退回空闲待发库。`);
+                if (!ok) return;
+                const res = await runAction(target, () => api('/api/watercards/return', {
+                  student_id: sid,
+                  note: '离校退卡',
+                }), { okMsg: `水卡 ${wcNo} 已退回库` });
+                if (res !== undefined) { sfx('ok'); show(sid); loadList(true); }
+              },
+            }) : null
+          );
+        })(),
         el('hr', { class: 'divider' }),
         el('h3', { class: 'panel-title' }, '② 宿舍钥匙 / 锁交接')
       );
@@ -972,7 +999,7 @@ export async function departure(m) {
 
   kwInput.addEventListener('input', () => renderTable(true));
   [sexSel, clsSel].forEach(s => s.addEventListener('change', () => renderTable(true)));
-  const unsub = onDataChange(['depart', 'students', 'supplies', 'dorms'], () => loadList(true));
+  const unsub = onDataChange(['depart', 'students', 'supplies', 'dorms', 'watercards'], () => loadList(true));
   state.cleanup = () => unsub();
 
   const headRight = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
