@@ -2,6 +2,16 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.1.0] - 2026-12-23 · 乐恩办公系统 Phase 2A
+
+### 新增与升级
+- **真实《集训营报到表》双行合并表头零修改直导**：`lib/xlsxmini.js` 新增 `normalizeTableRows()`，自动跳过前 5 行单列横幅标题、清洗表头换行/空白并智能合并双行子表头；扩充 16 列 `autoMap` 支持 `report_no`/`course_type`/`ethnicity`/`school`/`grade`/`contact2_phone` 等字段，手机号自动去空格/短横线；报到/学生/档案抽屉同步支持上述字段及凭证签到栏（定金收据/住宿收据/学员签到）
+- **数据库 `user_version = 16 → 17` 无损迁移**：`students` 新增 `report_no`/`course_type`/`ethnicity`/`school`/`grade`/`receipts_json`（+ `idx_students_report_no`）；`dorms` 新增 `key_code`/`key_holder_id`/`key_status`/`key_updated_at`/`key_updated_by`（+ `idx_dorms_key_holder`）；新增 `dorm_key_logs` 钥匙交接流水表（+ `idx_keylog_dorm`）；`departures` 新增 `inspect_json`/`deduct_key`/`deduct_damage`/`deduct_supply`/`receipt_signed`/`receipt_note`/`sign_png`/`dorm_snapshot`；系统设置新增 `key_lost_fee`（默认 `10` 元）
+- **宿舍钥匙/锁全闭环与 8 人标准上下铺**：新建/批量建宿舍支持 `key_code` 与「8 人标准上下铺（`1上,2下..8下`）」模板；新增 `GET /api/dorm/key/logs` 与 `POST /api/dorm/key/action`（`issue`/`transfer`/`return`/`lost`/`reset`），支持手写双签字板、严格校验同室在宿接收人、防越权三维范围隔离；钥匙保管人禁直接退床与办结离校，丢失自动扣款并同步未办结离校 `deduct_key`
+- **离校 4 步可视化向导与电子手写签字**：新建零依赖 `public/js/signature_pad.js`（Pointer/DPR/PNG 压缩 `<=55KB`，后端魔数 + `<=60KB` 强校验拒绝 SVG/HTML XSS）；新增 `POST /api/depart/inspect`（8 项查房验收 + 损坏/钥匙/物资扣款与建议应退核算）；办结退宿强校验 `sign_png` 并写入退宿前 `dorm_snapshot`
+- **4 套乐恩标准表原样打印与导出**：新增 `GET /api/export/dorm-sheet`、`GET /api/export/handover-sheet`、`GET /api/export/camp-roster`（23 列完整总表）、`GET /api/export/bedding-summary`（女/男/合计分组），均支持 JSON 原样 A4 打印（`print.js`）及 `?format=xlsx|csv` 导出（严格 `report.export` 门控、数据范围隔离、零明文身份证）
+- **工程与测试**：版本升级至 `4.1.0` / `?v=38`；新增 `test/v4-phase2a-regression.js` 并接入 `test/run-all.js`（8 大套件）
+
 ## [4.0.0] - 2026-12-23 · 乐恩办公系统 Phase 1
 
 ### 重大升级

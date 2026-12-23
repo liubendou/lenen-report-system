@@ -40,7 +40,7 @@ export async function checkin(m) {
     class: 'input scan-input',
     type: 'search',
     value: hp.get('q') || '',
-    placeholder: '刷身份证、或输入手机号 / 姓名搜索报到…',
+    placeholder: '刷身份证、或输入报到号 / 院校 / 手机号 / 姓名搜索报到…',
     'aria-label': '刷身份证或搜索学生',
     autocomplete: 'off',
     maxlength: 60,
@@ -147,6 +147,20 @@ export async function checkin(m) {
     const base = `${d.campus ? d.campus + ' · ' : ''}${d.building} ${d.floor}层 ${d.room}`;
     const bt = bedText(d);
     return bt ? `${base} · ${bt}` : base;
+  }
+
+  function parseReceipts(stu) {
+    if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false };
+    let obj = stu.receipts;
+    if (!obj && stu.receipts_json) {
+      try { obj = typeof stu.receipts_json === 'string' ? JSON.parse(stu.receipts_json) : stu.receipts_json; } catch { obj = {}; }
+    }
+    obj = obj && typeof obj === 'object' ? obj : {};
+    return {
+      deposit_receipt: Boolean(obj.deposit_receipt),
+      dorm_receipt: Boolean(obj.dorm_receipt),
+      signed: Boolean(obj.signed),
+    };
   }
 
   function buildHealthChips(inp, disabled = false) {
@@ -261,6 +275,11 @@ export async function checkin(m) {
 
     const nm = el('input', { class: 'input', value: prefillName || '', placeholder: '真实姓名（必填）' });
     const ph = el('input', { class: 'input num', value: prefillPhone || '', placeholder: '11 位手机号（必填）' });
+    const repNo = el('input', { class: 'input num', placeholder: '报到号（可选）' });
+    const cType = el('input', { class: 'input', placeholder: '课型（可选，如全程班/冲刺班）' });
+    const eth = el('input', { class: 'input', placeholder: '民族（可选，如汉族）' });
+    const sch = el('input', { class: 'input', placeholder: '学校（可选）' });
+    const grd = el('input', { class: 'input', placeholder: '年级（可选，如2026届）' });
     const c2n = el('input', { class: 'input', placeholder: '家长/备用联系人姓名（可选）' });
     const c2p = el('input', { class: 'input num', placeholder: '备用联系电话（可选）' });
     const maj = el('input', { class: 'input', placeholder: '报考专业（可选）' });
@@ -269,6 +288,9 @@ export async function checkin(m) {
     const arrInp = el('input', { class: 'input num', type: 'datetime-local', value: toDatetimeLocal('') });
     const cp = classCombo('', cachedCampuses, '选已有校区或输入新校区');
     const cl = classCombo('', cachedClasses, '选已有班级或输入新班级');
+    const rcDep = el('input', { type: 'checkbox' });
+    const rcDorm = el('input', { type: 'checkbox' });
+    const rcSign = el('input', { type: 'checkbox' });
     const camArea = el('div');
 
     const submit = btn('确认建档并进入下一步', {
@@ -287,6 +309,16 @@ export async function checkin(m) {
             sex: sexVal,
             name: nm.value.trim(),
             phone: phoneVal,
+            report_no: repNo.value.trim(),
+            course_type: cType.value.trim(),
+            ethnicity: eth.value.trim(),
+            school: sch.value.trim(),
+            grade: grd.value.trim(),
+            receipts: {
+              deposit_receipt: rcDep.checked,
+              dorm_receipt: rcDorm.checked,
+              signed: rcSign.checked,
+            },
             contact2_name: c2n.value.trim(),
             contact2_phone: c2p.value.trim(),
             major: maj.value.trim(),
@@ -317,7 +349,7 @@ export async function checkin(m) {
       }),
     });
     const onEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit.click(); } };
-    [nm, ph, idInp, cp.input, cl.input, c2n, c2p, maj, hlth, reqs].forEach(x => x.addEventListener('keydown', onEnter));
+    [nm, ph, idInp, repNo, cType, eth, sch, grd, cp.input, cl.input, c2n, c2p, maj, hlth, reqs].forEach(x => x.addEventListener('keydown', onEnter));
 
     const card = el('section', { class: 'panel stack' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
@@ -332,14 +364,25 @@ export async function checkin(m) {
         el('div', { class: 'field' }, el('label', {}, '性别（无身份证时必填）'), sexSelNew),
         el('div', { class: 'field' }, el('label', {}, '真实姓名（必填）'), nm),
         el('div', { class: 'field' }, el('label', {}, '手机号（二次确认）'), ph),
+        el('div', { class: 'field' }, el('label', {}, '报到号'), repNo),
+        el('div', { class: 'field' }, el('label', {}, '课型'), cType),
+        el('div', { class: 'field' }, el('label', {}, '民族'), eth),
+        el('div', { class: 'field' }, el('label', {}, '学校'), sch),
+        el('div', { class: 'field' }, el('label', {}, '年级'), grd),
+        el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
         el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
         el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p),
         el('div', { class: 'field' }, el('label', {}, '校区'), cp),
         el('div', { class: 'field' }, el('label', {}, '班级'), cl),
-        el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
         el('div', { class: 'field' }, el('label', {}, '到校时间'), arrInp),
         el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, buildHealthChips(hlth)),
         el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs)
+      ),
+      el('div', { class: 'receipt-check-bar' },
+        el('strong', { class: 'muted-sm' }, '领取凭证与签到：'),
+        el('label', { class: 'check-label' }, rcDep, '定金收据已核验'),
+        el('label', { class: 'check-label' }, rcDorm, '住宿收据已核验'),
+        el('label', { class: 'check-label' }, rcSign, '学员本人已签到')
       ),
       camArea,
       el('div', { class: 'row' }, submit)
@@ -551,6 +594,11 @@ export async function checkin(m) {
         }
         const nm = el('input', { class: 'input', value: stu.name, disabled: !canConfirm });
         const ph = el('input', { class: 'input num', value: stu.phone || '', placeholder: '11 位手机号', disabled: !canConfirm });
+        const repNo = el('input', { class: 'input num', value: stu.report_no || '', placeholder: '报到号', disabled: !canConfirm });
+        const cType = el('input', { class: 'input', value: stu.course_type || '', placeholder: '课型（如全程班/冲刺班）', disabled: !canConfirm });
+        const eth = el('input', { class: 'input', value: stu.ethnicity || '', placeholder: '民族（如汉族）', disabled: !canConfirm });
+        const sch = el('input', { class: 'input', value: stu.school || '', placeholder: '学校', disabled: !canConfirm });
+        const grd = el('input', { class: 'input', value: stu.grade || '', placeholder: '年级', disabled: !canConfirm });
         const c2n = el('input', { class: 'input', value: stu.contact2_name || '', placeholder: '家长/备用联系人姓名', disabled: !canConfirm });
         const c2p = el('input', { class: 'input num', value: stu.contact2_phone || '', placeholder: '备用联系电话', disabled: !canConfirm });
         const maj = el('input', { class: 'input', value: stu.major || '', placeholder: '报考专业', disabled: !canConfirm });
@@ -561,6 +609,10 @@ export async function checkin(m) {
         const cl = classCombo(stu.class_name || '', cachedClasses, '选已有班级或输入新班级');
         cp.input.disabled = !canConfirm;
         cl.input.disabled = !canConfirm;
+        const rcs = parseReceipts(stu);
+        const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt, disabled: !canConfirm });
+        const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt, disabled: !canConfirm });
+        const rcSign = el('input', { type: 'checkbox', checked: rcs.signed, disabled: !canConfirm });
         const camArea = el('div');
         const canUndo = has('student.edit') && stu.status === '报到中' && !detail.fees.length && !detail.dorm && !detail.supplies.length && !detail.books.length && !detail.att.length && !detail.leaves.length;
 
@@ -571,6 +623,16 @@ export async function checkin(m) {
               student_id: stu.id,
               name: nm.value.trim(),
               phone: ph.value.trim(),
+              report_no: repNo.value.trim(),
+              course_type: cType.value.trim(),
+              ethnicity: eth.value.trim(),
+              school: sch.value.trim(),
+              grade: grd.value.trim(),
+              receipts: {
+                deposit_receipt: rcDep.checked,
+                dorm_receipt: rcDorm.checked,
+                signed: rcSign.checked,
+              },
               contact2_name: c2n.value.trim(),
               contact2_phone: c2p.value.trim(),
               major: maj.value.trim(),
@@ -606,7 +668,7 @@ export async function checkin(m) {
           }),
         }) : null;
         if (canConfirm) {
-          [idInp, nm, ph, c2n, c2p, maj, hlth, reqs, cp.input, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
+          [idInp, nm, ph, repNo, cType, eth, sch, grd, c2n, c2p, maj, hlth, reqs, cp.input, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') { e.preventDefault(); confirmBtn.click(); }
           }));
         }
@@ -617,6 +679,11 @@ export async function checkin(m) {
             el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp, idHint),
             el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
             el('div', { class: 'field' }, el('label', {}, '手机号（二次确认）'), ph),
+            el('div', { class: 'field' }, el('label', {}, '报到号'), repNo),
+            el('div', { class: 'field' }, el('label', {}, '课型'), cType),
+            el('div', { class: 'field' }, el('label', {}, '民族'), eth),
+            el('div', { class: 'field' }, el('label', {}, '学校'), sch),
+            el('div', { class: 'field' }, el('label', {}, '年级'), grd),
             el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
             el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
             el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p),
@@ -625,6 +692,12 @@ export async function checkin(m) {
             el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, buildHealthChips(hlth, !canConfirm)),
             el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs),
             el('div', { class: 'field' }, el('label', {}, '到校时间'), arrInp)
+          ),
+          el('div', { class: 'receipt-check-bar' },
+            el('strong', { class: 'muted-sm' }, '领取凭证与签到：'),
+            el('label', { class: 'check-label' }, rcDep, '定金收据已核验'),
+            el('label', { class: 'check-label' }, rcDorm, '住宿收据已核验'),
+            el('label', { class: 'check-label' }, rcSign, '学员本人已签到')
           ),
           camArea,
           el('div', { class: 'row-between' },

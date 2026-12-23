@@ -80,6 +80,7 @@ export async function settings(m) {
       el('option', { value: 'thermal', selected: cfg.print_paper === 'thermal' }, '80mm 热敏小票纸')
     );
     const fKeep = el('input', { type: 'number', min: 5, max: 90, class: 'input num', value: cfg.backup_keep || '30' });
+    const fKeyLostFee = el('input', { type: 'number', min: 0, max: 1000, step: '0.01', class: 'input num', value: cfg.key_lost_fee !== undefined && cfg.key_lost_fee !== '' ? String(cfg.key_lost_fee) : '10' });
     const fFooter = el('input', { class: 'input', value: cfg.print_footer || '', maxlength: 120, placeholder: '打印在报到回执单底部的温馨提示' });
     const fAutoNext = el('input', { type: 'checkbox', checked: cfg.checkin_auto_next === '1' });
     const fStrictStock = el('input', { type: 'checkbox', checked: cfg.strict_stock === '1' });
@@ -98,6 +99,7 @@ export async function settings(m) {
           late_time: fLate.value.trim(),
           print_paper: fPaper.value,
           backup_keep: Number(fKeep.value) || 30,
+          key_lost_fee: fKeyLostFee.value.trim() === '' ? '10' : String(Math.max(0, Math.min(1000, Number(fKeyLostFee.value) || 0))),
           print_footer: fFooter.value.trim(),
           checkin_auto_next: fAutoNext.checked ? '1' : '0',
           strict_stock: fStrictStock.checked ? '1' : '0',
@@ -117,6 +119,7 @@ export async function settings(m) {
         ),
         el('div', { class: 'field' }, el('label', {}, '默认回执打印纸型'), fPaper),
         el('div', { class: 'field' }, el('label', {}, '每日自动备份保留份数（5-90 份）'), fKeep),
+        el('div', { class: 'field' }, el('label', {}, '宿舍钥匙/锁丢失默认扣押金（元，0-1000）'), fKeyLostFee),
         el('div', { class: 'field' }, el('label', {}, '回执单页脚提示语'), fFooter)
       ),
       el('label', { class: 'check-label' }, fAutoNext, '报到工作台默认开启「办完自动切换下一位」'),

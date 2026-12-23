@@ -10,6 +10,9 @@ const BUILDER_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修�
 
 export function makeBedNames(beds, template = 'default') {
   const n = Math.max(1, Math.min(20, Math.trunc(Number(beds) || 4)));
+  if (template === 'alt_bunk') {
+    return Array.from({ length: n }, (_, i) => `${i + 1}${i % 2 === 0 ? '上' : '下'}`);
+  }
   if (template === 'bunk') {
     return Array.from({ length: n }, (_, i) => `${Math.floor(i / 2) + 1}${i % 2 === 0 ? '上' : '下'}`);
   }
@@ -117,7 +120,13 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
   const bedNamesInp = el('input', {
     class: 'input',
     value: initBedNames,
-    placeholder: '留空默认 1号床..N号床，或逗号分隔如 1上,1下,2上,2下',
+    placeholder: '留空默认 1号床..N号床，或逗号分隔如 1上,2下,3上,4下',
+  });
+  const keyCodeInp = el('input', {
+    class: 'input',
+    maxlength: 30,
+    value: existing ? (existing.key_code || '') : '',
+    placeholder: '如 K-101（可选）',
   });
   const floorHint = el('div', { class: 'field-hint', hidden: true });
   const bad = el('input', { type: 'checkbox', checked: !!(existing && existing.bad) });
@@ -162,14 +171,27 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
         el('div', { class: 'field' }, el('label', {}, '床位数'), beds)
       ),
       floorHint,
-      el('div', { class: 'field' },
-        el('label', {}, '宿舍归属'),
-        clsSel
+      el('div', { class: 'grid-2' },
+        el('div', { class: 'field' },
+          el('label', {}, '宿舍归属'),
+          clsSel
+        ),
+        el('div', { class: 'field' },
+          el('label', {}, '钥匙 / 锁编号（可选）'),
+          keyCodeInp
+        )
       ),
       el('div', { class: 'field' },
         el('div', { class: 'row-between', style: 'align-items:center' },
           el('label', {}, '床铺名称（可选）'),
           el('div', { class: 'row gap-1' },
+            btn('8人标准上下铺', {
+              size: 'sm', variant: 'ghost',
+              onClick: () => {
+                if ((Number(beds.value) || 0) < 8) beds.value = '8';
+                bedNamesInp.value = makeBedNames(beds.value, 'alt_bunk').join(',');
+              },
+            }),
             btn('上下铺命名', {
               size: 'sm', variant: 'ghost',
               onClick: () => {
@@ -217,6 +239,7 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
             beds: bedCount,
             class_id: clsSel.value ? Number(clsSel.value) : null,
             bed_names: customNames,
+            key_code: keyCodeInp.value.trim().slice(0, 30),
             bad: bad.checked,
             note: note.value.trim(),
           }), {
@@ -268,8 +291,16 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
   );
   const bedTplSel = el('select', { class: 'select input-sm', 'aria-label': '默认床铺命名模板' },
     el('option', { value: 'default' }, '默认（1号床..N号床）'),
-    el('option', { value: 'bunk' }, '上下铺（1上/1下/2上/2下…）')
+    el('option', { value: 'alt_bunk' }, '8 人标准上下铺（1上,2下,3上,4下,5上,6下,7上,8下）'),
+    el('option', { value: 'bunk' }, '成对上下铺（1上/1下/2上/2下…）')
   );
+  const keyPrefixInp = el('input', {
+    class: 'input input-sm',
+    maxlength: 20,
+    value: '',
+    placeholder: '如 K-（留空则不自动填）',
+    'aria-label': '钥匙编号前缀',
+  });
   const clsSel = el('select', { class: 'select input-sm', 'aria-label': '默认归属班级' });
   populateClassSelect(clsSel, classItems, defaultCampus, '', '');
 
@@ -518,7 +549,8 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
       ),
       el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:end' },
         el('div', { class: 'field' }, el('label', {}, '默认床铺命名模板'), bedTplSel),
-        el('div', { class: 'field' }, el('label', {}, '默认归属班级'), clsSel)
+        el('div', { class: 'field' }, el('label', {}, '默认归属班级'), clsSel),
+        el('div', { class: 'field' }, el('label', {}, '钥匙编号前缀（可选）'), keyPrefixInp)
       ),
       el('div', { class: 'row-between gap-1' },
         brushSeg,
@@ -550,6 +582,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
           const activeList = generated.filter(x => !x.skip);
           if (!activeList.length) { toast('没有可创建的宿舍（全部被跳过）', 'warn'); return false; }
           const tpl = bedTplSel.value;
+          const keyPrefix = keyPrefixInp.value.trim().slice(0, 20);
           const defClassId = clsSel.value ? Number(clsSel.value) : null;
           const floorSexes = {};
           const toCreate = activeList.map(({ building: bName, floor, room, beds, bad, note }) => {
@@ -565,7 +598,8 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
               bad,
               note,
               class_id: defClassId,
-              bed_names: tpl === 'bunk' ? makeBedNames(beds, 'bunk') : [],
+              key_code: keyPrefix ? `${keyPrefix}${room}`.slice(0, 30) : '',
+              bed_names: tpl === 'default' ? [] : makeBedNames(beds, tpl),
             };
           });
           const badN = toCreate.filter(x => x.bad).length;

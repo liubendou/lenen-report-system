@@ -1,18 +1,53 @@
-// 纯 CSS @media print 打印引擎（零 PDF 依赖）：报到回执条（A4/热敏）、宿舍门贴、分宿表、点名表
+// 纯 CSS @media print 打印引擎（零 PDF 依赖）：报到回执条、宿舍门贴、通用表及乐恩 4 套标准纸质表
 import { state, fmtDT, fmtMoney } from './api.js';
 import { el, openDialog, segControl } from './ui.js';
 
-function triggerPrint(node, paper = 'a4') {
+const DEFAULT_INSPECT_ITEMS = [
+  { k: 'hygiene', label: '卫生情况' },
+  { k: 'doors', label: '门窗情况' },
+  { k: 'glass', label: '玻璃情况' },
+  { k: 'power', label: '插座电源' },
+  { k: 'furniture', label: '桌椅情况' },
+  { k: 'lights', label: '电灯' },
+  { k: 'ac', label: '空调' },
+  { k: 'key_lock', label: '钥匙/锁' },
+];
+
+const KEY_STATUS_TEXT = {
+  idle: '未领取',
+  held: '保管中',
+  returned: '已归还',
+  lost: '已丢失',
+};
+
+const SAFE_SIGN_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+function getOrgLabel() {
+  return `${state.settings.org_name || '乐恩教育'}${state.settings.camp_name ? ' · ' + state.settings.camp_name : ''}`;
+}
+
+function triggerPrint(node, paper = 'a4', orientation = 'portrait') {
   let root = document.getElementById('print-root');
   if (!root) {
     root = el('div', { id: 'print-root', class: 'print-root' });
     document.body.appendChild(root);
   }
   root.dataset.paper = paper;
+  root.dataset.orientation = orientation;
   root.replaceChildren(node);
+
+  const oldStyle = document.getElementById('print-page-style');
+  if (oldStyle) oldStyle.remove();
+  let pageStyle = null;
+  if (orientation === 'landscape') {
+    pageStyle = el('style', { id: 'print-page-style' }, '@media print { @page { size: A4 landscape; margin: 7mm; } }');
+    document.head.appendChild(pageStyle);
+  }
+
   document.body.classList.add('is-printing');
   const cleanup = () => {
     document.body.classList.remove('is-printing');
+    if (pageStyle && pageStyle.parentNode) pageStyle.remove();
     window.removeEventListener('afterprint', cleanup);
   };
   window.addEventListener('afterprint', cleanup);
@@ -21,11 +56,15 @@ function triggerPrint(node, paper = 'a4') {
 }
 
 function buildReceiptNode(detail) {
-  const s = detail.student;
-  const org = `${state.settings.org_name || '乐恩教育'}${state.settings.camp_name ? ' · ' + state.settings.camp_name : ''}`;
+  const s = detail.student || {};
+  const org = getOrgLabel();
   const paidItems = (detail.fees || []).filter(f => f.paid === 1);
   const paidSum = paidItems.reduce((a, b) => a + (Number(b.amount) || 0), 0);
-  const dormTxt = detail.dorm ? `${detail.dorm.building} ${detail.dorm.floor}层 ${detail.dorm.room}` : '暂未分配';
+  const dormBase = detail.dorm ? `${detail.dorm.building} ${detail.dorm.floor}层 ${detail.dorm.room}` : '暂未分配';
+  const bedPart = detail.dorm && (detail.dorm.bed_name || detail.dorm.bed_no)
+    ? ` · ${detail.dorm.bed_name || `${detail.dorm.bed_no}号床`}`
+    : '';
+  const dormTxt = `${dormBase}${bedPart}`;
   const supTxt = (detail.supplies || []).filter(x => x.status === '已领').map(x => x.name).join('、') || '暂无';
   const bookTxt = (detail.books || []).filter(x => x.count > 0).map(x => `${x.name}×${x.count}`).join('、') || '暂无';
 
@@ -37,8 +76,12 @@ function buildReceiptNode(detail) {
       el('div', { class: 'pr-title' }, '报到入住回执单')
     ),
     el('div', { class: 'pr-grid' },
-      row('姓名', `${s.name}（${s.sex}）`),
+      row('姓名', `${s.name || ''}${s.sex ? `（${s.sex}）` : ''}`),
+      s.report_no ? row('报到号', s.report_no) : null,
       row('校区 / 班级', `${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'}`),
+      s.course_type ? row('课型', s.course_type) : null,
+      s.school ? row('就读学校', s.school) : null,
+      s.major ? row('专业', s.major) : null,
       row('手机号', s.phone || '未填'),
       row('身份证号', s.idcard_mask || ''),
       row('分配宿舍', dormTxt),
@@ -123,7 +166,7 @@ export function printDormDoorCards(dorms, occupants, subtitle = '') {
 }
 
 export function printTableSheet(title, subtitle, heads, rows) {
-  const org = `${state.settings.org_name || '乐恩教育'}${state.settings.camp_name ? ' · ' + state.settings.camp_name : ''}`;
+  const org = getOrgLabel();
   const sheet = el('div', { class: 'pr-sheet' },
     el('div', { class: 'pr-sheet-head' },
       el('div', {}, el('h2', {}, title), subtitle ? el('div', { class: 'pr-sheet-sub' }, subtitle) : null),
@@ -135,4 +178,341 @@ export function printTableSheet(title, subtitle, heads, rows) {
     )
   );
   triggerPrint(sheet, 'a4');
+}
+
+function parseBedLabels(raw, count) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw.map(x => String(x ?? '').trim());
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed.map(x => String(x ?? '').trim());
+    } catch (_) {
+      list = raw.split(/[,，、\n]/).map(x => x.trim());
+    }
+  }
+  const n = Math.max(Number(count) || 0, list.length, 8);
+  return Array.from({ length: n }, (_, i) => list[i] || `${Math.floor(i / 2) + 1}${i % 2 === 0 ? '上' : '下'}`);
+}
+
+// 1. 乐恩《宿舍分配表》原样打印
+export function printDormAllocationSheet(data) {
+  const org = getOrgLabel();
+  const src = Array.isArray(data) ? { dorms: data } : (data || {});
+  const dorms = src.dorms || src.rooms || src.items || [];
+  const keyLostFee = src.key_lost_fee ?? state.settings.key_lost_fee ?? 10;
+  const title = src.title || '宿舍分配表';
+  const printTime = fmtDT(new Date().toISOString());
+
+  const blocks = dorms.map(d => {
+    const bedCount = Math.max(Number(d.beds) || (d.rows ? d.rows.length : 0) || 8, (d.occupants || d.rows || []).length);
+    const labels = parseBedLabels(d.bed_names, bedCount);
+    const occList = d.occupants || d.rows || [];
+    const byBed = new Map();
+    occList.forEach((o, idx) => {
+      const bno = Number(o.bed_no) || (idx + 1);
+      byBed.set(bno, o);
+    });
+    const roomTitle = `${d.campus ? d.campus + ' · ' : ''}${d.building || ''} ${d.floor ? `${d.floor}层 ` : ''}${d.room || ''}`.trim();
+    const keyStateTxt = KEY_STATUS_TEXT[d.key_status] || d.key_status || '未领取';
+    const keyHolder = d.key_holder_name ? `（保管人：${d.key_holder_name}）` : '';
+
+    return el('section', { class: 'pr-dorm-block' },
+      el('table', {},
+        el('thead', {},
+          el('tr', {},
+            el('th', { colspan: '8', style: 'font-size:13px;padding:6px 8px;text-align:left' },
+              `${org} ${title} — ${roomTitle}（${d.sex || ''}生宿舍 · ${bedCount} 床）`,
+              el('span', { style: 'float:right;font-weight:500;font-size:11px' }, `钥匙/锁编号：${d.key_code || '__________'} · ${keyStateTxt}${keyHolder}`)
+            )
+          ),
+          el('tr', {},
+            el('th', { style: 'width:10%' }, '床位'),
+            el('th', { style: 'width:11%' }, '报到号'),
+            el('th', { style: 'width:12%' }, '姓名'),
+            el('th', { style: 'width:13%' }, '班级'),
+            el('th', { style: 'width:12%' }, '分配老师'),
+            el('th', { style: 'width:13%' }, '退宿签字'),
+            el('th', { style: 'width:12%' }, '办理老师'),
+            el('th', { style: 'width:17%' }, '备注')
+          )
+        ),
+        el('tbody', {},
+          ...Array.from({ length: bedCount }, (_, i) => {
+            const p = byBed.get(i + 1) || null;
+            const bedTxt = (p && p.bed_name) || labels[i] || `${i + 1}号床`;
+            const signCell = p && p.sign_png && SAFE_SIGN_RE.test(p.sign_png)
+              ? el('img', { class: 'pr-sign-img', src: p.sign_png, alt: '退宿签字', style: 'max-height:24px' })
+              : (p ? (p.depart_status || (p.status === '已离校' ? '已退宿' : '')) : '');
+            return el('tr', {},
+              el('td', {}, bedTxt),
+              el('td', {}, p ? (p.report_no || '') : ''),
+              el('td', { style: 'font-weight:600' }, p ? (p.name || '') : ''),
+              el('td', {}, p ? (p.class_name || '') : ''),
+              el('td', {}, p ? (p.assign_by_name || p.assign_by || p.by_name || '') : ''),
+              el('td', {}, signCell),
+              el('td', {}, p ? (p.checkout_by_name || p.depart_by_name || p.depart_by || '') : ''),
+              el('td', {}, p ? (p.note || (p.status && p.status !== '在训' ? p.status : '')) : '')
+            );
+          })
+        )
+      ),
+      el('div', { class: 'pr-dorm-notes' },
+        el('strong', {}, `物品配发说明：钥匙1把，锁1个（若钥匙或锁丢失扣 ${keyLostFee} 元押金）`),
+        src.subtitle ? el('span', { style: 'float:right' }, src.subtitle) : null
+      ),
+      el('div', { class: 'pr-dorm-kv' },
+        el('div', {}, '领取人签字：'),
+        el('div', {}, '转交人签字：'),
+        el('div', {}, '接收人签字：'),
+        el('div', {}, '钥匙归还接收老师：')
+      ),
+      el('div', { class: 'pr-dorm-notes' },
+        el('div', {}, '注意事项：1. 入住期间请爱护公物、保持宿舍整洁，严禁私自调换床位或转借钥匙。'),
+        el('div', {}, '2. 离校时须按清单完成物资归还、卫生及设施检查并交回钥匙，否则影响押金退还。'),
+        el('div', {}, `3. 本表由宿管与经办老师共同核对留存，钥匙或锁丢失按规定扣除 ${keyLostFee} 元押金。　打印时间：${printTime}`)
+      )
+    );
+  });
+
+  const sheet = el('div', { class: 'pr-dorm-sheet' },
+    blocks.length ? blocks : el('div', { class: 'pr-sheet' }, el('p', {}, '暂无可打印的宿舍分配数据'))
+  );
+  triggerPrint(sheet, 'a4', 'portrait');
+}
+
+function formatInspectCell(val) {
+  if (val === undefined || val === null || val === '') return '—';
+  if (val === true || val === 1 || val === 'ok' || val === '正常' || val === '通过') return '✓';
+  if (val === false || val === 0 || val === 'bad' || val === '异常' || val === '不通过') return '✗';
+  if (typeof val === 'object') {
+    if (val.ok === undefined) return val.note || '—';
+    const mark = val.ok ? '✓' : '✗';
+    const extra = [val.note || '', Number(val.deduct) > 0 ? `扣${fmtMoney(val.deduct)}` : ''].filter(Boolean).join(' ');
+    return extra ? `${mark} ${extra}` : mark;
+  }
+  return String(val);
+}
+
+// 2. 《宿舍交接清单》原样打印（双层合并表头）
+export function printHandoverChecklist(data) {
+  const org = getOrgLabel();
+  const src = Array.isArray(data) ? { rows: data } : (data || {});
+  const rows = src.rows || src.rooms || src.dorms || [];
+  const title = src.title || '宿舍交接清单';
+  const subtitle = src.subtitle || `共 ${rows.length} 间宿舍`;
+
+  const bodyRows = rows.map(r => {
+    const ins = r.inspect || {};
+    const roomLabel = r.room_label || `${r.campus ? r.campus + ' ' : ''}${r.building || ''} ${r.room || ''}`.trim() || '—';
+    const keyInfo = [
+      KEY_STATUS_TEXT[r.key_status] || r.key_status || '',
+      r.key_code ? `#${r.key_code}` : '',
+      r.key_holder_name ? r.key_holder_name : '',
+    ].filter(Boolean).join(' ') || '—';
+    const noteText = [r.note || '', r.last_student ? `最近离校：${r.last_student}` : ''].filter(Boolean).join(' · ');
+    return el('tr', {},
+      el('td', { style: 'font-weight:600;text-align:left' }, roomLabel),
+      el('td', {}, formatInspectCell(ins.hygiene ?? r.hygiene)),
+      el('td', {}, formatInspectCell(ins.doors ?? r.doors)),
+      el('td', {}, formatInspectCell(ins.glass ?? r.glass)),
+      el('td', {}, formatInspectCell(ins.power ?? r.power)),
+      el('td', {}, formatInspectCell(ins.furniture ?? r.furniture)),
+      el('td', {}, formatInspectCell(ins.lights ?? r.lights)),
+      el('td', {}, formatInspectCell(ins.ac ?? r.ac)),
+      el('td', {}, ins.key_lock !== undefined ? `${formatInspectCell(ins.key_lock)} ${keyInfo !== '—' ? `(${keyInfo})` : ''}` : keyInfo),
+      el('td', { style: 'text-align:left' }, noteText)
+    );
+  });
+
+  const sheet = el('div', { class: 'pr-sheet' },
+    el('div', { class: 'pr-sheet-head' },
+      el('div', {}, el('h2', {}, title), el('div', { class: 'pr-sheet-sub' }, subtitle)),
+      el('div', { class: 'pr-sheet-org' }, org, el('div', {}, `打印时间：${fmtDT(new Date().toISOString())}`))
+    ),
+    el('table', { class: 'pr-handover-tbl' },
+      el('thead', {},
+        el('tr', {},
+          el('th', { rowspan: '2', style: 'width:15%' }, '宿舍'),
+          el('th', { colspan: '4' }, '房间状态'),
+          el('th', { colspan: '1' }, '家具设备'),
+          el('th', { colspan: '2' }, '电器设备'),
+          el('th', { rowspan: '2', style: 'width:14%' }, '钥匙'),
+          el('th', { rowspan: '2', style: 'width:16%' }, '备注')
+        ),
+        el('tr', {},
+          el('th', { style: 'width:8%' }, '卫生'),
+          el('th', { style: 'width:8%' }, '门窗'),
+          el('th', { style: 'width:8%' }, '玻璃'),
+          el('th', { style: 'width:8%' }, '插座电源'),
+          el('th', { style: 'width:8%' }, '桌椅'),
+          el('th', { style: 'width:7.5%' }, '电灯'),
+          el('th', { style: 'width:7.5%' }, '空调')
+        )
+      ),
+      el('tbody', {}, bodyRows.length ? bodyRows : [el('tr', {}, el('td', { colspan: '10' }, '暂无宿舍交接数据'))])
+    ),
+    el('div', { class: 'pr-sign' },
+      el('span', {}, '查房老师签字：____________'),
+      el('span', {}, '宿管复核签字：____________'),
+      el('span', {}, '日期：____ 年 __ 月 __ 日')
+    )
+  );
+  triggerPrint(sheet, 'a4', 'landscape');
+}
+
+// 3. 横向 A4《集训营报到及离校总表》
+export function printCampRoster(data) {
+  const org = getOrgLabel();
+  const src = Array.isArray(data) ? { rows: data } : (data || {});
+  const title = src.title || '集训营报到及离校总表';
+  const rows = src.rows || src.students || [];
+
+  let heads = src.heads || src.headers || null;
+  let matrix = [];
+
+  if (heads && Array.isArray(heads) && rows.every(r => Array.isArray(r))) {
+    matrix = rows.map(r => r.map(c => String(c ?? '')));
+  } else {
+    heads = [
+      '报到号', '课型', '姓名', '性别', '民族', '学校', '年级', '专业',
+      '报名费', '住宿费', '书费', '学费', '押金', '健康状况', '报到时间',
+      '收据/签到', '学生电话', '家长电话', '宿舍床位', '离校时间', '公物押金退还',
+      '扣款', '退宿经办人/备注',
+    ];
+    matrix = rows.map(r => {
+      if (Array.isArray(r)) return r.map(c => String(c ?? ''));
+      const receiptTxt = r.receipts_label || r.receipt_summary || (r.receipt_signed ? '押金条已签' : '');
+      const deductVal = r.deduct_total !== undefined && r.deduct_total !== ''
+        ? Number(r.deduct_total) || 0
+        : (Number(r.deduct_key) || 0) + (Number(r.deduct_damage) || 0) + (Number(r.deduct_supply) || 0);
+      const moneyCell = (v) => (v !== undefined && v !== null && v !== '' && Number(v) > 0 ? String(Number(v)) : (v === 0 ? '' : String(v ?? '')));
+      return [
+        r.report_no || '',
+        r.course_type || '',
+        r.name || '',
+        r.sex || '',
+        r.ethnicity || '',
+        r.school || '',
+        r.grade || '',
+        r.major || '',
+        moneyCell(r.fee_signup),
+        moneyCell(r.fee_dorm),
+        moneyCell(r.fee_book),
+        moneyCell(r.fee_tuition),
+        moneyCell(r.fee_deposit),
+        r.health_status || r.health || '',
+        r.arrived_at || fmtDT(r.checkin_at) || '',
+        receiptTxt,
+        r.phone || '',
+        r.contact2_phone || r.parent_phone || '',
+        r.dorm_label || r.dorm_snapshot || '',
+        r.depart_at || '',
+        r.refund !== undefined && r.refund !== null && r.refund !== '' ? fmtMoney(r.refund) : '',
+        deductVal > 0 ? fmtMoney(deductVal) : '',
+        [r.depart_by_name || r.depart_by || '', r.note || r.refund_note || ''].filter(Boolean).join(' · '),
+      ];
+    });
+  }
+
+  const sheet = el('div', { class: 'pr-sheet' },
+    el('div', { class: 'pr-sheet-head' },
+      el('div', {},
+        el('h2', {}, title),
+        el('div', { class: 'pr-sheet-sub' }, src.subtitle || `共 ${matrix.length} 名学员`)
+      ),
+      el('div', { class: 'pr-sheet-org' }, org, el('div', {}, `打印时间：${fmtDT(new Date().toISOString())}`))
+    ),
+    el('table', { class: 'pr-roster-tbl' },
+      el('thead', {}, el('tr', {}, ...heads.map(h => el('th', {}, h)))),
+      el('tbody', {}, matrix.length
+        ? matrix.map(r => el('tr', {}, ...r.map(c => el('td', {}, String(c ?? '')))))
+        : [el('tr', {}, el('td', { colspan: String(heads.length) }, '暂无学员记录'))])
+    )
+  );
+  triggerPrint(sheet, 'a4', 'landscape');
+}
+
+// 4. 单人离校退宿/退费确认凭证（含 8 项查房结果、扣款明细与电子手写签名图）
+export function printDepartureReceipt(detail) {
+  const s = detail.student || {};
+  const dep = detail.departure || {};
+  const inspectItems = detail.inspect_items || DEFAULT_INSPECT_ITEMS;
+  const inspect = dep.inspect || {};
+  const paidDep = detail.deposit && detail.deposit.paid ? (Number(detail.deposit.amount) || 0) : 0;
+  const dKey = Number(dep.deduct_key) || 0;
+  const dDmg = Number(dep.deduct_damage) || 0;
+  const dSup = Number(dep.deduct_supply) || 0;
+  const dTotal = dKey + dDmg + dSup;
+  const refundAmt = dep.refund !== undefined && dep.refund !== null ? (Number(dep.refund) || 0) : Math.max(0, paidDep - dTotal);
+  const dormTxt = dep.dorm_snapshot || (detail.dorm
+    ? `${detail.dorm.building} ${detail.dorm.room}${detail.dorm.bed_name ? ` · ${detail.dorm.bed_name}` : ''}`
+    : '无宿舍');
+  const keyTxt = detail.dorm
+    ? `${KEY_STATUS_TEXT[detail.dorm.key_status] || detail.dorm.key_status || '未登记'}${detail.dorm.key_code ? `（#${detail.dorm.key_code}）` : ''}`
+    : '无需交接';
+  const signOk = dep.sign_png && SAFE_SIGN_RE.test(dep.sign_png);
+  const row = (k, v) => el('div', { class: 'pr-row' }, el('span', { class: 'pr-k' }, k), el('strong', { class: 'pr-v' }, v));
+
+  const sheet = el('article', { class: 'pr-receipt' },
+    el('div', { class: 'pr-head' },
+      el('div', { class: 'pr-org' }, getOrgLabel()),
+      el('div', { class: 'pr-title' }, '离校退宿与押金退还凭证')
+    ),
+    el('div', { class: 'pr-grid' },
+      row('姓名', `${s.name || ''}${s.sex ? `（${s.sex}）` : ''}`),
+      row('报到号', s.report_no || '—'),
+      row('校区 / 班级', `${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'}`),
+      row('退宿床位', dormTxt),
+      row('钥匙/锁状态', keyTxt),
+      row('收据/押金条核验', dep.receipt_signed ? `已签字核验${dep.receipt_note ? `（${dep.receipt_note}）` : ''}` : `未勾选${dep.receipt_note ? `（${dep.receipt_note}）` : ''}`),
+      row('离校办理时间', fmtDT(dep.at) || fmtDT(new Date().toISOString())),
+      row('经办老师', dep.by_name || dep.by || (state.me && state.me.name) || '—')
+    ),
+    el('table', { class: 'pr-tbl', style: 'margin:10px 0' },
+      el('thead', {},
+        el('tr', {},
+          el('th', { style: 'width:22%' }, '查房验收项目'),
+          el('th', { style: 'width:14%' }, '结果'),
+          el('th', {}, '说明备注'),
+          el('th', { style: 'width:18%' }, '损坏/丢失扣款')
+        )
+      ),
+      el('tbody', {},
+        ...inspectItems.map(it => {
+          const itemKey = it.k || it.key;
+          const v = inspect[itemKey];
+          const ok = v === undefined ? (dep.clean_ok ? true : null) : !!v.ok;
+          return el('tr', {},
+            el('td', {}, it.label),
+            el('td', { style: ok === false ? 'color:#b91c1c;font-weight:700' : '' }, ok === true ? '✓ 正常' : (ok === false ? '✗ 异常' : '—')),
+            el('td', {}, v && v.note ? v.note : ''),
+            el('td', {}, v && Number(v.deduct) > 0 ? fmtMoney(v.deduct) : '—')
+          );
+        })
+      )
+    ),
+    el('div', { class: 'pr-grid', style: 'margin-top:8px' },
+      row('实缴公物押金', detail.deposit && detail.deposit.paid ? fmtMoney(paidDep) : '未缴（¥0.00）'),
+      row('钥匙/锁丢失扣款', fmtMoney(dKey)),
+      row('设施损坏扣款', fmtMoney(dDmg)),
+      row('物资遗失扣款', fmtMoney(dSup)),
+      row('扣款合计', fmtMoney(dTotal)),
+      row('实际退还押金', fmtMoney(refundAmt))
+    ),
+    dep.refund_note ? el('div', { class: 'pr-line' }, '退费/扣损备注：', dep.refund_note) : null,
+    el('div', { class: 'pr-sign', style: 'align-items:flex-end' },
+      el('span', {},
+        '学生/家长签字：',
+        signOk
+          ? el('img', { class: 'pr-sign-img', src: dep.sign_png, alt: '离校退费手写签字' })
+          : '____________'
+      ),
+      el('span', {}, `经办老师签字：${dep.by_name || '____________'}`)
+    ),
+    state.settings.print_footer ? el('div', { class: 'pr-foot' }, state.settings.print_footer) : null
+  );
+
+  triggerPrint(sheet, 'a4', 'portrait');
 }

@@ -104,18 +104,28 @@ export async function importStudents(m) {
 
   async function showStep2() {
     renderStep(2);
-    const { headers, sampleRows, totalRows, autoMap } = chosen.preview;
+    const { headers, sampleRows, totalRows, autoMap, mergedSubHeader, skippedBannerRows } = chosen.preview;
     const [knownClasses, knownCampuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
     const sId = colSelect(headers, autoMap.idcard ?? -1, true);
     const sName = colSelect(headers, autoMap.name ?? -1, false);
     const sSex = colSelect(headers, autoMap.sex ?? -1, true);
     const sPhone = colSelect(headers, autoMap.phone ?? -1, true);
-    const sContact2Name = colSelect(headers, autoMap.contact2_name ?? -1, true);
-    const sContact2Phone = colSelect(headers, autoMap.contact2_phone ?? -1, true);
-    const sMajor = colSelect(headers, autoMap.major ?? -1, true);
-    const sSignupAt = colSelect(headers, autoMap.signup_at ?? -1, true);
     const sCampus = colSelect(headers, autoMap.campus ?? -1, true);
     const sCls = colSelect(headers, autoMap.class_name ?? -1, true);
+    const sReportNo = colSelect(headers, autoMap.report_no ?? -1, true);
+    const sCourseType = colSelect(headers, autoMap.course_type ?? -1, true);
+    const sEthnicity = colSelect(headers, autoMap.ethnicity ?? -1, true);
+    const sSchool = colSelect(headers, autoMap.school ?? -1, true);
+    const sGrade = colSelect(headers, autoMap.grade ?? -1, true);
+    const sMajor = colSelect(headers, autoMap.major ?? -1, true);
+    const sContact2Phone = colSelect(headers, autoMap.contact2_phone ?? -1, true);
+    const sContact2Name = colSelect(headers, autoMap.contact2_name ?? -1, true);
+    const sHealth = colSelect(headers, autoMap.health_status ?? -1, true);
+    const sSignupAt = colSelect(headers, autoMap.signup_at ?? -1, true);
+    const hasExtAuto = [
+      autoMap.report_no, autoMap.course_type, autoMap.ethnicity, autoMap.school, autoMap.grade,
+      autoMap.major, autoMap.contact2_phone, autoMap.contact2_name, autoMap.health_status, autoMap.signup_at,
+    ].some(v => v !== undefined && Number(v) >= 0);
     const defCampus = classCombo(singleClassMode ? lockedCampusInit : '', knownCampuses, '可选：统一默认校区（表格未填时生效）', 'input input-sm');
     const defCls = classCombo(singleClassMode ? lockedClassInit : '', knownClasses, '可选：统一默认班级（表格未填时生效）', 'input input-sm');
     if (singleClassMode) {
@@ -129,13 +139,22 @@ export async function importStudents(m) {
     const dryBox = el('div');
 
     const getMap = () => ({
-      idcard: Number(sId.value), name: Number(sName.value), sex: Number(sSex.value),
+      idcard: Number(sId.value),
+      name: Number(sName.value),
+      sex: Number(sSex.value),
       phone: Number(sPhone.value),
+      campus: Number(sCampus.value),
+      class_name: Number(sCls.value),
+      report_no: Number(sReportNo.value),
+      course_type: Number(sCourseType.value),
+      ethnicity: Number(sEthnicity.value),
+      school: Number(sSchool.value),
+      grade: Number(sGrade.value),
+      major: Number(sMajor.value),
       contact2_name: Number(sContact2Name.value),
       contact2_phone: Number(sContact2Phone.value),
-      major: Number(sMajor.value),
+      health_status: Number(sHealth.value),
       signup_at: Number(sSignupAt.value),
-      campus: Number(sCampus.value), class_name: Number(sCls.value),
     });
 
     async function run(dryRun, btnEl) {
@@ -173,24 +192,45 @@ export async function importStudents(m) {
       ].filter(Boolean));
     }
 
-    stage.replaceChildren(
+    const mergedNotice = (mergedSubHeader || Number(skippedBannerRows) > 0)
+      ? el('div', { class: 'notice', 'data-tone': 'ok' },
+          '已自动识别大标题行与双行合并表头（如学生本人电话 / 家长电话），核对下方映射即可直接导入'
+        )
+      : null;
+
+    stage.replaceChildren(...[
       el('div', { class: 'row-between' },
         el('div', {}, el('strong', {}, `${chosen.name}`), el('span', { class: 'muted num', style: 'margin-left:8px' }, `共 ${totalRows} 行 · ${headers.length} 列`)),
         btn('重选文件', { size: 'sm', variant: 'outline', onClick: showStep1 })
       ),
+      mergedNotice,
       el('div', { class: 'muted-sm' }, '身份证号或手机号至少映射一列；无身份证时需同时有姓名、性别和手机号'),
-      el('div', { class: 'grid-3' },
-        el('div', { class: 'field' }, el('label', {}, '姓名列（必填）'), sName),
-        el('div', { class: 'field' }, el('label', {}, '身份证号列（与手机至少选一）'), sId),
-        el('div', { class: 'field' }, el('label', {}, '手机号列（与身份证至少选一）'), sPhone),
-        el('div', { class: 'field' }, el('label', {}, '性别列（无身份证时必填）'), sSex),
-        el('div', { class: 'field' }, el('label', {}, '第二联系人姓名列（可选）'), sContact2Name),
-        el('div', { class: 'field' }, el('label', {}, '第二联系人电话列（可选）'), sContact2Phone),
-        el('div', { class: 'field' }, el('label', {}, '报考专业列（可选）'), sMajor),
-        el('div', { class: 'field' }, el('label', {}, '报名时间列（可选）'), sSignupAt),
-        el('div', { class: 'field' }, el('label', {}, '校区列（可选）'), sCampus),
-        el('div', { class: 'field' }, el('label', {}, '班级列（可选）'), sCls),
-        el('div', { class: 'field' }, el('label', {}, '重复处理策略'), dupSel)
+      el('div', { class: 'stack-sm' },
+        el('div', { class: 'muted-sm', style: 'font-weight:600' }, '基础映射列'),
+        el('div', { class: 'grid-3' },
+          el('div', { class: 'field' }, el('label', {}, '姓名列（必填）'), sName),
+          el('div', { class: 'field' }, el('label', {}, '身份证号列（与手机至少选一）'), sId),
+          el('div', { class: 'field' }, el('label', {}, '性别列（无身份证时必填）'), sSex),
+          el('div', { class: 'field' }, el('label', {}, '学生手机号列（与身份证至少选一）'), sPhone),
+          el('div', { class: 'field' }, el('label', {}, '校区列（可选）'), sCampus),
+          el('div', { class: 'field' }, el('label', {}, '班级列（可选）'), sCls),
+          el('div', { class: 'field' }, el('label', {}, '重复处理策略'), dupSel)
+        )
+      ),
+      el('details', { open: hasExtAuto ? true : undefined, style: 'border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px' },
+        el('summary', { class: 'muted-sm', style: 'cursor:pointer;font-weight:600' }, '扩展列映射（报到号 / 课型 / 民族 / 学校 / 年级 / 专业 / 家长电话 / 健康状况 / 报名时间）'),
+        el('div', { class: 'grid-3 mt-2' },
+          el('div', { class: 'field' }, el('label', {}, '报到号列'), sReportNo),
+          el('div', { class: 'field' }, el('label', {}, '课型列'), sCourseType),
+          el('div', { class: 'field' }, el('label', {}, '民族列'), sEthnicity),
+          el('div', { class: 'field' }, el('label', {}, '在读/毕业学校列'), sSchool),
+          el('div', { class: 'field' }, el('label', {}, '年级列'), sGrade),
+          el('div', { class: 'field' }, el('label', {}, '报考专业列'), sMajor),
+          el('div', { class: 'field' }, el('label', {}, '家长电话/备用电话列'), sContact2Phone),
+          el('div', { class: 'field' }, el('label', {}, '第二联系人姓名列'), sContact2Name),
+          el('div', { class: 'field' }, el('label', {}, '健康状况列'), sHealth),
+          el('div', { class: 'field' }, el('label', {}, '报名时间列'), sSignupAt)
+        )
       ),
       el('div', { class: 'grid-2', style: 'gap:10px;padding:12px;border-radius:var(--radius);background:var(--muted)' },
         el('div', { class: 'field' }, el('label', {}, singleClassMode ? '单班模式已锁定校区' : '导入时统一分配校区（可选，导入后也可分）'), defCampus),
@@ -202,7 +242,7 @@ export async function importStudents(m) {
         btn('确认正式导入', { iconName: 'check', onClick: (ev) => run(false, ev.currentTarget) })
       ),
       dryBox
-    );
+    ].filter(Boolean));
   }
 
   async function showStep3(r) {

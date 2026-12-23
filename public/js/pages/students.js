@@ -26,7 +26,7 @@ export async function students(m) {
   const openSid = Number(hp.get('sid') || safeSessionGet('open_student_id', '') || 0);
   safeSessionRemove('open_student_id');
 
-  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 手机 / 身份证 / 专业 / 校区 / 班级 / 1号楼 201…', 'aria-label': '搜索学生' });
+  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 报到号 / 院校 / 手机 / 身份证 / 专业 / 校区 / 班级…', 'aria-label': '搜索学生' });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
     el('option', { value: '' }, '全部性别'),
     el('option', { value: '男', selected: hp.get('sex') === '男' }, '男'),
@@ -211,6 +211,11 @@ export async function students(m) {
 
     const nmInp = el('input', { class: 'input', placeholder: '真实姓名（必填）' });
     const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（无身份证时必填）' });
+    const repNoInp = el('input', { class: 'input num', placeholder: '报到号（可选）' });
+    const cTypeInp = el('input', { class: 'input', placeholder: '课型（可选，如全程班/冲刺班）' });
+    const ethInp = el('input', { class: 'input', placeholder: '民族（可选，如汉族）' });
+    const schInp = el('input', { class: 'input', placeholder: '学校（可选）' });
+    const grdInp = el('input', { class: 'input', placeholder: '年级（可选，如2026届）' });
     const c2nInp = el('input', { class: 'input', placeholder: '家长/备用联系人姓名（可选）' });
     const c2pInp = el('input', { class: 'input num', placeholder: '备用联系电话（可选）' });
     const majInp = el('input', { class: 'input', placeholder: '报考专业（可选）' });
@@ -249,6 +254,18 @@ export async function students(m) {
           el('div', { class: 'field' }, el('label', {}, '手机号'), phInp)
         ),
         el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '报到号'), repNoInp),
+          el('div', { class: 'field' }, el('label', {}, '课型'), cTypeInp)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '民族'), ethInp),
+          el('div', { class: 'field' }, el('label', {}, '学校'), schInp)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '年级'), grdInp),
+          el('div', { class: 'field' }, el('label', {}, '报考专业'), majInp)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2nInp),
           el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2pInp)
         ),
@@ -257,10 +274,7 @@ export async function students(m) {
           el('div', { class: 'field' }, el('label', {}, '班级'), cl)
         ),
         linkHint,
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '报考专业'), majInp),
-          el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp)
-        ),
+        el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp),
         el('div', { class: 'field' }, el('label', {}, '健康状况'), hlthInp, healthChips),
         el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqsInp),
         el('label', { class: 'check-label' }, ckChk, '同时标记为「报到中」（需填手机号）')
@@ -282,6 +296,11 @@ export async function students(m) {
             const r = await runAction(event && event.currentTarget, () => api('/api/student/add', {
               idcard: ic, sex: sexVal, name: nmInp.value.trim(),
               phone: phoneVal,
+              report_no: repNoInp.value.trim(),
+              course_type: cTypeInp.value.trim(),
+              ethnicity: ethInp.value.trim(),
+              school: schInp.value.trim(),
+              grade: grdInp.value.trim(),
               contact2_name: c2nInp.value.trim(),
               contact2_phone: c2pInp.value.trim(),
               major: majInp.value.trim(),
@@ -381,13 +400,14 @@ export async function students(m) {
     const tbl = el('table', { class: 'tbl' },
       el('thead', {}, el('tr', {},
         canEdit ? el('th', { class: 'dt-col-chk' }, headChk) : null,
-        el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '身份证号'),
+        el('th', {}, '姓名'), el('th', {}, '报到号'), el('th', {}, '性别'), el('th', {}, '身份证号'),
         el('th', {}, '校区'), el('th', {}, '班级'), el('th', {}, '状态'),
         el('th', {}, '缴费'), el('th', {}, '宿舍'), el('th', {}, '手机号'),
         el('th', {}, '报到时间'), el('th', {}, '经办人')
       )),
       el('tbody', {}, rows.map(s => {
         const isSel = selected.has(s.id);
+        const subMeta = [s.course_type, s.school].filter(Boolean).join(' · ');
         return el('tr', {
           class: isSel ? 'is-sel is-click' : 'is-click',
           onclick: (e) => { if (!e.target.closest('button,input,a')) openStu(s.id); },
@@ -396,7 +416,13 @@ export async function students(m) {
             type: 'checkbox', class: 'dt-chk', checked: isSel, 'aria-label': `选择 ${s.name}`,
             onchange: (e) => { if (e.target.checked) selected.add(s.id); else selected.delete(s.id); renderCurrent(); },
           })) : null,
-          el('td', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name)),
+          el('td', {},
+            el('div', {},
+              el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name),
+              subMeta ? el('div', { class: 'muted fs-xs' }, subMeta) : null
+            )
+          ),
+          el('td', { class: 'num muted nowrap' }, s.report_no || '—'),
           el('td', {}, s.sex),
           el('td', { class: 'num muted nowrap' }, s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : s.idcard_mask),
           el('td', { class: 'nowrap' }, s.campus || el('span', { class: 'muted' }, '未分校区')),
@@ -471,6 +497,10 @@ export async function students(m) {
     btn('校区与班级', { variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }),
     canCreate ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
     has('student.import') ? btn('批量导入', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null,
+    canExport ? btn('导出报到离校总表 (.xlsx)', {
+      variant: 'outline', iconName: 'file-spreadsheet',
+      onClick: () => downloadFile('/api/export/camp-roster?' + buildQs({ format: 'xlsx' }).toString(), '集训营报到及离校总表.xlsx').catch(e => toast(e.message, 'err')),
+    }) : null,
     canExport ? btn('导出 Excel', {
       variant: 'outline', iconName: 'download',
       onClick: () => downloadFile('/api/students?' + buildQs({ format: 'xlsx' }).toString(), '学生名单.xlsx').catch(e => toast(e.message, 'err')),
