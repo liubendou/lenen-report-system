@@ -1,7 +1,7 @@
 // 物资登记与教材发书：库存看板 + 出入库调整 + 误操作修正全链路 + 出入库流水台账与撤销修正
 import {
   api, state, has, fmtDT, statusTone, downloadFile,
-  getCampusItems, getHashParams, setHashParams, invalidateMetaCache, onDataChange,
+  getCampusItems, getHashParams, setHashParams, invalidateMetaCache, onDataChange, navigate,
 } from '../api.js';
 import { icon } from '../icons.js';
 import {
@@ -30,6 +30,83 @@ function stockBadge(item) {
   if (st === 0) return pill('库存不足', 'danger');
   if (item.low_stock) return pill('低库存', 'warn');
   return null;
+}
+
+function isFeeGateStrict() {
+  return !state.settings || state.settings.fee_gate_strict !== '0';
+}
+
+function resolveFeeOk(det, localRow) {
+  if (det && det.student && typeof det.student.fee_ok === 'boolean') return det.student.fee_ok;
+  if (det && typeof det.fee_ok === 'boolean') return det.fee_ok;
+  if (localRow && typeof localRow.fee_ok === 'boolean') return localRow.fee_ok;
+  return true;
+}
+
+function fmtBatchSkip(ret, baseMsg, unit = '本') {
+  const parts = [];
+  const skDup = Number(ret && ret.skipped) || 0;
+  const skUnpaid = Number(ret && ret.skipped_unpaid) || 0;
+  if (skDup) parts.push(`跳过已领 ${skDup} ${unit}`);
+  if (skUnpaid) parts.push(`跳过未缴 ${skUnpaid} 人`);
+  return parts.length ? `${baseMsg}（${parts.join('，')}）` : baseMsg;
+}
+
+function openGearFeeOverrideDialog({ studentName, actionLabel, onConfirm }) {
+  const canOverride = has('fee.override');
+  const reasonInp = el('input', {
+    class: 'input',
+    maxlength: 120,
+    placeholder: '请填写未缴特批发放原因（必填，写入审计日志）',
+  });
+  const nodes = [
+    el('div', { class: 'fee-gate-banner is-unpaid' },
+      el('div', { class: 'stack-sm', style: 'gap:2px' },
+        el('strong', {}, '该生尚未交清必缴费用，请先前往缴费'),
+        el('span', { class: 'muted-sm' }, `按系统缴费门禁设置，${studentName} 未缴齐前拦截「${actionLabel}」。`)
+      ),
+      btn('去缴费', {
+        size: 'sm', variant: 'outline',
+        onClick: () => navigate('#fees', { q: studentName }),
+      })
+    ),
+  ];
+  const actions = [{ label: '取消', variant: 'outline' }];
+  if (canOverride && onConfirm) {
+    nodes.push(el('div', { class: 'field' },
+      el('label', {}, '特批原因（拥有「未缴特批放行」权限）'),
+      reasonInp
+    ));
+    actions.push({
+      label: '未缴特批发放',
+      variant: 'primary',
+      onClick: async ({ event }) => {
+        const reason = reasonInp.value.trim();
+        if (!reason) { toast('请填写未缴特批发放原因', 'warn'); reasonInp.focus(); return false; }
+        return onConfirm(reason, event && event.currentTarget);
+      },
+    });
+  }
+  openDialog({
+    title: `缴费门禁提醒：${studentName}`,
+    content: el('div', { class: 'stack-sm' }, ...nodes),
+    actions,
+  });
+  if (canOverride) setTimeout(() => reasonInp.focus(), 30);
+}
+
+function buildFeeGateBanner({ studentName, actionLabel, onOverrideClick }) {
+  const canOverride = has('fee.override');
+  return el('div', { class: 'fee-gate-banner is-unpaid' },
+    el('div', { class: 'stack-sm', style: 'gap:2px' },
+      el('strong', {}, '该生尚未交清必缴费用，请先前往缴费'),
+      el('span', { class: 'muted-sm' }, `按系统设置，未缴齐前暂不能直接${actionLabel}${canOverride ? '（可填原因特批发放）' : ''}`)
+    ),
+    el('div', { class: 'row gap-1' },
+      btn('去缴费', { size: 'sm', variant: 'outline', onClick: () => navigate('#fees', { q: studentName }) }),
+      canOverride && onOverrideClick ? btn('未缴特批发放', { size: 'sm', variant: 'primary', onClick: onOverrideClick }) : null
+    )
+  );
 }
 
 function buildStockTile({ kind, item, canWrite, showCampusBadge = false, editCampusOpts = {}, onSaved, onDelete, metaNode, progressBar }) {
@@ -503,7 +580,7 @@ export async function supplies(m) {
       const r = await runAction(null, () => api('/api/supply/batch-set', {
         student_ids: ids, all_items: true, status: '已领',
       }), {
-        okMsg: (ret) => `已为 ${ids.length} 人批量领齐全部物资（更新 ${ret.updated} 条）`,
+        okMsg: (ret) => fmtBatchSkip(ret, `已为 ${ids.length} 人批量领齐全部物资（更新 ${ret.updated || 0} 条）`, '条'),
       });
       if (r === undefined) return;
       sfx('ok');
@@ -530,7 +607,7 @@ export async function supplies(m) {
             const r = await runAction(target, () => api('/api/supply/batch-set', {
               student_ids: ids, item_id: Number(iSel.value), status: sSel.value,
             }), {
-              okMsg: (ret) => `已更新 ${ret.updated} 条`,
+              okMsg: (ret) => fmtBatchSkip(ret, `已更新 ${ret.updated || 0} 条`, '条'),
             });
             if (r === undefined) return false;
             sfx('ok');
@@ -590,12 +667,27 @@ export async function supplies(m) {
           canWrite && catalog.length && (s.got + s.ret) < catalog.length ? btn('全领', {
             size: 'sm',
             onClick: async (e) => {
-              const r = await runAction(e && e.currentTarget, () => api('/api/supply/batch-set', {
-                student_ids: [s.id], all_items: true, status: '已领',
-              }), { okMsg: `${s.name} 全套已领` });
-              if (r === undefined) return;
-              sfx('ok');
-              loadAll(true);
+              const target = e && e.currentTarget;
+              const doAll = async (extra = {}, btnEl = target) => {
+                const r = await runAction(btnEl, () => api('/api/supply/batch-set', {
+                  student_ids: [s.id], all_items: true, status: '已领', ...extra,
+                }), {
+                  okMsg: (ret) => fmtBatchSkip(ret, `${s.name} 全套已领（更新 ${ret.updated || 0} 条）`, '条'),
+                });
+                if (r === undefined) return false;
+                sfx('ok');
+                loadAll(true);
+                return true;
+              };
+              if (s.fee_ok === false && isFeeGateStrict()) {
+                openGearFeeOverrideDialog({
+                  studentName: s.name,
+                  actionLabel: '全套物资发放',
+                  onConfirm: (reason, btnEl) => doAll({ override_fee: true, override_reason: reason }, btnEl),
+                });
+                return;
+              }
+              await doAll();
             },
           }) : null
         ),
@@ -708,6 +800,9 @@ export async function supplies(m) {
       return;
     }
     const s = det.student;
+    const localRow = allStudents.find(x => x.id === sid);
+    const feeOk = resolveFeeOk(det, localRow);
+    const feeBlocked = !feeOk && isFeeGateStrict();
     const draft = [];
 
     const rows = catalog.map(it => {
@@ -756,6 +851,19 @@ export async function supplies(m) {
       );
     });
 
+    const saveSupplyDraft = async (extra = {}, btnEl = null) => {
+      const r = await runAction(btnEl, () => api('/api/supply/batch-set', {
+        student_id: sid, items: draft.map(d => d.get()), ...extra,
+      }), {
+        okMsg: (ret) => fmtBatchSkip(ret, ret.updated ? `已保存 ${ret.updated} 项` : '无变动', '项'),
+      });
+      if (r === undefined) return false;
+      sfx('ok');
+      await loadAll(true);
+      await edit(sid);
+      return true;
+    };
+
     const card = el('section', { class: 'panel stack-sm', style: 'border-color:var(--primary)' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
         el('div', { class: 'row' }, el('h2', { class: 'panel-title' }, `${s.name}（${s.class_name || '未分班'}）的物资`), pill(s.status, statusTone(s.status))),
@@ -764,20 +872,34 @@ export async function supplies(m) {
           canWrite && draft.length ? btn('一键保存全部', {
             size: 'sm', iconName: 'check',
             onClick: async (e) => {
-              const r = await runAction(e && e.currentTarget, () => api('/api/supply/batch-set', {
-                student_id: sid, items: draft.map(d => d.get()),
-              }), {
-                okMsg: (ret) => (ret.updated ? `已保存 ${ret.updated} 项` : '无变动'),
-              });
-              if (r === undefined) return;
-              sfx('ok');
-              await loadAll(true);
-              await edit(sid);
+              const target = e && e.currentTarget;
+              const hasGot = draft.some(d => d.get().status === '已领');
+              if (feeBlocked && hasGot) {
+                openGearFeeOverrideDialog({
+                  studentName: s.name,
+                  actionLabel: '发放物资',
+                  onConfirm: (reason, btnEl) => saveSupplyDraft({ override_fee: true, override_reason: reason }, btnEl),
+                });
+                return;
+              }
+              await saveSupplyDraft({}, target);
             },
           }) : null,
           btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { currentSid = null; editor.replaceChildren(); editor.hidden = true; } })
         )
       ),
+      feeBlocked && canWrite ? buildFeeGateBanner({
+        studentName: s.name,
+        actionLabel: '发放物资',
+        onOverrideClick: () => openGearFeeOverrideDialog({
+          studentName: s.name,
+          actionLabel: '全套物资特批发放',
+          onConfirm: (reason, btnEl) => {
+            draft.forEach(d => d.setGot());
+            return saveSupplyDraft({ override_fee: true, override_reason: reason }, btnEl);
+          },
+        }),
+      }) : null,
       rows.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
         el('thead', {}, el('tr', {}, el('th', {}, '物资'), el('th', {}, '状态'), el('th', {}, '备注'), el('th', {}, '经办人'), el('th', {}, '修正'))),
         el('tbody', {}, rows)
@@ -1028,7 +1150,7 @@ export async function books(m) {
       const r = await runAction(null, () => api('/api/book/batch-give', {
         student_ids: ids, all_books: true, delta: 1,
       }), {
-        okMsg: (ret) => `已为 ${ids.length} 人批量发放全套教材：已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
+        okMsg: (ret) => fmtBatchSkip(ret, `已为 ${ids.length} 人批量发放全套教材：已发 ${ret.updated || 0} 本`, '本'),
       });
       if (r === undefined) return;
       sfx('ok');
@@ -1040,7 +1162,7 @@ export async function books(m) {
     const bSel = el('select', { class: 'select' }, ...catalog.map(c => el('option', { value: c.id }, `${c.name}（库存 ${c.stock ?? 0}${c.unit || '本'}）`)));
     openDialog({
       title: `批量发书（${ids.length} 人）`,
-      content: el('div', { class: 'field' }, el('label', {}, '选择教材（每人限发 1 本，自动跳过已领）'), bSel),
+      content: el('div', { class: 'field' }, el('label', {}, '选择教材（每人限发 1 本，自动跳过已领与未缴）'), bSel),
       actions: [
         { label: '取消', variant: 'outline' },
         {
@@ -1051,7 +1173,7 @@ export async function books(m) {
             const r = await runAction(target, () => api('/api/book/batch-give', {
               student_ids: ids, book_id: Number(bSel.value), delta: 1,
             }), {
-              okMsg: (ret) => `已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
+              okMsg: (ret) => fmtBatchSkip(ret, `已发 ${ret.updated || 0} 本`, '本'),
             });
             if (r === undefined) return false;
             sfx('ok');
@@ -1098,14 +1220,26 @@ export async function books(m) {
                     size: 'sm',
                     onClick: async (e) => {
                       const target = e && e.currentTarget;
-                      const r = await runAction(target, () => api('/api/book/batch-give', {
-                        student_ids: [s.id], all_books: true, delta: 1,
-                      }), {
-                        okMsg: (ret) => `已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
-                      });
-                      if (r === undefined) return;
-                      sfx('ok');
-                      loadAll(true);
+                      const doAll = async (extra = {}, btnEl = target) => {
+                        const r = await runAction(btnEl, () => api('/api/book/batch-give', {
+                          student_ids: [s.id], all_books: true, delta: 1, ...extra,
+                        }), {
+                          okMsg: (ret) => fmtBatchSkip(ret, `已发 ${ret.updated || 0} 本`, '本'),
+                        });
+                        if (r === undefined) return false;
+                        sfx('ok');
+                        loadAll(true);
+                        return true;
+                      };
+                      if (s.fee_ok === false && isFeeGateStrict()) {
+                        openGearFeeOverrideDialog({
+                          studentName: s.name,
+                          actionLabel: '全套教材发放',
+                          onConfirm: (reason, btnEl) => doAll({ override_fee: true, override_reason: reason }, btnEl),
+                        });
+                        return;
+                      }
+                      await doAll();
                     },
                   })
             ) : null
@@ -1191,9 +1325,24 @@ export async function books(m) {
       return;
     }
     const s = det.student;
+    const localStu = allStudents.find(x => x.id === sid);
+    const feeOk = resolveFeeOk(det, localStu);
+    const feeBlocked = !feeOk && isFeeGateStrict();
     const counts = new Map((j.records || []).map(r => [r.book_id, r.count]));
     const tbody = el('tbody');
     const headActions = el('div', { class: 'row gap-1', style: 'align-items:center' });
+    const doBatchAllBooks = async (extra = {}, btnEl = null) => {
+      const r = await runAction(btnEl, () => api('/api/book/batch-give', {
+        student_ids: [sid], all_books: true, delta: 1, ...extra,
+      }), {
+        okMsg: (ret) => fmtBatchSkip(ret, `已发 ${ret.updated || 0} 本`, '本'),
+      });
+      if (r === undefined) return false;
+      sfx('ok');
+      await loadAll(true);
+      await edit(sid);
+      return true;
+    };
     const renderHeadActions = () => {
       const stuBooks = stuCatalog(s.campus);
       const allGot = stuBooks.length > 0 && stuBooks.every(b => (counts.get(b.id) || 0) >= 1);
@@ -1206,15 +1355,15 @@ export async function books(m) {
             size: 'sm', variant: 'outline', iconName: 'check-check',
             onClick: async (e) => {
               const target = e && e.currentTarget;
-              const r = await runAction(target, () => api('/api/book/batch-give', {
-                student_ids: [sid], all_books: true, delta: 1,
-              }), {
-                okMsg: (ret) => `已发 ${ret.updated || 0} 本${fmtSkip(ret)}`,
-              });
-              if (r === undefined) return;
-              sfx('ok');
-              await loadAll(true);
-              await edit(sid);
+              if (feeBlocked) {
+                openGearFeeOverrideDialog({
+                  studentName: s.name,
+                  actionLabel: '全套教材发放',
+                  onConfirm: (reason, btnEl) => doBatchAllBooks({ override_fee: true, override_reason: reason }, btnEl),
+                });
+                return;
+              }
+              await doBatchAllBooks({}, target);
             },
           }));
         }
@@ -1226,11 +1375,11 @@ export async function books(m) {
       tbody.replaceChildren(...catalog.map(bk => {
         const cnt = counts.get(bk.id) || 0;
         const unit = bk.unit || '本';
-        const doGive = async (delta, btnEl) => {
+        const doGive = async (delta, btnEl, overrideExtra = {}) => {
           const r = await runAction(btnEl, () => api('/api/book/give', {
-            student_id: sid, book_id: bk.id, delta,
+            student_id: sid, book_id: bk.id, delta, ...overrideExtra,
           }));
-          if (r === undefined) return;
+          if (r === undefined) return false;
           counts.set(bk.id, r.count);
           if (typeof r.stock === 'number') {
             bk.stock = r.stock;
@@ -1249,6 +1398,7 @@ export async function books(m) {
             local.latest_by_name = state.me && state.me.name;
             dt.refresh();
           }
+          return true;
         };
         return el('tr', {},
           el('td', {},
@@ -1259,7 +1409,18 @@ export async function books(m) {
           el('td', {}, canWrite ? el('div', { class: 'row gap-1', style: 'align-items:center' },
             cnt === 0 ? btn('发 1 本', {
               size: 'sm', variant: 'primary', iconName: 'plus',
-              onClick: (e) => doGive(1, e && e.currentTarget),
+              onClick: (e) => {
+                const target = e && e.currentTarget;
+                if (feeBlocked) {
+                  openGearFeeOverrideDialog({
+                    studentName: s.name,
+                    actionLabel: `发放《${bk.name}》`,
+                    onConfirm: (reason, btnEl) => doGive(1, btnEl, { override_fee: true, override_reason: reason }),
+                  });
+                  return;
+                }
+                doGive(1, target);
+              },
             }) : null,
             cnt >= 1 ? pill(`已领 ${cnt} ${unit}`, 'ok') : null,
             cnt >= 1 ? btn('退一本', {
@@ -1287,6 +1448,15 @@ export async function books(m) {
         el('div', { class: 'row' }, el('h2', { class: 'panel-title' }, `给 ${s.name} 发书`), pill(s.status, statusTone(s.status))),
         headActions
       ),
+      feeBlocked && canWrite ? buildFeeGateBanner({
+        studentName: s.name,
+        actionLabel: '发放教材',
+        onOverrideClick: () => openGearFeeOverrideDialog({
+          studentName: s.name,
+          actionLabel: '全套教材特批发放',
+          onConfirm: (reason, btnEl) => doBatchAllBooks({ override_fee: true, override_reason: reason }, btnEl),
+        }),
+      }) : null,
       catalog.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' }, el('thead', {}, el('tr', {}, el('th', {}, '教材'), el('th', {}, '数量'), el('th', {}, '操作'))), tbody)) : emptyState('book-open', '请先添加书目', '添加教材书目后即可在此给学生发书',
         canWrite ? btn('立即添加书目', { size: 'sm', iconName: 'plus', onClick: () => openCatalogBatchDialog('book', refreshAllAfterBook, { campus: s.campus || (activeCampus === '__none__' ? '' : activeCampus) }) }) : null
       )

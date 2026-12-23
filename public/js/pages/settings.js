@@ -83,6 +83,7 @@ export async function settings(m) {
     const fFooter = el('input', { class: 'input', value: cfg.print_footer || '', maxlength: 120, placeholder: '打印在报到回执单底部的温馨提示' });
     const fAutoNext = el('input', { type: 'checkbox', checked: cfg.checkin_auto_next === '1' });
     const fStrictStock = el('input', { type: 'checkbox', checked: cfg.strict_stock === '1' });
+    const fFeeGate = el('input', { type: 'checkbox', checked: cfg.fee_gate_strict !== '0' });
 
     const saveBtn = btn('保存系统设置', {
       type: 'submit', iconName: 'check',
@@ -100,6 +101,7 @@ export async function settings(m) {
           print_footer: fFooter.value.trim(),
           checkin_auto_next: fAutoNext.checked ? '1' : '0',
           strict_stock: fStrictStock.checked ? '1' : '0',
+          fee_gate_strict: fFeeGate.checked ? '1' : '0',
         }), {
           okMsg: '系统设置已保存并同步到所有在线终端',
         });
@@ -121,6 +123,10 @@ export async function settings(m) {
       el('div', { class: 'stack-sm', style: 'gap:4px' },
         el('label', { class: 'check-label' }, fStrictStock, '库存不足时禁止发放物资/教材（严格库存模式）'),
         el('span', { class: 'field-hint', style: 'margin:0;padding-left:24px' }, '默认关闭：允许先发放后补入库并红标预警；开启后若扣减会导致负库存则拦截并提示先入库。')
+      ),
+      el('div', { class: 'stack-sm', style: 'gap:4px' },
+        el('label', { class: 'check-label' }, fFeeGate, '未交清必缴费用时拦截分宿舍/领物资/发教材（推荐开启）'),
+        el('span', { class: 'field-hint', style: 'margin:0;padding-left:24px' }, '开启后未交清学生需先缴费；具备「未缴特批放行」权限的账号仍可填写原因特批办理。')
       ),
       el('div', { class: 'row' }, saveBtn)
     );

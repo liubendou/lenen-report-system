@@ -26,7 +26,7 @@ export async function students(m) {
   const openSid = Number(hp.get('sid') || safeSessionGet('open_student_id', '') || 0);
   safeSessionRemove('open_student_id');
 
-  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 手机 / 后4位 / 校区 / 班级 / 1号楼 201…', 'aria-label': '搜索学生' });
+  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 手机 / 身份证 / 专业 / 校区 / 班级 / 1号楼 201…', 'aria-label': '搜索学生' });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
     el('option', { value: '' }, '全部性别'),
     el('option', { value: '男', selected: hp.get('sex') === '男' }, '男'),
@@ -73,7 +73,16 @@ export async function students(m) {
   const pager = el('div', { class: 'dt-pager' });
   const bulkBar = el('div', { class: 'bulk-bar', hidden: true });
   const canEdit = has('student.edit');
+  const canCreate = has('student.create');
   const canExport = has('report.export');
+
+  const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
+
+  function dormCellLabel(s) {
+    if (!s.dorm_label) return '未分配';
+    const bTxt = s.dorm_bed_name || (Number(s.dorm_bed_no) > 0 ? `${s.dorm_bed_no}号床` : '');
+    return bTxt ? `${s.dorm_label} · ${bTxt}` : s.dorm_label;
+  }
 
   function updateBulkBar() {
     if (!canEdit || !selected.size) { bulkBar.hidden = true; bulkBar.replaceChildren(); return; }
@@ -177,17 +186,37 @@ export async function students(m) {
     const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const clNames = [...new Set([...cachedClasses, ...cachedClassItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 
-    const idInp = el('input', { class: 'input num', placeholder: '18 位身份证号（必填）', maxlength: 18 });
-    const idHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite' });
+    const idInp = el('input', { class: 'input num', placeholder: '可选：18 位身份证号（无身份证时需填性别+手机号）', maxlength: 18 });
+    const idHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite' }, '留空可先凭「姓名 + 性别 + 11位手机号」预建档');
+    const sexSelNew = el('select', { class: 'select', 'aria-label': '性别' },
+      el('option', { value: '' }, '请选择性别（无身份证必填）'),
+      el('option', { value: '男' }, '男'),
+      el('option', { value: '女' }, '女')
+    );
+    let sexTouched = false;
+    sexSelNew.addEventListener('change', () => { sexTouched = true; });
     const syncIdHint = () => {
-      const h = idcardStatusHint(idInp.value);
+      const val = idInp.value.trim();
+      if (!val) {
+        idHint.textContent = '留空可先凭「姓名 + 性别 + 11位手机号」预建档';
+        idHint.className = 'idcard-hint';
+        return;
+      }
+      const h = idcardStatusHint(val);
       idHint.textContent = h.msg;
       idHint.className = h.tone === 'ok' ? 'idcard-hint is-ok' : (h.tone === 'danger' ? 'idcard-hint is-err' : 'idcard-hint');
+      if (h.valid && h.gender && !sexTouched) sexSelNew.value = h.gender;
     };
     idInp.addEventListener('input', syncIdHint);
 
     const nmInp = el('input', { class: 'input', placeholder: '真实姓名（必填）' });
-    const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（可选）' });
+    const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（无身份证时必填）' });
+    const c2nInp = el('input', { class: 'input', placeholder: '家长/备用联系人姓名（可选）' });
+    const c2pInp = el('input', { class: 'input num', placeholder: '备用联系电话（可选）' });
+    const majInp = el('input', { class: 'input', placeholder: '报考专业（可选）' });
+    const hlthInp = el('input', { class: 'input', placeholder: '健康状况（如良好 / 过敏史 / 慢性病）' });
+    const reqsInp = el('input', { class: 'input', placeholder: '学生诉求（可选）' });
+    const signupInp = el('input', { class: 'input num', type: 'datetime-local' });
     const cp = classCombo('', cpNames, '选已有校区或输入新校区');
     const cl = classCombo('', clNames, '选已有班级或输入新班级');
     const linkHint = el('div', { class: 'muted-sm' }, '');
@@ -200,19 +229,40 @@ export async function students(m) {
         linkHint.textContent = '';
       }
     });
+    const healthChips = el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
+      ...HEALTH_OPTIONS.map(opt => el('button', {
+        type: 'button', class: 'qp-btn',
+        onclick: () => { hlthInp.value = opt; },
+      }, opt))
+    );
     const ckChk = el('input', { type: 'checkbox' });
     openDialog({
       title: '新增单个学生',
-      description: '性别将自动从身份证号第 17 位推导',
+      description: '填写身份证号将自动推导性别；无身份证号时请填 11 位手机号并选择性别预建档',
       content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp, idHint),
-        el('div', { class: 'field' }, el('label', {}, '真实姓名'), nmInp),
-        el('div', { class: 'field' }, el('label', {}, '手机号'), phInp),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '身份证号（可选）'), idInp, idHint),
+          el('div', { class: 'field' }, el('label', {}, '性别（无身份证必填）'), sexSelNew)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '真实姓名（必填）'), nmInp),
+          el('div', { class: 'field' }, el('label', {}, '手机号'), phInp)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2nInp),
+          el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2pInp)
+        ),
         el('div', { class: 'grid-2', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '校区'), cp),
           el('div', { class: 'field' }, el('label', {}, '班级'), cl)
         ),
         linkHint,
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '报考专业'), majInp),
+          el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp)
+        ),
+        el('div', { class: 'field' }, el('label', {}, '健康状况'), hlthInp, healthChips),
+        el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqsInp),
         el('label', { class: 'check-label' }, ckChk, '同时标记为「报到中」（需填手机号）')
       ),
       actions: [
@@ -220,9 +270,25 @@ export async function students(m) {
         {
           label: '确认添加', variant: 'primary',
           onClick: async ({ event }) => {
+            const ic = idInp.value.trim().toUpperCase();
+            const phoneVal = phInp.value.trim();
+            const sexVal = sexSelNew.value;
+            if (!nmInp.value.trim()) { toast('请填写学生姓名', 'warn'); nmInp.focus(); return false; }
+            if (!ic && (!/^1[3-9]\d{9}$/.test(phoneVal) || !sexVal)) {
+              toast('无身份证号时请填写 11 位手机号并选择性别', 'warn');
+              return false;
+            }
+            const signupVal = signupInp.value.trim() ? signupInp.value.trim().replace('T', ' ').slice(0, 19) : '';
             const r = await runAction(event && event.currentTarget, () => api('/api/student/add', {
-              idcard: idInp.value.trim(), name: nmInp.value.trim(),
-              phone: phInp.value.trim(), campus: cp.input.value.trim(),
+              idcard: ic, sex: sexVal, name: nmInp.value.trim(),
+              phone: phoneVal,
+              contact2_name: c2nInp.value.trim(),
+              contact2_phone: c2pInp.value.trim(),
+              major: majInp.value.trim(),
+              health_status: hlthInp.value.trim(),
+              requests: reqsInp.value.trim(),
+              signup_at: signupVal,
+              campus: cp.input.value.trim(),
               class_name: cl.input.value.trim(), checkin: ckChk.checked,
             }), {
               okMsg: (res) => `已添加 ${res.student.name}`,
@@ -235,7 +301,7 @@ export async function students(m) {
         },
       ],
     });
-    setTimeout(() => idInp.focus(), 30);
+    setTimeout(() => nmInp.focus(), 30);
   }
 
   function renderPills() {
@@ -332,12 +398,12 @@ export async function students(m) {
           })) : null,
           el('td', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name)),
           el('td', {}, s.sex),
-          el('td', { class: 'num muted nowrap' }, s.idcard_mask || ''),
+          el('td', { class: 'num muted nowrap' }, s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : s.idcard_mask),
           el('td', { class: 'nowrap' }, s.campus || el('span', { class: 'muted' }, '未分校区')),
           el('td', { class: 'nowrap' }, s.class_name || el('span', { class: 'muted' }, '未分班')),
           el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
           el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')),
-          el('td', { class: 'muted nowrap' }, s.dorm_label || '未分配'),
+          el('td', { class: 'muted nowrap' }, dormCellLabel(s)),
           el('td', { class: 'num nowrap' }, s.phone || el('span', { class: 'muted' }, '未填')),
           el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
           el('td', { class: 'muted nowrap' }, stuOp(s))
@@ -348,7 +414,7 @@ export async function students(m) {
       el('div', { class: 'm-card-head' }, el('span', {}, s.name, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)), pill(s.status, statusTone(s.status))),
       el('div', { class: 'm-card-grid' },
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
-        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${s.dorm_label || '未分'}`))
+        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}`))
       )
     )));
     listWrap.replaceChildren(el('div', { class: 'table-wrap dt-desktop is-sticky' }, tbl), cards);
@@ -403,7 +469,7 @@ export async function students(m) {
 
   const right = [
     btn('校区与班级', { variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }),
-    canEdit ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
+    canCreate ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
     has('student.import') ? btn('批量导入', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null,
     canExport ? btn('导出 Excel', {
       variant: 'outline', iconName: 'download',

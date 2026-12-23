@@ -6,7 +6,7 @@ import {
 import { icon } from './icons.js';
 import {
   el, btn, pill, skeletonRows, segControl, classCombo,
-  openDialog, askConfirm, toast, opText, formatAuditDetail, runAction,
+  openDialog, askConfirm, toast, opText, formatAuditDetail, runAction, idcardStatusHint,
 } from './ui.js';
 import { openDrawer } from './drawer.js';
 import { mountFeeEditor } from './fee_editor.js';
@@ -40,29 +40,125 @@ export async function openStudentDrawer(studentId, opts = {}) {
     }
   }
 
-  async function openEditModal(s) {
+  const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
+
+  function bedSuffix(d) {
+    if (!d) return '';
+    if (d.bed_name) return ` · ${d.bed_name}`;
+    return Number(d.bed_no) > 0 ? ` · ${d.bed_no}号床` : '';
+  }
+
+  function toDtLocal(val) {
+    const raw = String(val || '').trim();
+    if (!raw) return '';
+    const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+    return m ? `${m[1]}T${m[2]}` : raw.slice(0, 16);
+  }
+
+  function fromDtLocal(val) {
+    const raw = String(val || '').trim();
+    return raw ? raw.replace('T', ' ').slice(0, 19) : '';
+  }
+
+  async function openEditModal(s, hasDorm = false) {
     const [classes, campuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
+    const missingId = !s.has_idcard && !s.idcard_mask;
+    const idInp = el('input', {
+      class: 'input num',
+      maxlength: 18,
+      disabled: !missingId,
+      placeholder: missingId ? '可选补录：18 位身份证号' : (s.idcard_mask || '已采集身份证'),
+    });
+    const idHint = el('div', { class: missingId ? 'idcard-hint is-err' : 'idcard-hint', 'aria-live': 'polite' },
+      missingId ? '未采身份证：可在此补录 18 位身份证号' : `已采集：${s.idcard_mask || '—'}`
+    );
+    const canEditSex = missingId && !hasDorm;
+    const sexSel = el('select', { class: 'select', disabled: !canEditSex, 'aria-label': '性别' },
+      el('option', { value: '男', selected: s.sex === '男' }, '男'),
+      el('option', { value: '女', selected: s.sex === '女' }, '女')
+    );
+    let sexTouched = false;
+    sexSel.addEventListener('change', () => { sexTouched = true; });
+    if (missingId) {
+      idInp.addEventListener('input', () => {
+        const v = idInp.value.trim();
+        if (!v) {
+          idHint.textContent = '未采身份证：可在此补录 18 位身份证号';
+          idHint.className = 'idcard-hint is-err';
+          return;
+        }
+        const h = idcardStatusHint(v);
+        idHint.textContent = h.msg;
+        idHint.className = h.tone === 'ok' ? 'idcard-hint is-ok' : (h.tone === 'danger' ? 'idcard-hint is-err' : 'idcard-hint');
+        if (h.valid && h.gender && !sexTouched && canEditSex) sexSel.value = h.gender;
+      });
+    }
     const nm = el('input', { class: 'input', value: s.name });
     const ph = el('input', { class: 'input num', value: s.phone || '', placeholder: '11 位手机号' });
+    const c2n = el('input', { class: 'input', value: s.contact2_name || '', placeholder: '第二联系人姓名' });
+    const c2p = el('input', { class: 'input num', value: s.contact2_phone || '', placeholder: '第二联系人电话' });
+    const maj = el('input', { class: 'input', value: s.major || '', placeholder: '报考专业' });
+    const hlth = el('input', { class: 'input', value: s.health_status || '', placeholder: '如良好 / 过敏史 / 慢性病' });
+    const healthChips = el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
+      ...HEALTH_OPTIONS.map(opt => el('button', {
+        type: 'button', class: 'qp-btn',
+        onclick: () => { hlth.value = opt; },
+      }, opt))
+    );
+    const reqs = el('input', { class: 'input', value: s.requests || '', placeholder: '学生诉求' });
+    const signupInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.signup_at || '') });
+    const arrivedInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.arrived_at || s.checkin_at || '') });
     const cp = classCombo(s.campus || '', campuses, '选已有校区或输入新校区');
     const cl = classCombo(s.class_name || '', classes, '选已有班级或输入新班级');
     openDialog({
       title: `编辑学生：${s.name}`,
       content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
-        el('div', { class: 'field' }, el('label', {}, '手机号'), ph),
-        el('div', { class: 'field' }, el('label', {}, '校区'), cp),
-        el('div', { class: 'field' }, el('label', {}, '班级'), cl)
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp, idHint),
+          el('div', { class: 'field' }, el('label', {}, canEditSex ? '性别（未采身份证且未分宿可改）' : '性别'), sexSel)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
+          el('div', { class: 'field' }, el('label', {}, '手机号'), ph)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
+          el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '校区'), cp),
+          el('div', { class: 'field' }, el('label', {}, '班级'), cl)
+        ),
+        el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
+        el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, healthChips),
+        el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp),
+          el('div', { class: 'field' }, el('label', {}, '到校时间'), arrivedInp)
+        )
       ),
       actions: [
         { label: '取消', variant: 'outline' },
         {
           label: '保存修改', variant: 'primary',
           onClick: async ({ event }) => {
-            const r = await runAction(event && event.currentTarget, () => api('/api/student/edit', {
-              id: s.id, name: nm.value.trim(), phone: ph.value.trim(),
-              campus: cp.input.value.trim(), class_name: cl.input.value.trim(),
-            }), { okMsg: '学生资料已更新' });
+            const payload = {
+              id: s.id,
+              name: nm.value.trim(),
+              phone: ph.value.trim(),
+              contact2_name: c2n.value.trim(),
+              contact2_phone: c2p.value.trim(),
+              major: maj.value.trim(),
+              health_status: hlth.value.trim(),
+              requests: reqs.value.trim(),
+              signup_at: fromDtLocal(signupInp.value),
+              arrived_at: fromDtLocal(arrivedInp.value),
+              campus: cp.input.value.trim(),
+              class_name: cl.input.value.trim(),
+            };
+            if (missingId && idInp.value.trim()) payload.idcard = idInp.value.trim().toUpperCase();
+            if (canEditSex) payload.sex = sexSel.value;
+            const r = await runAction(event && event.currentTarget, () => api('/api/student/edit', payload), { okMsg: '学生资料已更新' });
             if (r === undefined) return false;
             invalidateMetaCache('classes');
             invalidateMetaCache('campuses');
@@ -112,7 +208,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
         const paidSum = (j.fees || []).filter(f => f.paid === 1).reduce((a, b) => a + (Number(b.amount) || 0), 0);
         const ledN = (j.supplies || []).filter(x => x.status === '已领').length;
         const bookN = (j.books || []).reduce((a, b) => a + (b.count || 0), 0);
-        const canDel = has('student.edit') && s.status === '已导入' && !j.fees.length && !j.dorm && !j.supplies.length && !j.books.length && !j.att.length && !j.leaves.length;
+        const canDel = has('student.delete') && s.status === '已导入' && !j.fees.length && !j.dorm && !j.supplies.length && !j.books.length && !j.att.length && !j.leaves.length;
 
         contentWrap.replaceChildren(...[
           el('div', { class: 'row', style: 'align-items:flex-start;gap:16px' },
@@ -121,11 +217,16 @@ export async function openStudentDrawer(studentId, opts = {}) {
               : el('div', { class: 'photo-empty' }, icon('user', 24), el('span', {}, '无照片')),
             el('div', { class: 'stack-sm', style: 'flex:1;min-width:200px' },
               el('div', { class: 'grid-2', style: 'gap:8px' },
-                el('div', {}, el('div', { class: 'muted' }, '身份证号'), el('div', { class: 'num' }, s.idcard_mask || '—')),
+                el('div', {}, el('div', { class: 'muted' }, '身份证号'), s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : el('div', { class: 'num' }, s.idcard_mask)),
                 el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')),
+                el('div', {}, el('div', { class: 'muted' }, '第二联系人'), el('div', {}, s.contact2_name || s.contact2_phone ? `${s.contact2_name || '—'}${s.contact2_phone ? `（${s.contact2_phone}）` : ''}` : '—')),
+                el('div', {}, el('div', { class: 'muted' }, '报考专业'), el('div', {}, s.major || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '性别 / 校区 / 班级'), el('div', {}, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)),
-                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}` : '未分配')),
-                el('div', {}, el('div', { class: 'muted' }, '报到时间'), el('div', { class: 'num' }, fmtDT(s.checkin_at) || '未报到')),
+                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}${bedSuffix(j.dorm)}` : '未分配')),
+                el('div', {}, el('div', { class: 'muted' }, '健康状况'), el('div', {}, s.health_status || '—')),
+                el('div', {}, el('div', { class: 'muted' }, '学生诉求'), el('div', {}, s.requests || '—')),
+                el('div', {}, el('div', { class: 'muted' }, '报名时间'), el('div', { class: 'num' }, fmtDT(s.signup_at) || '—')),
+                el('div', {}, el('div', { class: 'muted' }, '到校时间'), el('div', { class: 'num' }, fmtDT(s.arrived_at || s.checkin_at) || '未到校')),
                 el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`))
               )
             )
@@ -203,7 +304,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
           ) : null,
           el('div', { class: 'row-between' },
             j.dorm
-              ? el('div', {}, el('strong', { style: 'font-size:1.1rem' }, `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}`), el('div', { class: 'muted num' }, `入住时间 ${fmtDT(j.dorm.at)} · 经办 ${opText(j.dorm)}`))
+              ? el('div', {}, el('strong', { style: 'font-size:1.1rem' }, `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}${bedSuffix(j.dorm)}`), el('div', { class: 'muted num' }, `入住时间 ${fmtDT(j.dorm.at)} · 经办 ${opText(j.dorm)}`))
               : el('div', { class: 'muted' }, '当前尚未分配宿舍'),
             canDorm ? el('div', { class: 'row', style: 'gap:6px' },
               !j.dorm ? btn('同班优先秒分', {
@@ -239,7 +340,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('span', { class: 'tl-dot', style: h.active ? '' : 'background:var(--muted-foreground)' }),
             el('div', { style: 'flex:1' },
               el('div', { class: 'row-between' },
-                el('strong', {}, h.building ? `${h.campus ? h.campus + ' · ' : ''}${h.building} ${h.floor}层 ${h.room}` : `宿舍#${h.dorm_id}（已删）`),
+                el('strong', {}, h.building ? `${h.campus ? h.campus + ' · ' : ''}${h.building} ${h.floor}层 ${h.room}${bedSuffix(h)}` : `宿舍#${h.dorm_id}（已删）`),
                 pill(h.active ? '当前在住' : '历史记录', h.active ? 'ok' : 'neutral')
               ),
               el('div', { class: 'muted num' }, `${fmtDT(h.at)} · 经办：${opText(h)}`)
@@ -399,13 +500,13 @@ export async function openStudentDrawer(studentId, opts = {}) {
 
     dlg.update({
       title: s.name,
-      subtitle: `${s.sex} · ${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'} · ${s.idcard_mask || ''}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
+      subtitle: `${s.sex} · ${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'} · ${s.has_idcard === false || !s.idcard_mask ? '未采身份证' : s.idcard_mask}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
       badges: [
         pill(s.status, statusTone(s.status)),
         pill(j.fee_ok ? '必缴已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn'),
       ],
       actions: [
-        has('student.edit') ? btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openEditModal(s) }) : null,
+        has('student.edit') ? btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openEditModal(s, Boolean(j.dorm)) }) : null,
       ],
       body: [seg, contentWrap],
       resetScroll: false,

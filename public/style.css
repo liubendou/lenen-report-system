@@ -1272,7 +1272,7 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .floor-occ-fill.is-high { background: var(--tone-warn); }
 .floor-occ-fill.is-full { background: var(--tone-ok); }
 
-.room-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); }
+.room-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); }
 .room-card {
   border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 12px;
   background: var(--card); text-align: left; cursor: pointer; font-family: inherit;
@@ -1455,6 +1455,196 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 }
 .scan-live.is-paused { border-color: var(--border); background: var(--muted); color: var(--muted-foreground); }
 
+/* ==================== 11.5 v4.0 权限矩阵 / 床铺微格 / 缴费门禁 ==================== */
+
+/* 角色权限 CRUD 矩阵与三维数据范围树 */
+.perm-matrix {
+  width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card);
+}
+.perm-matrix-head,
+.perm-matrix-row {
+  display: grid;
+  grid-template-columns: 112px repeat(4, minmax(96px, 1fr)) 68px;
+  gap: 8px; min-width: 580px; padding: 10px 12px;
+}
+.perm-matrix-head {
+  position: sticky; top: 0; z-index: 2; align-items: center;
+  background: var(--table-head-bg); border-bottom: 1px solid var(--border);
+  font-size: var(--text-xs); font-weight: 600; color: var(--muted-foreground);
+}
+.perm-matrix-row {
+  align-items: start; border-bottom: 1px solid var(--border);
+  transition: background-color 120ms var(--ease-out);
+}
+.perm-matrix-row:last-child { border-bottom: 0; }
+.perm-matrix-row:hover { background: var(--muted); }
+.perm-mod-name {
+  font-size: var(--text-sm); font-weight: 600; color: var(--foreground);
+  padding-top: 4px; line-height: 1.35;
+}
+.perm-col { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; align-items: center; }
+.perm-op-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 8px; border-radius: calc(var(--radius) - 3px);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  font-size: var(--text-xs); font-weight: 500; line-height: 1.3;
+  cursor: pointer; user-select: none; max-width: 100%;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.perm-op-chip:hover { border-color: var(--card-hover-border); background: var(--secondary); }
+.perm-op-chip:has(input:checked) {
+  border-color: var(--tone-info-bd); background: var(--tone-info-bg); color: var(--tone-info);
+}
+.perm-op-chip:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
+.perm-op-chip.perm-danger {
+  border-color: var(--tone-danger-bd); background: var(--tone-danger-bg); color: var(--tone-danger);
+}
+.perm-op-chip.perm-danger:has(input:checked) {
+  border-color: var(--destructive); font-weight: 600;
+}
+.scope-tree {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--muted);
+}
+.scope-branch {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-left: 10px; padding-left: 14px;
+  border-left: 2px solid var(--tone-info-bd);
+}
+.scope-summary-box {
+  padding: 10px 14px; border-radius: var(--radius);
+  border: 1px solid var(--tone-info-bd); border-left: 3px solid var(--primary);
+  background: var(--tone-info-bg); color: var(--foreground);
+  font-size: var(--text-sm); line-height: 1.6;
+}
+
+/* 宿舍楼层男女徽章、专属/混合标签、床铺微格与分宿优先级 3 态 */
+.floor-sex-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: var(--text-xs); font-weight: 600; line-height: 1.35;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.floor-sex-badge.is-m { color: var(--sex-m-accent); background: var(--sex-m-bg); border-color: var(--sex-m-bd); }
+.floor-sex-badge.is-f { color: var(--sex-f-accent); background: var(--sex-f-bg); border-color: var(--sex-f-bd); }
+
+.room-class-tag {
+  display: inline-flex; align-items: center;
+  padding: 1px 7px; border-radius: 999px;
+  font-size: var(--text-xs); font-weight: 500; line-height: 1.35;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border: 1px solid transparent;
+}
+.room-class-tag.is-exclusive {
+  color: var(--accent-foreground); background: var(--accent);
+  border-color: var(--tone-info-bd); font-weight: 600;
+}
+.room-class-tag.is-mixed {
+  color: var(--tone-neutral); background: var(--tone-neutral-bg);
+  border-color: var(--tone-neutral-bd);
+}
+
+.bed-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px; margin-top: 2px;
+}
+.bed-slot {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  min-width: 0; padding: 4px 6px; border-radius: 6px;
+  font-size: var(--text-xs); line-height: 1.25; font-family: inherit;
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  text-align: left; font-variant-numeric: tabular-nums;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.bed-slot > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bed-slot.is-used { background: var(--secondary); border-color: var(--border); color: var(--foreground); }
+.bed-slot.is-free {
+  border-style: dashed; border-color: var(--input);
+  background: var(--card); color: var(--muted-foreground); cursor: pointer;
+}
+.bed-slot.is-free:hover,
+.bed-slot.is-free:focus-visible {
+  border-style: solid; border-color: var(--primary);
+  background: var(--accent); color: var(--accent-foreground); outline: none;
+}
+.bed-slot.is-mine {
+  border-style: solid; border-color: var(--primary);
+  background: var(--tone-info-bg); color: var(--tone-info); font-weight: 600;
+}
+
+.room-card.is-priority-class {
+  border: 2px solid var(--primary);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+.room-card.is-priority-mixed {
+  border: 1.5px dashed var(--tone-info);
+  background: linear-gradient(180deg, var(--tone-info-bg) 0%, var(--card) 60%);
+}
+.room-card.is-other-class { opacity: 0.42; cursor: not-allowed; }
+.room-card.is-other-class:hover { transform: none; box-shadow: var(--shadow-xs); border-color: var(--border); }
+
+/* 报到页缴费门禁、多候选匹配与具体床铺选择胶囊 */
+.fee-gate-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 14px; border-radius: var(--radius);
+  border: 1px solid var(--border); font-size: var(--text-sm); font-weight: 500;
+}
+.fee-gate-banner.is-paid {
+  background: var(--tone-ok-bg); border-color: var(--tone-ok-bd); color: var(--tone-ok);
+}
+.fee-gate-banner.is-unpaid {
+  background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); color: var(--tone-warn);
+}
+.fee-gate-lock {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; text-align: center; padding: 24px 20px; border-radius: var(--radius);
+  border: 1px dashed var(--tone-warn-bd); background: var(--tone-warn-bg); color: var(--foreground);
+}
+.checkin-match-list {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+.checkin-match-card {
+  width: 100%; display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  text-align: left; font-family: inherit; cursor: pointer; box-shadow: var(--shadow-xs);
+  transition: border-color 140ms var(--ease-out), transform 120ms var(--ease-out), box-shadow 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.checkin-match-card:hover {
+  border-color: var(--primary); transform: translateY(-1px);
+  box-shadow: var(--shadow-sm); background: var(--accent);
+}
+.checkin-match-card:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.bed-picker-grid {
+  display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+}
+.bed-pick-chip {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-width: 0; padding: 8px 11px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  font-family: inherit; font-size: var(--text-sm); font-weight: 500;
+  text-align: left; cursor: pointer; font-variant-numeric: tabular-nums;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out), box-shadow 120ms var(--ease-out);
+}
+.bed-pick-chip:hover {
+  border-color: var(--primary); background: var(--accent); color: var(--accent-foreground);
+}
+.bed-pick-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.bed-pick-chip.is-exclusive,
+.bed-pick-chip.is-priority {
+  border-color: var(--primary); background: var(--tone-info-bg); color: var(--tone-info);
+}
+.bed-pick-chip.is-mixed { border-style: dashed; border-color: var(--tone-info-bd); }
+.bed-pick-chip.is-selected {
+  background: var(--primary); color: var(--primary-foreground); border-color: var(--primary);
+}
+
 /* ==================== 12. 响应式断点 ==================== */
 @media (max-width: 1024px) {
   .app-sidebar {
@@ -1549,6 +1739,9 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   .m-card-kv { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
   .m-card-k { font-size: var(--text-xs); color: var(--muted-foreground); }
   .m-card-v { overflow: hidden; text-overflow: ellipsis; }
+  .checkin-match-list { grid-template-columns: 1fr; }
+  .bed-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .fee-gate-banner { padding: 10px 12px; }
 }
 
 @media (max-width: 520px) {

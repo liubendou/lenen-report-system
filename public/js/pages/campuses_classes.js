@@ -28,6 +28,7 @@ export async function campusesClasses(m) {
 
   let campusItems = [];
   let classItems = [];
+  let teacherItems = [];
   let unassignedCampusCnt = 0;
   let unassignedClassCnt = 0;
   let totalStuCnt = 0;
@@ -213,15 +214,21 @@ export async function campusesClasses(m) {
       el('option', { value: '', selected: initCid === '' }, '暂不绑定校区'),
       ...campusItems.map(cp => el('option', { value: String(cp.id), selected: initCid === String(cp.id) }, cp.name))
     );
-    const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（班主任/教室等）' });
+    const initTid = existing && existing.head_teacher_id ? String(existing.head_teacher_id) : '';
+    const htSel = el('select', { class: 'select', 'aria-label': '班主任' },
+      el('option', { value: '', selected: initTid === '' }, '暂不指定班主任'),
+      ...teacherItems.map(t => el('option', { value: String(t.id), selected: initTid === String(t.id) }, `${t.name}${t.position ? `（${t.position}）` : ''}`))
+    );
+    const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（教室等）' });
     const sortInp = el('input', { class: 'input num', type: 'number', value: existing ? String(existing.sort_order || 0) : '0', style: 'width:110px' });
 
     openDialog({
       title: existing ? `编辑班级：${existing.name}` : '新建班级',
-      description: existing ? '修改名称会自动同步更新关联学生与收费方案的班级字段' : '支持选择所属校区，并可一次批量创建多个班级',
+      description: existing ? '修改名称会自动同步更新关联学生与收费方案的班级字段' : '支持选择所属校区、班主任，并可一次批量创建多个班级',
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'field' }, el('label', {}, '所属校区（可选）'), cpSel),
         el('div', { class: 'field' }, el('label', {}, existing ? '班级名称' : '班级名称（支持批量）'), nameInp),
+        el('div', { class: 'field' }, el('label', {}, '班主任（可选）'), htSel),
         el('div', { class: 'field' }, el('label', {}, '备注（可选）'), noteInp),
         el('div', { class: 'field' }, el('label', {}, '排序权重（数值越小越靠前）'), sortInp)
       ),
@@ -234,13 +241,14 @@ export async function campusesClasses(m) {
           onClick: async ({ event }) => {
             const target = event && event.currentTarget;
             const campusId = cpSel.value ? Number(cpSel.value) : null;
+            const headTeacherId = htSel.value ? Number(htSel.value) : null;
             const note = noteInp.value.trim();
             const sortOrder = Number(sortInp.value) || 0;
             if (existing) {
               const name = nameInp.value.trim();
               if (!name) { toast('请填写班级名称', 'warn'); nameInp.focus(); return false; }
               const r = await runAction(target, () => api('/api/classes/save', {
-                id: existing.id, name, campus_id: campusId, note, sort_order: sortOrder,
+                id: existing.id, name, campus_id: campusId, head_teacher_id: headTeacherId, note, sort_order: sortOrder,
               }), { okMsg: '班级已更新' });
               if (r === undefined) return false;
             } else {
@@ -251,7 +259,7 @@ export async function campusesClasses(m) {
                 const errs = [];
                 for (const nm of names) {
                   try {
-                    await api('/api/classes/save', { name: nm.slice(0, 40), campus_id: campusId, note, sort_order: sortOrder });
+                    await api('/api/classes/save', { name: nm.slice(0, 40), campus_id: campusId, head_teacher_id: headTeacherId, note, sort_order: sortOrder });
                     ok += 1;
                   } catch (e) {
                     errs.push(`${nm}：${e.message}`);
@@ -276,6 +284,93 @@ export async function campusesClasses(m) {
       ],
     });
     setTimeout(() => nameInp.focus(), 30);
+  }
+
+  async function openAssignDormsModal(cl) {
+    if (!cl.campus_id) {
+      toast(`「${cl.name}」尚未绑定校区，请先点击「编辑」绑定所属校区后再分配专属宿舍`, 'warn', { duration: 4200 });
+      return;
+    }
+    let dj;
+    try {
+      dj = await api(`/api/classes/dorms?class_id=${encodeURIComponent(cl.id)}`, undefined, 'GET');
+    } catch (e) {
+      toast(e.message || '加载班级宿舍列表失败', 'err');
+      return;
+    }
+    const dorms = dj.dorms || [];
+    const checkedIds = new Set(dorms.filter(d => Number(d.class_id) === Number(cl.id)).map(d => Number(d.id)));
+    const otherOwnerIds = new Set(dorms.filter(d => d.class_id && Number(d.class_id) !== Number(cl.id)).map(d => Number(d.id)));
+
+    const listWrap = dorms.length
+      ? el('div', { class: 'stack-sm', style: 'max-height:360px;overflow-y:auto;padding-right:4px' }, ...dorms.map(d => {
+          const isCur = Number(d.class_id) === Number(cl.id);
+          const isOther = Boolean(d.class_id && Number(d.class_id) !== Number(cl.id));
+          const chk = el('input', {
+            type: 'checkbox',
+            class: 'dt-chk',
+            checked: checkedIds.has(Number(d.id)),
+            onchange: () => {
+              if (chk.checked) checkedIds.add(Number(d.id));
+              else checkedIds.delete(Number(d.id));
+            },
+          });
+          return el('label', {
+            class: 'check-label row-between',
+            style: 'padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius);cursor:pointer',
+          },
+            el('div', { class: 'row gap-2' },
+              chk,
+              el('strong', {}, `${d.building} ${d.floor}层 ${d.room}`),
+              pill(`${d.sex} · ${d.used || 0}/${d.beds}`, 'neutral')
+            ),
+            isCur
+              ? pill('当前本班', 'info')
+              : (isOther ? pill(`已属他班：${d.class_name}`, 'warn') : pill('混合宿舍', 'neutral'))
+          );
+        }))
+      : emptyState('bed-double', `「${cl.campus_name || '该校区'}」暂无可分配宿舍`, '请先在「宿舍管理」创建房间');
+
+    openDialog({
+      title: `为「${cl.name}」分配专属宿舍`,
+      description: `勾选要划为「${cl.name}」专属的宿舍；取消勾选的宿舍将恢复为混合宿舍`,
+      content: listWrap,
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '保存分配',
+          variant: 'primary',
+          iconName: 'check',
+          onClick: async ({ event }) => {
+            const target = event && event.currentTarget;
+            const dormIds = [...checkedIds];
+            const claimsOther = dormIds.some(id => otherOwnerIds.has(id));
+            let force = false;
+            if (claimsOther) {
+              const ok = await askConfirm('确认改占他班宿舍？', '您勾选了已属于其他班级的专属宿舍，保存后这些宿舍将被改划到当前班级。', { danger: true, ok: '强制改划并保存' });
+              if (!ok) return false;
+              force = true;
+            }
+            const r = await runAction(target, async () => {
+              try {
+                return await api('/api/classes/assign-dorms', { class_id: cl.id, dorm_ids: dormIds, force });
+              } catch (err) {
+                if (!force && err && (err.status === 409 || /已绑定|请勾选覆盖|他班|其他班|冲突|已属/.test(err.message || ''))) {
+                  const ok2 = await askConfirm('检测到宿舍归属冲突', err.message || '部分宿舍已属于其他班级，是否强制改划到本班？', { danger: true, ok: '强制改划' });
+                  if (!ok2) return null;
+                  return await api('/api/classes/assign-dorms', { class_id: cl.id, dorm_ids: dormIds, force: true });
+                }
+                throw err;
+              }
+            });
+            if (r === undefined || r === null) return false;
+            toast(`已更新「${cl.name}」专属宿舍（共 ${dormIds.length} 间）`, 'ok');
+            invalidateMetaCache('classes');
+            await loadMeta(true);
+          },
+        },
+      ],
+    });
   }
 
   function jumpToAssignWithClass(cl) {
@@ -395,6 +490,8 @@ export async function campusesClasses(m) {
       ? '未归属校区的班级'
       : (activeCampusObj ? `${activeCampusObj.name} · 班级列表` : '全部班级');
 
+    const canAssignDorms = has(['dorm.manage', 'student.edit']);
+    const canImport = has('student.import');
     const classCards = visibleClasses.length
       ? visibleClasses.map(cl => el('div', { class: 'cc-card' },
           el('div', { class: 'cc-card-head' },
@@ -404,8 +501,14 @@ export async function campusesClasses(m) {
             ),
             pill(`${cl.student_count} 人`, cl.student_count ? 'ok' : 'neutral')
           ),
+          el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
+            cl.head_teacher_name ? pill(`班主任：${cl.head_teacher_name}`, 'neutral') : null,
+            pill(`${cl.dorm_count || 0} 间宿舍 / ${cl.dorm_beds || 0} 床`, cl.dorm_count ? 'info' : 'neutral')
+          ),
           cl.note ? el('div', { class: 'cc-card-meta' }, cl.note) : null,
           el('div', { class: 'cc-card-ops' },
+            canAssignDorms ? btn('分宿舍', { size: 'sm', variant: 'outline', iconName: 'bed-double', onClick: () => openAssignDormsModal(cl) }) : null,
+            canImport ? btn('导入本班学员', { size: 'sm', variant: 'outline', iconName: 'upload', onClick: () => navigate('#import', { campus: cl.campus_name || '', class_name: cl.name, lock: '1' }) }) : null,
             canEdit ? btn('去分学生', { size: 'sm', iconName: 'users', onClick: () => jumpToAssignWithClass(cl) }) : null,
             canEdit ? btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openClassModal(cl) }) : null,
             canEdit ? btn('删除', {
@@ -733,16 +836,17 @@ export async function campusesClasses(m) {
   async function loadMeta(silent = false) {
     const my = ++metaSeq;
     try {
-      const [cps, cls, allJ, unCpJ, unClJ] = await Promise.all([
+      const [cps, clsResp, allJ, unCpJ, unClJ] = await Promise.all([
         getCampusItems(true),
-        getClassItems(true),
+        api('/api/classes', undefined, 'GET', { silent: true }),
         api('/api/students?limit=1', undefined, 'GET', { silent: true }),
         api('/api/students?campus=__none__&limit=1', undefined, 'GET', { silent: true }),
         api('/api/students?class_name=__none__&limit=1', undefined, 'GET', { silent: true }),
       ]);
       if (my !== metaSeq) return;
       campusItems = cps || [];
-      classItems = cls || [];
+      classItems = (clsResp && clsResp.items) || [];
+      teacherItems = (clsResp && clsResp.teachers) || [];
       totalStuCnt = Number(allJ && allJ.total) || 0;
       unassignedCampusCnt = Number(unCpJ && unCpJ.total) || 0;
       unassignedClassCnt = Number(unClJ && unClJ.total) || 0;

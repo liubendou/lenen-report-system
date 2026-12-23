@@ -5,12 +5,14 @@ export const state = {
   version: '',
   settings: {
     org_name: '乐恩教育',
-    camp_name: '报到管理系统',
+    camp_name: '办公系统',
     late_time: '',
     print_paper: 'a4',
     print_footer: '请妥善保管本回执，凭此办理入住与核对。',
     backup_keep: '30',
     checkin_auto_next: '0',
+    strict_stock: '0',
+    fee_gate_strict: '1',
   },
   badges: {},
   sseStatus: 'off', // off | connecting | on | err
@@ -158,7 +160,9 @@ export async function api(path, body, method, opts = {}) {
         handleUnauthorized();
         return new Promise(() => {});
       }
-      throw new Error(j.error || ('请求失败（HTTP ' + r.status + '）'));
+      const err = new Error(j.error || ('请求失败（HTTP ' + r.status + '）'));
+      err.status = r.status;
+      throw err;
     }
     return j;
   }
@@ -167,7 +171,9 @@ export async function api(path, body, method, opts = {}) {
       handleUnauthorized();
       return new Promise(() => {});
     }
-    throw new Error('请求失败（HTTP ' + r.status + '）');
+    const err = new Error('请求失败（HTTP ' + r.status + '）');
+    err.status = r.status;
+    throw err;
   }
   return r;
 }
@@ -438,6 +444,45 @@ export function fmtUptime(sec) {
   if (d > 0) return `${d} 天 ${h} 小时`;
   if (h > 0) return `${h} 小时 ${m} 分钟`;
   return `${m} 分钟 ${s % 60} 秒`;
+}
+
+export function isFeeGateStrict() {
+  return String(state.settings && state.settings.fee_gate_strict) !== '0';
+}
+
+export function formatScopeSummary(scope, dormLookup = null) {
+  if (!scope || scope.type === 'all') return '所有校区 · 全部班级与宿舍';
+  if (scope.type === 'classes') {
+    const cls = Array.isArray(scope.classes) ? scope.classes.filter(Boolean) : [];
+    return cls.length ? `不限校区 · 班级：${cls.join('、')}` : '不限校区 · 仅未分班学员';
+  }
+  const campuses = Array.isArray(scope.campuses) ? scope.campuses.filter(Boolean) : [];
+  const classes = Array.isArray(scope.classes) ? scope.classes.filter(Boolean) : [];
+  const buildings = Array.isArray(scope.buildings) ? scope.buildings.filter(Boolean) : [];
+  const dorms = Array.isArray(scope.dorms) ? scope.dorms.filter(Boolean) : [];
+  if (!campuses.length && !classes.length && !buildings.length && !dorms.length) {
+    return '所有校区 · 全部班级与宿舍';
+  }
+  const parts = [];
+  parts.push(campuses.length ? `校区：${campuses.join('、')}` : '所有校区');
+  if (classes.length) parts.push(`班级：${classes.join('、')}`);
+  const dormParts = [];
+  if (buildings.length) dormParts.push(...buildings);
+  if (dorms.length) {
+    let roomLabels = [];
+    if (dormLookup instanceof Map) {
+      roomLabels = dorms.map(id => dormLookup.get(Number(id)) || `宿舍#${id}`);
+    } else if (Array.isArray(dormLookup)) {
+      const byId = new Map(dormLookup.map(d => [Number(d.id), `${d.building}${d.room}`]));
+      roomLabels = dorms.map(id => byId.get(Number(id)) || `宿舍#${id}`);
+    } else {
+      roomLabels = [`${dorms.length} 间指定宿舍`];
+    }
+    dormParts.push(...roomLabels);
+  }
+  if (dormParts.length) parts.push(`宿舍：${dormParts.join('、')}`);
+  if (!classes.length && !dormParts.length) parts.push('全部班级与宿舍');
+  return parts.join(' · ');
 }
 
 export function statusTone(st) {

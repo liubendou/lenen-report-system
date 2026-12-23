@@ -2,6 +2,17 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.0.0] - 2026-12-23 · 乐恩办公系统 Phase 1
+
+### 重大升级
+- **品牌升级与版本基线**：系统名称升级为「乐恩办公系统」（`VERSION = '4.0.0'`、`ASSET_VER = '37'`），默认设置 `camp_name` 同步为「办公系统」
+- **27 项 CRUD 权限矩阵与三维数据范围**：权限点目录扩展 `op` 操作维度（`view`/`create`/`edit`/`delete`/`special`），新增 `student.create`、`student.delete`、`fee.override`、`dorm.view`（共 **27 项 / 10 组**）；数据范围新增 `custom` 三维精细授权（校区 / 班级 / 楼栋或具体宿舍 ID），全面覆盖学生列表/详情/编辑/删除、宿舍列表/改层性别/新建/编辑/删除/批量删除/分配/退床/历史、班级保存与报表接口；前端岗位编辑器升级矩阵式权限配置与三维范围选择器
+- **数据库 `user_version = 15 → 16` 无损迁移**：重建 `students` 表使 `idcard` 支持可空（新增部分唯一索引 `idx_students_idcard_nonempty` 保证多空证共存、非空唯一），新增 `contact2_name`/`contact2_phone`/`major`/`health_status`/`requests`/`signup_at`/`arrived_at` 及 `idx_students_phone`；`classes` 新增 `head_teacher_id`；新增 `dorm_floors` 楼层性别表并自动回填；`dorms` 新增 `class_id`（专属班级）与 `bed_names`；`dorm_assign` 新增 `bed_no`（老在宿人员自动按 `1..N` 顺编）与 `override_reason`；老岗位平滑补齐 `student.create`/`student.delete`/`dorm.view`，校长系统岗位自动同步全量 27 项权限
+- **无身份证预建档、全维信息采集与缴费门禁**：支持仅凭手机号 + 性别预建档及无身份证 Excel 导入；报到工作台升级 `q` 综合检索（身份证/手机号/姓名，支持 0/1/多条候选卡），现场支持补采 18 位身份证号与第二联系人/专业/健康状况/诉求/到校时间（全链路脱敏）；新增 `fee_gate_strict`（默认 `'1'`）：未交清 4 项必缴费用时默认拦截分宿、领物资与发书（400），拥有 `fee.override` 权限者可填写特批原因放行并落盘审计与备注
+- **班级班主任、分配专属宿舍与单班导入**：班级支持绑定班主任（`head_teacher_id`）、一键批量绑定专属宿舍（`GET /api/classes/dorms`、`POST /api/classes/assign-dorms`，冲突 409 支持 `force: true` 覆盖）及「导入本班学员」单班锁定导入模式（`force_class: true`）
+- **楼层分男女、专属/混合宿舍与具体床铺号**：新增 `POST /api/dorms/floor-sex` 强制同楼层同性别（重名仍优先 409，有人住禁改层性别）；支持单间与智能建楼按层设置男女、床铺命名模板（`1上,1下...`）；房态图升级床铺级可视化选床与同房换床，自动/快捷分宿严格遵循 **Tier 0 本班专属 → Tier 1 混合宿舍** 并分配最小空床号，`dorm/swap` 连同具体 `bed_no` 互换并拦截跨专属调换
+- **工程与测试**：`api()` 非 2xx 错误对象统一挂载 `err.status`；`campuses/delete` (`force_clear: true`) 同步清理 `dorm_floors`、`claim-unassigned` 迁入宿舍同步回填 `dorm_floors`；新增 `test/v4-phase1-regression.js`（48 项 Phase 1 专项回归）并接入 `test/run-all.js`（7 大套件）
+
 ## [3.4.2] - 2026-12-22
 
 ### 修复与增强

@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=36
+    // 1. 静态资源自动注入 ?v=37
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=36 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=36') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=37 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=37') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=36', mainJs.status === 200 && mainJs.text.includes("api.js?v=36"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=37', mainJs.status === 200 && mainJs.text.includes("api.js?v=37"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -441,8 +441,8 @@ function openSse(cookie) {
     for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV36 = relImports.length > 0 && relImports.every(p => p.includes('?v=36'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=36`, mr.status === 200 && !mr.text.includes('__V__') && allV36, JSON.stringify(relImports));
+      const allV37 = relImports.length > 0 && relImports.every(p => p.includes('?v=37'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=37`, mr.status === 200 && !mr.text.includes('__V__') && allV37, JSON.stringify(relImports));
     }
 
     // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存
