@@ -492,6 +492,7 @@ export async function campusesClasses(m) {
 
     const canAssignDorms = has(['dorm.manage', 'student.edit']);
     const canImport = has('student.import');
+    const canClassrooms = has(['classroom.view', 'classroom.assign', 'classroom.manage']);
     const classCards = visibleClasses.length
       ? visibleClasses.map(cl => el('div', { class: 'cc-card' },
           el('div', { class: 'cc-card-head' },
@@ -503,10 +504,12 @@ export async function campusesClasses(m) {
           ),
           el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
             cl.head_teacher_name ? pill(`班主任：${cl.head_teacher_name}`, 'neutral') : null,
-            pill(`${cl.dorm_count || 0} 间宿舍 / ${cl.dorm_beds || 0} 床`, cl.dorm_count ? 'info' : 'neutral')
+            pill(`${cl.dorm_count || 0} 间宿舍 / ${cl.dorm_beds || 0} 床`, cl.dorm_count ? 'info' : 'neutral'),
+            cl.classroom_name ? pill(`教室：${cl.classroom_name}`, 'ok') : null
           ),
           cl.note ? el('div', { class: 'cc-card-meta' }, cl.note) : null,
           el('div', { class: 'cc-card-ops' },
+            canClassrooms ? btn('教室排座', { size: 'sm', variant: 'outline', iconName: 'grid', onClick: () => navigate('#classrooms', cl.classroom_id ? { cid: cl.classroom_id } : {}) }) : null,
             canAssignDorms ? btn('分宿舍', { size: 'sm', variant: 'outline', iconName: 'bed-double', onClick: () => openAssignDormsModal(cl) }) : null,
             canImport ? btn('导入本班学员', { size: 'sm', variant: 'outline', iconName: 'upload', onClick: () => navigate('#import', { campus: cl.campus_name || '', class_name: cl.name, lock: '1' }) }) : null,
             canEdit ? btn('去分学生', { size: 'sm', iconName: 'users', onClick: () => jumpToAssignWithClass(cl) }) : null,

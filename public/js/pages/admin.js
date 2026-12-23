@@ -22,19 +22,19 @@ function colLetter(i) {
 
 const DANGER_PERMS = new Set([
   'fee.edit', 'deposit.refund', 'fee.override', 'score.edit',
-  'admin.users', 'admin.positions', 'audit.view',
+  'sms.send', 'admin.users', 'admin.positions', 'audit.view',
 ]);
 
 const ROLE_PRESETS = [
   {
     name: '前台接待',
-    desc: '查学员、到校报到、看考勤与代请假（不含新建学员）',
-    perms: ['student.view', 'student.edit', 'att.view', 'leave.record'],
+    desc: '查学员、到校报到、看教室座位、发报到短信、看考勤与代请假（不含新建学员）',
+    perms: ['student.view', 'student.edit', 'classroom.view', 'sms.send', 'att.view', 'leave.record'],
   },
   {
     name: '教务建档员',
-    desc: '新建/编辑/批量导入学员档案与查看报表',
-    perms: ['student.view', 'student.create', 'student.edit', 'student.import', 'report.view'],
+    desc: '新建/编辑/批量导入学员档案、管理教室座位、发报到短信与查看报表',
+    perms: ['student.view', 'student.create', 'student.edit', 'student.import', 'classroom.view', 'classroom.manage', 'classroom.assign', 'sms.send', 'report.view'],
   },
   {
     name: '财务出纳',
@@ -48,8 +48,8 @@ const ROLE_PRESETS = [
   },
   {
     name: '班主任',
-    desc: '管理所带班级学员、考勤补卡、请假销假与成绩',
-    perms: ['student.view', 'student.edit', 'att.view', 'att.manual', 'leave.record', 'leave.close', 'score.view', 'score.import', 'score.edit', 'report.view'],
+    desc: '管理所带班级学员、查看/分配教室座位、发报到短信、考勤补卡、请假销假与成绩',
+    perms: ['student.view', 'student.edit', 'classroom.view', 'classroom.assign', 'sms.send', 'att.view', 'att.manual', 'leave.record', 'leave.close', 'score.view', 'score.import', 'score.edit', 'report.view'],
     hintScope: true,
   },
   {

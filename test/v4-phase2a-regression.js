@@ -154,7 +154,7 @@ async function stopServer(srv) {
     const tbls = new Set(cdb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
     const idxs = new Set(cdb.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));
     cdb.close();
-    ok('v16->v17 schema user_version === 17 且老数据零丢失', uv === 17 && stu18 && stu18.name === '老生V16', JSON.stringify({ uv, stu18 }));
+    ok('v16->v17+ schema user_version >= 17 且老数据零丢失', uv >= 17 && stu18 && stu18.name === '老生V16', JSON.stringify({ uv, stu18 }));
     ok('v16->v17 dorms/departures 新列及 dorm_key_logs 表就位',
       dormCols.has('key_code') && dormCols.has('key_holder_id') && dormCols.has('key_status') &&
       depCols.has('inspect_json') && depCols.has('deduct_key') && depCols.has('sign_png') && depCols.has('dorm_snapshot') &&

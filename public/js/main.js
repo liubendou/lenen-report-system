@@ -16,6 +16,7 @@ import { campusesClasses } from './pages/campuses_classes.js';
 import { checkin } from './pages/checkin.js';
 import { fees } from './pages/fees.js';
 import { dorm } from './pages/dorm.js';
+import { classrooms } from './pages/classrooms.js';
 import { supplies, books } from './pages/supplies_books.js';
 import { attendance, leaves } from './pages/attendance_leaves.js';
 import { scores, importStudents } from './pages/scores_import.js';
@@ -38,6 +39,7 @@ const NAV_GROUPS = [
     group: '资源与费用',
     items: [
       { key: 'dorm', label: '宿舍楼控', perm: ['dorm.view', 'dorm.assign', 'dorm.manage'], ico: 'bed-double', fn: dorm },
+      { key: 'classrooms', label: '教室座位', perm: ['classroom.view', 'classroom.manage', 'classroom.assign'], ico: 'grid', fn: classrooms },
       { key: 'supplies', label: '宿舍物资', perm: 'student.view', ico: 'package', fn: supplies },
       { key: 'books', label: '教材发书', perm: 'student.view', ico: 'book-open', fn: books },
       { key: 'fees', label: '缴费财务', perm: 'fee.record', ico: 'wallet', fn: fees },
@@ -238,6 +240,7 @@ function buildQuickActions() {
   if (has('student.view')) list.push({ ico: 'building-2', label: '校区与班级管理 / 分班', keywords: 'xiaoqu banji campus class fenban', run: () => navigate('#classes') });
   if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏考勤打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
   if (has(['dorm.view', 'dorm.assign', 'dorm.manage'])) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
+  if (has(['classroom.view', 'classroom.manage', 'classroom.assign'])) list.push({ ico: 'grid', label: '打开教室影院式选座', keywords: 'jiaoshi zuowei classroom seat', hint: '排座选座', run: () => navigate('#classrooms') });
   if (has('admin.positions')) list.push({ ico: 'shield-check', label: '管理角色权限与数据范围', keywords: 'juese quanxian role perm position', run: () => navigate('#positions') });
   if (has('report.view')) list.push({ ico: 'receipt', label: '查看收银日结对账', keywords: 'reconcile duizhang fee', run: () => navigate('#reports', { tab: 'reconcile' }) });
   list.push({

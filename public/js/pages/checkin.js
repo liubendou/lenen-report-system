@@ -163,6 +163,14 @@ export async function checkin(m) {
     };
   }
 
+  function seatLabel(obj) {
+    if (!obj) return '';
+    const seatNo = obj.seat_no || (obj.seat && obj.seat.seat_no) || '';
+    if (!seatNo) return '';
+    const roomName = obj.classroom_name || (obj.seat && obj.seat.classroom_name) || '';
+    return roomName ? `${roomName} · ${seatNo}号座` : `${seatNo}号座`;
+  }
+
   function buildHealthChips(inp, disabled = false) {
     if (disabled) return null;
     return el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
@@ -418,12 +426,15 @@ export async function checkin(m) {
       toast(`${s.name} 当前状态为「${s.status}」，不能重复报到`, 'warn', { duration: 4000 });
     }
 
+    let smsNotified = false;
     const steps = [
       { key: 'info', label: '核对/拍照', done: () => !!detail.student.checkin_at },
       ...(has('fee.record') ? [{ key: 'fees', label: '极速缴费', done: () => !!detail.fee_ok }] : []),
       ...(has('dorm.assign') ? [{ key: 'dorm', label: '秒分宿舍', done: () => !!detail.dorm }] : []),
+      ...(has(['classroom.assign', 'classroom.view']) ? [{ key: 'seat', label: '教室选座', done: () => Boolean(detail.seat && detail.seat.seat_id) }] : []),
       ...(has('supply.record') ? [{ key: 'supplies', label: '领物资', done: () => (detail.supplies || []).some(x => x.status === '已领') }] : []),
       ...(has('book.give') ? [{ key: 'books', label: '发教材', done: () => (detail.books || []).some(x => x.count > 0) }] : []),
+      { key: 'sms', label: '通知短信', done: () => smsNotified },
     ];
     let curStep = steps.some(x => x.key === startStep) ? startStep : steps[0].key;
     const stepBar = el('div', { class: 'stepper' });
@@ -513,11 +524,13 @@ export async function checkin(m) {
     }
 
     function refreshHeadBadges() {
+      const seatTxt = seatLabel(detail.seat) || seatLabel(detail.student);
       headBadges.replaceChildren(...[
         pill(detail.student.status, statusTone(detail.student.status)),
         detail.student.has_idcard === false ? pill('未采身份证', 'warn') : null,
         pill(detail.fee_ok ? '必缴已齐' : '缴费未齐', detail.fee_ok ? 'ok' : 'warn'),
         detail.dorm ? pill(dormFullLabel(detail.dorm), 'info') : pill('未分宿', 'neutral'),
+        seatTxt ? pill(seatTxt, 'info') : pill('未排座', 'neutral'),
       ].filter(Boolean));
       renderFeeBanner();
     }
@@ -748,6 +761,204 @@ export async function checkin(m) {
           el('div', { class: 'row-between', style: 'margin-top:4px' },
             btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep('info') }),
             nextStepKey() ? btn('下一步：分宿 / 物资', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+          )
+        ));
+      } else if (key === 'seat') {
+        stepBody.replaceChildren(skeletonRows(2));
+        let crResp;
+        try {
+          const qs = stu.campus ? `?campus=${encodeURIComponent(stu.campus)}` : '';
+          crResp = await api('/api/classrooms' + qs, undefined, 'GET', { silent: true });
+        } catch (e) {
+          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载教室列表失败'));
+          return;
+        }
+        const rooms = crResp.classrooms || crResp.items || [];
+        const matchedRoom = (detail.seat && rooms.find(r => Number(r.id) === Number(detail.seat.classroom_id)))
+          || rooms.find(r => stu.class_name && r.class_name === stu.class_name)
+          || rooms[0]
+          || null;
+        let recSeats = [];
+        if (matchedRoom && has(['classroom.assign', 'classroom.view'])) {
+          try {
+            const detailCr = await api(`/api/classroom/layout?classroom_id=${encodeURIComponent(matchedRoom.id)}&all_campus=0`, undefined, 'GET', { silent: true });
+            const allSeats = detailCr.seats || [];
+            recSeats = allSeats.filter(st => st.status === 'seat' && !st.occupant).slice(0, 16);
+          } catch { recSeats = []; }
+        }
+        const curSeat = detail.seat && detail.seat.seat_id ? detail.seat : (stu.seat_no ? {
+          seat_id: stu.seat_id,
+          seat_no: stu.seat_no,
+          classroom_id: stu.classroom_id,
+          classroom_name: stu.classroom_name,
+        } : null);
+        const canSeatAssign = has('classroom.assign');
+        const prevIdx = steps.findIndex(x => x.key === 'seat') - 1;
+        stepBody.replaceChildren(...[el('div', { class: 'stack' },
+          el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
+            el('div', { class: 'muted-sm' }, matchedRoom
+              ? `当前推荐教室：「${matchedRoom.name}」${matchedRoom.class_name ? `（绑定 ${matchedRoom.class_name}）` : ''}`
+              : `「${stu.campus || '未分校区'}」暂未创建教室`),
+            btn('打开影院式选座大图', {
+              size: 'sm', variant: 'outline', iconName: 'grid',
+              onClick: () => navigate('#classrooms', { cid: matchedRoom ? matchedRoom.id : '', sid: stu.id }),
+            })
+          ),
+          curSeat
+            ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
+                el('div', {},
+                  el('strong', { style: 'font-size:1.05rem' }, `已安排座位：${seatLabel(curSeat)}`),
+                  el('div', { class: 'muted-sm' }, '如需调整座位，可点击右上角「打开影院式选座大图」可视化选座或互换')
+                ),
+                canSeatAssign ? btn('取消座位', {
+                  size: 'sm', variant: 'outline',
+                  onClick: (e) => runAction(e.currentTarget, () => api('/api/seat/unassign', { student_id: stu.id }), {
+                    okMsg: '已取消教室座位',
+                    onDone: async () => {
+                      await refreshDetail();
+                      loadList(false, true);
+                      switchStep('seat');
+                    },
+                  }),
+                }) : null
+              )
+            : (matchedRoom && canSeatAssign && recSeats.length
+                ? el('div', { class: 'stack-sm' },
+                    el('div', { class: 'muted-sm' }, '前排推荐空座（点击一键落座）：'),
+                    el('div', { class: 'bed-picker-grid' }, ...recSeats.map(st => el('button', {
+                      type: 'button',
+                      class: 'bed-pick-chip is-priority',
+                      onclick: (e) => runAction(e.currentTarget, () => api('/api/seat/assign', { student_id: stu.id, seat_id: st.id }), {
+                        onDone: async (r) => {
+                          if (!r) return;
+                          sfx('ok');
+                          toast(`已排座：${r.classroom_name || matchedRoom.name} · ${r.seat_no}号座`, 'ok');
+                          await refreshDetail();
+                          loadList(false, true);
+                          advanceOrFinish();
+                        },
+                      }),
+                    },
+                      el('strong', {}, `${st.seat_no || `${st.r}-${st.c}`}号座`),
+                      el('span', { class: 'muted-sm' }, st.zone || `第${st.r}排`)
+                    )))
+                  )
+                : el('div', { class: 'notice', 'data-tone': 'info' },
+                    matchedRoom
+                      ? (canSeatAssign ? '该教室暂无推荐空座，可点击右上角「打开影院式选座大图」切换其他教室。' : '当前账号为只读查看教室权限，如需排座请联系有「分配座位」权限的老师。')
+                      : '当前校区尚未建立教室，可先跳过或前往「教室座位」页新建教室。'
+                  )),
+          el('div', { class: 'row-between' },
+            prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
+            nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+          )
+        )].filter(Boolean));
+      } else if (key === 'sms') {
+        stepBody.replaceChildren(skeletonRows(2));
+        let pv;
+        try {
+          pv = await api('/api/sms/preview', { student_id: stu.id }, 'POST', { silent: true });
+        } catch (e) {
+          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载短信预览失败'));
+          return;
+        }
+        const msgBox = el('textarea', {
+          class: 'textarea input',
+          rows: 4,
+          style: 'width:100%;min-height:92px;resize:vertical',
+          value: pv.content || '',
+          'aria-label': '报到通知短信内容',
+        });
+        const phoneVal = pv.phone || stu.phone || '';
+        const logsWrap = el('div', { class: 'stack-sm' });
+        const renderLogs = (logs) => {
+          const list = (logs || []).slice(0, 5);
+          if (!list.length) {
+            logsWrap.replaceChildren(el('div', { class: 'muted-sm' }, '暂无该学员的发送 / 复制留痕记录'));
+            return;
+          }
+          logsWrap.replaceChildren(
+            el('div', { class: 'muted-sm', style: 'font-weight:600' }, `最近通知记录（${list.length} 条）`),
+            ...list.map(lg => el('div', { class: 'row-between', style: 'padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius);font-size:var(--text-sm)' },
+              el('span', {}, `${fmtDT(lg.at)} · ${lg.provider || 'offline'} · ${lg.by || '—'}`),
+              pill(lg.status === 'copied' ? '已复制' : (lg.status === 'sent' ? '已发送' : lg.status), lg.status === 'failed' ? 'danger' : 'ok')
+            ))
+          );
+        };
+        renderLogs(pv.recent_logs);
+
+        const prevIdx = steps.findIndex(x => x.key === 'sms') - 1;
+        stepBody.replaceChildren(el('div', { class: 'stack' },
+          el('div', { class: 'sms-preview-box' },
+            el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px;margin-bottom:8px' },
+              el('div', { class: 'row gap-2' },
+                el('strong', {}, '报到完成通知短信'),
+                pill(pv.configured ? `已启用 ${pv.provider}` : '未配置网关（可一键复制）', pv.configured ? 'ok' : 'warn')
+              ),
+              el('span', { class: 'num muted-sm' }, phoneVal ? `接收手机：${phoneVal}` : '未填写手机号')
+            ),
+            !phoneVal ? el('div', { class: 'notice mb-2', 'data-tone': 'warn' }, '该学员尚未填写手机号，建议返回第一步补填后再发送短信通知。') : null,
+            msgBox,
+            el('div', { class: 'row gap-2 mt-2', style: 'flex-wrap:wrap' },
+              btn('一键复制通知文案', {
+                variant: 'outline', iconName: 'copy',
+                onClick: (e) => runAction(e.currentTarget, async () => {
+                  const text = msgBox.value.trim();
+                  if (!text) throw new Error('通知内容不能为空');
+                  try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+                  } catch {}
+                  return await api('/api/sms/send', { student_id: stu.id, mode: 'copy', content: text });
+                }, {
+                  okMsg: '通知文案已复制并记录留痕',
+                  onDone: async () => {
+                    smsNotified = true;
+                    renderStepBar();
+                    try {
+                      const nextPv = await api('/api/sms/preview', { student_id: stu.id }, 'POST', { silent: true });
+                      renderLogs(nextPv.recent_logs);
+                    } catch {}
+                  },
+                }),
+              }),
+              has('sms.send') ? btn('发送短信通知', {
+                iconName: 'check',
+                onClick: (e) => {
+                  if (!pv.configured) {
+                    toast('尚未配置短信网关，请先使用一键复制或由校长在系统设置配置', 'warn', { duration: 4200 });
+                    return;
+                  }
+                  if (!phoneVal) {
+                    toast('该学员无手机号，请先回第一步补填', 'warn');
+                    return;
+                  }
+                  runAction(e.currentTarget, () => api('/api/sms/send', { student_id: stu.id, mode: 'send', content: msgBox.value.trim() }), {
+                    onDone: async (r) => {
+                      if (!r) return;
+                      if (r.ok && r.status !== 'failed') {
+                        smsNotified = true;
+                        toast('短信已提交发送', 'ok');
+                      } else {
+                        toast(r.error || '短信发送失败', 'err');
+                      }
+                      renderStepBar();
+                      try {
+                        const nextPv = await api('/api/sms/preview', { student_id: stu.id }, 'POST', { silent: true });
+                        renderLogs(nextPv.recent_logs);
+                      } catch {}
+                    },
+                  });
+                },
+              }) : null
+            )
+          ),
+          logsWrap,
+          el('div', { class: 'row-between' },
+            prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
+            el('div', { class: 'row', style: 'gap:8px' },
+              btn('打印入住回执', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
+              btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
+            )
           )
         ));
       } else if (key === 'dorm' || key === 'supplies' || key === 'books') {
@@ -1167,7 +1378,7 @@ export async function checkin(m) {
               btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'books') - 1].key) }),
               el('div', { class: 'row', style: 'gap:8px' },
                 btn('打印入住回执', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
-                btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
+                nextStepKey() ? btn('下一步：通知短信', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
               )
             )
           ));
@@ -1466,7 +1677,7 @@ export async function checkin(m) {
   });
 
   onKeyHandler = (e) => {
-    if (e.altKey && activeWizard && e.key >= '1' && e.key <= '5') {
+    if (e.altKey && activeWizard && e.key >= '1' && e.key <= '7') {
       e.preventDefault();
       activeWizard.switchByIndex(Number(e.key) - 1);
     } else if (e.key === 'Escape' && !workbench.hidden && !document.querySelector('dialog[open]') && !document.querySelector('.drawer-host.on')) {
@@ -1476,7 +1687,7 @@ export async function checkin(m) {
   document.addEventListener('keydown', onKeyHandler);
 
   m.append(
-    pageHeader('报到接待大厅', '1 屏 5 步走完「建档拍照 → 缴费 → 秒分宿 → 领物资 → 发教材」，按账号权限自动裁剪', [
+    pageHeader('报到接待大厅', '1 屏走完「建档拍照 → 缴费 → 分宿床位 → 教室选座 → 领物资 → 发教材 → 通知短信」，按账号权限自动裁剪', [
       liveBtn,
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),
@@ -1494,7 +1705,7 @@ export async function checkin(m) {
       workbench,
       el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
-          el('div', {}, el('h2', { class: 'panel-title' }, '报到接待列表'), el('p', { class: 'panel-sub' }, '支持 Alt+1~5 切换步骤，支持「姓名 18位身份证」格式直接刷卡')),
+          el('div', {}, el('h2', { class: 'panel-title' }, '报到接待列表'), el('p', { class: 'panel-sub' }, '支持 Alt+1~7 切换步骤，支持「姓名 18位身份证」格式直接刷卡')),
           btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) })
         ),
         listWrap,

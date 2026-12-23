@@ -65,6 +65,10 @@ function buildReceiptNode(detail) {
     ? ` · ${detail.dorm.bed_name || `${detail.dorm.bed_no}号床`}`
     : '';
   const dormTxt = `${dormBase}${bedPart}`;
+  const seatObj = detail.seat || null;
+  const seatCls = (seatObj && seatObj.classroom_name) || s.classroom_name || '';
+  const seatNo = (seatObj && seatObj.seat_no) || s.seat_no || '';
+  const seatTxt = seatObj || seatNo ? `${seatCls ? seatCls + ' · ' : ''}${seatNo ? `${seatNo}号座` : '已分配'}` : '';
   const supTxt = (detail.supplies || []).filter(x => x.status === '已领').map(x => x.name).join('、') || '暂无';
   const bookTxt = (detail.books || []).filter(x => x.count > 0).map(x => `${x.name}×${x.count}`).join('、') || '暂无';
 
@@ -85,6 +89,7 @@ function buildReceiptNode(detail) {
       row('手机号', s.phone || '未填'),
       row('身份证号', s.idcard_mask || ''),
       row('分配宿舍', dormTxt),
+      seatTxt ? row('教室座位', seatTxt) : null,
       row('缴费状态', `${detail.fee_ok ? '必缴已齐' : '未齐'}（实缴 ${fmtMoney(paidSum)}）`),
       row('报到时间', fmtDT(s.checkin_at) || '未报到'),
       row('经办人', s.checkin_by_name || (state.me && state.me.name) || '—')
@@ -376,9 +381,9 @@ export function printCampRoster(data) {
     matrix = rows.map(r => r.map(c => String(c ?? '')));
   } else {
     heads = [
-      '报到号', '课型', '姓名', '性别', '民族', '学校', '年级', '专业',
+      '报到号', '座位号', '课型', '姓名', '性别', '民族', '学校', '年级', '专业',
       '报名费', '住宿费', '书费', '学费', '押金', '健康状况', '报到时间',
-      '收据/签到', '学生电话', '家长电话', '宿舍床位', '离校时间', '公物押金退还',
+      '收据/签到', '学生电话', '家长电话', '教室', '宿舍床位', '离校时间', '公物押金退还',
       '扣款', '退宿经办人/备注',
     ];
     matrix = rows.map(r => {
@@ -390,6 +395,7 @@ export function printCampRoster(data) {
       const moneyCell = (v) => (v !== undefined && v !== null && v !== '' && Number(v) > 0 ? String(Number(v)) : (v === 0 ? '' : String(v ?? '')));
       return [
         r.report_no || '',
+        r.seat_no || '',
         r.course_type || '',
         r.name || '',
         r.sex || '',
@@ -407,6 +413,7 @@ export function printCampRoster(data) {
         receiptTxt,
         r.phone || '',
         r.contact2_phone || r.parent_phone || '',
+        r.classroom_name || '',
         r.dorm_label || r.dorm_snapshot || '',
         r.depart_at || '',
         r.refund !== undefined && r.refund !== null && r.refund !== '' ? fmtMoney(r.refund) : '',
@@ -515,4 +522,83 @@ export function printDepartureReceipt(detail) {
   );
 
   triggerPrint(sheet, 'a4', 'portrait');
+}
+
+// 5. 横向 A4 教室座位表（支持学生视角 / 老师讲台镜像视角）
+export function printClassroomSeatChart(classroom, seats, perspective = 'student') {
+  const room = classroom || {};
+  const list = Array.isArray(seats) ? seats : [];
+  const rowsCount = Math.max(Number(room.rows) || 0, ...list.map(x => Number(x.r) || 0), 1);
+  const colsCount = Math.max(Number(room.cols) || 0, ...list.map(x => Number(x.c) || 0), 1);
+  const isTeacher = perspective === 'teacher';
+
+  const seatMap = new Map();
+  let usableCount = 0;
+  let usedCount = 0;
+  for (const st of list) {
+    seatMap.set(`${st.r}-${st.c}`, st);
+    if (st.status === 'seat') {
+      usableCount++;
+      const occ = st.occupant;
+      const isUsed = !!(occ || st.student_id || st.student_name);
+      if (isUsed) usedCount++;
+    }
+  }
+
+  const rowNums = [];
+  for (let r = 1; r <= rowsCount; r++) rowNums.push(r);
+  if (isTeacher) rowNums.reverse();
+
+  const colNums = [];
+  for (let c = 1; c <= colsCount; c++) colNums.push(c);
+  if (isTeacher) colNums.reverse();
+
+  const cells = [];
+  for (const r of rowNums) {
+    for (const c of colNums) {
+      const st = seatMap.get(`${r}-${c}`);
+      if (!st || st.status === 'aisle') {
+        cells.push(el('div', { class: 'pr-seat-cell is-aisle' }));
+      } else if (st.status === 'disabled') {
+        cells.push(el('div', { class: 'pr-seat-cell is-disabled' }, st.note || '不可用'));
+      } else {
+        const occ = st.occupant;
+        const occName = occ ? (occ.masked ? '已占' : (occ.name || '')) : (st.student_name || st.name || '');
+        cells.push(el('div', { class: 'pr-seat-cell' },
+          el('div', { style: 'font-size:8.5px;color:#475569;line-height:1.15' },
+            `${st.seat_no || `${r}-${c}`}${st.zone ? ` · ${st.zone}` : ''}`
+          ),
+          el('strong', { style: 'font-size:10.5px;line-height:1.25' }, occName || '')
+        ));
+      }
+    }
+  }
+
+  const metaParts = [
+    room.campus || '',
+    room.location || '',
+    room.class_name ? `绑定班级：${room.class_name}` : '',
+    `已落座 ${usedCount} / 可用 ${usableCount} 座`,
+    isTeacher ? '视角：老师讲台视角（讲台在下）' : '视角：学生视角（讲台在上）',
+  ].filter(Boolean);
+
+  const stageNode = el('div', { class: 'pr-seat-stage' },
+    isTeacher ? '讲 台 / 黑 板（当前视角：老师站在讲台面向学生）' : '讲 台 / 黑 板（当前视角：面向讲台）'
+  );
+  const gridNode = el('div', { class: 'pr-seat-grid', style: `--seat-cols:${colsCount}` }, ...cells);
+
+  const sheet = el('div', { class: 'pr-seat-sheet' },
+    el('div', { class: 'pr-sheet-head' },
+      el('div', {},
+        el('h2', {}, `${room.name || '教室'}座位表`),
+        el('div', { class: 'pr-sheet-sub' }, metaParts.join(' · '))
+      ),
+      el('div', { class: 'pr-sheet-org' }, getOrgLabel(), el('div', {}, `打印时间：${fmtDT(new Date().toISOString())}`))
+    ),
+    isTeacher ? gridNode : stageNode,
+    isTeacher ? stageNode : gridNode,
+    room.note ? el('div', { class: 'pr-foot', style: 'margin-top:8px' }, `备注：${room.note}`) : null
+  );
+
+  triggerPrint(sheet, 'a4', 'landscape');
 }
