@@ -458,7 +458,7 @@ export async function checkin(m) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-paid' },
           el('div', { class: 'row gap-2' },
             icon('check-circle', 16),
-            el('span', {}, '费用已交清，可依次办理：分宿舍及床铺 → 领宿舍物资 → 领教材')
+            el('span', {}, '费用已交清，可依次办理：分配宿舍 → 选教室座 → 领物资 → 登记水卡 → 领教材')
           )
         ));
       } else {
@@ -469,7 +469,7 @@ export async function checkin(m) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-unpaid' },
           el('div', { class: 'row gap-2' },
             icon('alert-triangle', 16),
-            el('span', {}, '费用未交清，请先交清费用后再办理分宿、领物资与领教材')
+            el('span', {}, '费用未交清，请先交清费用后再办理：分配宿舍 → 选教室座 → 领物资 → 登记水卡 → 领教材')
           ),
           btn('去缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPay })
         ));
@@ -767,6 +767,16 @@ export async function checkin(m) {
           )
         ));
       } else if (key === 'seat') {
+        const curSeat = detail.seat && detail.seat.seat_id ? detail.seat : (stu.seat_no ? {
+          seat_id: stu.seat_id,
+          seat_no: stu.seat_no,
+          classroom_id: stu.classroom_id,
+          classroom_name: stu.classroom_name,
+        } : null);
+        if (!curSeat && isGateLocked('seat')) {
+          stepBody.replaceChildren(renderFeeGateLock('教室选座', '分配教室座位'));
+          return;
+        }
         stepBody.replaceChildren(skeletonRows(2));
         let crResp;
         try {
@@ -789,15 +799,15 @@ export async function checkin(m) {
             recSeats = allSeats.filter(st => st.status === 'seat' && !st.occupant).slice(0, 16);
           } catch { recSeats = []; }
         }
-        const curSeat = detail.seat && detail.seat.seat_id ? detail.seat : (stu.seat_no ? {
-          seat_id: stu.seat_id,
-          seat_no: stu.seat_no,
-          classroom_id: stu.classroom_id,
-          classroom_name: stu.classroom_name,
-        } : null);
         const canSeatAssign = has('classroom.assign');
         const prevIdx = steps.findIndex(x => x.key === 'seat') - 1;
         stepBody.replaceChildren(...[el('div', { class: 'stack' },
+          stepOverride.seat ? el('div', { class: 'notice', 'data-tone': 'warn' },
+            el('div', { class: 'row-between' },
+              el('span', {}, `已启用未缴特批放行（原因：${stepOverride.seat}）`),
+              btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.seat; switchStep('seat'); } })
+            )
+          ) : null,
           el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
             el('div', { class: 'muted-sm' }, matchedRoom
               ? `当前推荐教室：「${matchedRoom.name}」${matchedRoom.class_name ? `（绑定 ${matchedRoom.class_name}）` : ''}`
@@ -831,7 +841,7 @@ export async function checkin(m) {
                     el('div', { class: 'bed-picker-grid' }, ...recSeats.map(st => el('button', {
                       type: 'button',
                       class: 'bed-pick-chip is-priority',
-                      onclick: (e) => runAction(e.currentTarget, () => api('/api/seat/assign', { student_id: stu.id, seat_id: st.id }), {
+                      onclick: (e) => runAction(e.currentTarget, () => api('/api/seat/assign', { student_id: stu.id, seat_id: st.id, ...overridePayload('seat') }), {
                         onDone: async (r) => {
                           if (!r) return;
                           sfx('ok');

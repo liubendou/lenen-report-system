@@ -527,6 +527,7 @@ async function mountReportTab(m, hp) {
         el('div', { class: 'row-between gap-1', style: 'flex-wrap:wrap' },
           el('div', { class: 'row gap-1' },
             el('strong', {}, s.name),
+            s.status === '已导入' ? pill('未到校', 'neutral') : null,
             s.on_leave ? pill(`请假${s.leave_type ? `·${s.leave_type}` : ''}`, 'warn') : null
           ),
           el('span', { class: 'muted fs-xs' }, s.sex || '')
@@ -659,7 +660,7 @@ async function mountReportTab(m, hp) {
           );
         }))
       );
-      historyHost.replaceChildren(el('div', { class: 'table-wrap' }, tbl));
+      historyHost.replaceChildren(el('div', { class: 'table-wrap tbl-wrap' }, tbl));
     } catch (e) {
       if (my === listSeq && !silent) historyHost.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载上报记录失败'));
     }
@@ -919,7 +920,7 @@ export async function attendance(m, defaultTab = '') {
   const availTabs = [
     ...(has(['att.view', 'att.manual']) ? [{ value: 'checkin', label: '刷卡打卡', iconName: 'fingerprint' }] : []),
     ...(has(['att.report', 'att.view', 'att.manual', 'report.view']) ? [{ value: 'report', label: '考勤上报', iconName: 'clipboard-list' }] : []),
-    ...(has(['leave.record', 'leave.close', 'att.view', 'att.manual']) ? [{ value: 'leaves', label: '请假销假', iconName: 'calendar-minus' }] : []),
+    ...(has(['leave.record', 'leave.close']) ? [{ value: 'leaves', label: '请假销假', iconName: 'calendar-minus' }] : []),
   ];
 
   if (!availTabs.length) {
@@ -933,7 +934,7 @@ export async function attendance(m, defaultTab = '') {
   const reqTab = hp.get('tab') || defaultTab;
   let activeTab = availTabs.some(t => t.value === reqTab)
     ? reqTab
-    : (!has(['att.view', 'att.manual']) && has('att.report') ? 'report' : availTabs[0].value);
+    : (has('att.report') && !has('att.manual') && availTabs.some(t => t.value === 'report') ? 'report' : availTabs[0].value);
 
   const tabHost = el('div');
   let hubCancelled = false;

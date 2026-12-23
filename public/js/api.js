@@ -117,7 +117,27 @@ export function recordRecentStudent(stu) {
   } catch {}
 }
 
+export function closeAllOverlays() {
+  try {
+    document.querySelectorAll('dialog.modal').forEach((d) => {
+      try { if (d.open) d.close(); } catch {}
+      try { d.remove(); } catch {}
+    });
+    document.querySelectorAll('.modal-bg, .drawer-bg, .img-lightbox, .cmd-bg').forEach((n) => {
+      try { n.remove(); } catch {}
+    });
+    const dh = document.getElementById('drawer-host');
+    if (dh) {
+      dh.classList.remove('on');
+      dh.setAttribute('aria-hidden', 'true');
+      dh.replaceChildren();
+    }
+    if (document.body) document.body.style.overflow = '';
+  } catch {}
+}
+
 function handleUnauthorized() {
+  closeAllOverlays();
   if (state.onUnauthorized) state.onUnauthorized();
   else location.reload();
 }
@@ -162,6 +182,7 @@ export async function api(path, body, method, opts = {}) {
       }
       const err = new Error(j.error || ('请求失败（HTTP ' + r.status + '）'));
       err.status = r.status;
+      if (j.code) err.code = j.code;
       throw err;
     }
     return j;

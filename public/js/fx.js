@@ -9,7 +9,13 @@ let confettiFn = null;
 
 import('/vendor/anime.esm.min.js').then(m => { animeMod = m; }).catch(() => {});
 import('/vendor/auto-animate.esm.min.js').then(m => { autoAnimateFn = m.default || m.autoAnimate; }).catch(() => {});
-import('/vendor/confetti.esm.mjs').then(m => { confettiFn = m.default || m; }).catch(() => {});
+import('/vendor/confetti.esm.mjs').then(m => {
+  const raw = m.default || m;
+  // 绕开 confetti 默认实例的 useWorker:true（避免 CSP 拦截 Blob Worker 报错）
+  confettiFn = (raw && typeof raw.create === 'function')
+    ? raw.create(null, { resize: true, useWorker: false })
+    : raw;
+}).catch(() => {});
 
 const reduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 

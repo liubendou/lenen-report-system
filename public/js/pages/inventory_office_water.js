@@ -772,7 +772,7 @@ async function mountWaterCardsTab(host) {
             : el('span', { class: 'muted' }, '—'),
         },
         { key: 'student_class', label: '班级', class: 'muted', render: c => c.student_class || '—' },
-        { key: 'issued_at', label: '发放时间', class: 'num muted nowrap', render: c => fmtDT(c.issued_at).slice(5, 16) || '—' },
+        { key: 'issued_at', label: '发放时间', class: 'num muted nowrap', render: c => (c.status === 'idle' ? '—' : (fmtDT(c.issued_at).slice(5, 16) || '—')) },
         { key: 'note', label: '备注', class: 'muted', render: c => c.note || '—' },
         {
           key: 'ops', label: '操作', class: 'nowrap',
@@ -906,8 +906,8 @@ export async function inventoryHub(m) {
   const tabDefs = [
     { key: 'supplies', label: '宿舍物资', iconName: 'package', ok: has(['student.view', 'supply.record']) },
     { key: 'books', label: '教材发书', iconName: 'book-open', ok: has(['student.view', 'book.give']) },
-    { key: 'office', label: '办公借还', iconName: 'clipboard-list', ok: has(['office.manage', 'office.loan', 'report.view', 'student.view']) },
-    { key: 'watercards', label: '水卡库', iconName: 'radio', ok: has(['watercard.manage', 'watercard.issue', 'student.view', 'depart.process']) },
+    { key: 'office', label: '办公借还', iconName: 'clipboard-list', ok: has(['office.manage', 'office.loan', 'report.view']) },
+    { key: 'watercards', label: '水卡库', iconName: 'radio', ok: has(['watercard.manage', 'watercard.issue', 'depart.process', 'report.view']) },
   ].filter(t => t.ok);
 
   if (!tabDefs.length) {

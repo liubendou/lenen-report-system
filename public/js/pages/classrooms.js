@@ -1,6 +1,6 @@
 // 教室管理与影院式可视化选座工作台（v4.2.0：画笔编排 + 双视角切换 + 按报名先后排座 + 横向 A4 打印）
 import {
-  api, state, has, getCampusItems, getClassItems,
+  api, state, has, fmtDT, getCampusItems, getClassItems,
   getHashParams, setHashParams, onDataChange,
 } from '../api.js';
 import {
@@ -415,7 +415,8 @@ export async function classrooms(m) {
         occ.report_no ? el('div', {}, `报到号：${occ.report_no}`) : null,
         el('div', {}, `班级：${occ.class_name || '未分班'}${occ.school ? ` · ${occ.school}` : ''}`),
         occ.phone ? el('div', {}, `电话：${occ.phone}`) : null,
-        occ.signup_at ? el('div', { class: 'muted-sm' }, `报名时间：${occ.signup_at}`) : null
+        occ.signup_at ? el('div', { class: 'muted-sm' }, `报名时间：${fmtDT(occ.signup_at) || occ.signup_at}`) : null,
+        occ.arrived_at ? el('div', { class: 'muted-sm' }, `到校时间：${fmtDT(occ.arrived_at) || occ.arrived_at}`) : null
       )
     );
 
@@ -787,22 +788,58 @@ export async function classrooms(m) {
               title: `${shortSeatText(seat)}号座 · 空座${seat.zone ? `（${seat.zone}）` : ''}${isHl ? ' · 点击落座' : ''}`,
               onclick: async (e) => {
                 if (!canAssign) { toast('当前为只读查看权限', 'warn'); return; }
+                const trySeatAssign = async (studentId, studentName, overrideExtra = {}) => {
+                  try {
+                    const ret = await api('/api/seat/assign', {
+                      student_id: studentId,
+                      seat_id: seat.id,
+                      ...overrideExtra,
+                    });
+                    sfx('ok');
+                    toast(studentName ? `${studentName} 已落座 ${cr.name} · ${shortSeatText(seat)}号座` : `已落座 ${ret.seat_no}号座`, 'ok');
+                    pickedPending = null;
+                    highlightOccSid = studentId;
+                    await loadList(true);
+                    return true;
+                  } catch (err) {
+                    const msg = (err && err.message) || '分配座位失败';
+                    if (!overrideExtra.override_fee && ((err && err.code === 'FEE_UNPAID') || /未交清|必缴|缴费/.test(msg))) {
+                      if (has('fee.override')) {
+                        const reasonInp = el('input', { class: 'input', maxlength: 120, placeholder: '请填写特批原因（必填）' });
+                        openDialog({
+                          title: `缴费门禁提醒：${studentName || '该学员'}`,
+                          description: `${msg}；拥有「未缴特批放行」权限可填写原因后继续落座。`,
+                          content: el('div', { class: 'field' }, el('label', {}, '特批放行原因（必填）'), reasonInp),
+                          actions: [
+                            { label: '取消', variant: 'outline' },
+                            {
+                              label: '特批放行并落座',
+                              variant: 'primary',
+                              onClick: async () => {
+                                const reason = reasonInp.value.trim();
+                                if (!reason) { toast('请填写特批原因', 'warn'); reasonInp.focus(); return false; }
+                                return trySeatAssign(studentId, studentName, { override_fee: true, override_reason: reason });
+                              },
+                            },
+                          ],
+                        });
+                        setTimeout(() => reasonInp.focus(), 30);
+                      } else {
+                        toast(`${studentName || '该学员'} 尚未交清必缴费用，请先缴费后再排座`, 'warn');
+                      }
+                      return false;
+                    }
+                    toast(msg, 'err');
+                    return false;
+                  }
+                };
                 if (pickedPending) {
-                  const stu = pickedPending;
-                  const rRes = await runAction(e && e.currentTarget, () => api('/api/seat/assign', {
-                    student_id: stu.id,
-                    seat_id: seat.id,
-                  }), { okMsg: `${stu.name} 已落座 ${cr.name} · ${shortSeatText(seat)}号座` });
-                  if (rRes === undefined) return;
-                  sfx('ok');
-                  pickedPending = null;
-                  highlightOccSid = stu.id;
-                  await loadList(true);
+                  await trySeatAssign(pickedPending.id, pickedPending.name);
                 } else {
                   const allP = layout.pending_students || [];
                   if (!allP.length) { toast('暂无未落座学员，可先切换到「全校区未落座」', 'warn'); return; }
                   const stuSel = el('select', { class: 'select' },
-                    ...allP.map(p => el('option', { value: p.id }, `#${p.rank || '—'} ${p.name}（${p.class_name || '未分班'}${p.school ? ` · ${p.school}` : ''}）`))
+                    ...allP.map(p => el('option', { value: p.id }, `#${p.rank || '—'} ${p.name}（${p.class_name || '未分班'}${p.school ? ` · ${p.school}` : ''}${p.fee_ok === false ? ' · 未缴齐' : ''}）`))
                   );
                   openDialog({
                     title: `安排落座：${cr.name} · ${shortSeatText(seat)}号座`,
@@ -812,16 +849,10 @@ export async function classrooms(m) {
                       {
                         label: '确认落座',
                         variant: 'primary',
-                        onClick: async ({ event }) => {
+                        onClick: async () => {
                           const sid = Number(stuSel.value);
-                          const rRes = await runAction(event && event.currentTarget, () => api('/api/seat/assign', {
-                            student_id: sid,
-                            seat_id: seat.id,
-                          }), { okMsg: (ret) => `已落座 ${ret.seat_no}号座` });
-                          if (rRes === undefined) return false;
-                          sfx('ok');
-                          highlightOccSid = sid;
-                          await loadList(true);
+                          const hit = allP.find(p => Number(p.id) === sid);
+                          return trySeatAssign(sid, hit ? hit.name : '');
                         },
                       },
                     ],
@@ -948,8 +979,25 @@ export async function classrooms(m) {
         cells.push(el('button', {
           type: 'button',
           class: allAisle ? 'seat-row-label qp-btn is-active' : 'seat-row-label qp-btn',
-          title: `整行切换为${allAisle ? '正常座位' : '过道'}`,
+          title: '当工具为「过道」时切换整行过道；当工具为「涂刷区域」时为本行所有正常座位涂刷当前区域',
           onclick: () => {
+            if (brush === 'zone') {
+              let painted = 0;
+              for (const s of rowSeats) {
+                if (s.status !== 'seat') continue;
+                s.zone = brushZone;
+                dirtyKeys.add(getSeatKey(s.r, s.c));
+                painted++;
+              }
+              toast(brushZone ? `已为 ${r} 排 ${painted} 个正常座位涂刷「${brushZone}」` : `已清除 ${r} 排 ${painted} 个座位区域`, 'ok');
+              syncDirtyUi();
+              renderEditGrid();
+              return;
+            }
+            if (brush !== 'aisle') {
+              toast('切换整行过道请先选择「无此座位（过道）」工具；批量刷区域请选择「涂刷区域」', 'warn');
+              return;
+            }
             let blocked = 0;
             for (const s of rowSeats) {
               if (!allAisle && s.occupant) { blocked++; continue; }
