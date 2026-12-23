@@ -79,11 +79,11 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('GET', '/some/deep/route');
   ok('SPA 回退', r.status === 200 && /text\/html/.test(r.ct));
   // 性能：gzip + 分级缓存
-  let gz = await fetch(BASE + '/js/main.js?v=41', { headers: { 'Accept-Encoding': 'gzip' } });
+  let gz = await fetch(BASE + '/js/main.js?v=42', { headers: { 'Accept-Encoding': 'gzip' } });
   const rawLen = Number(gz.headers.get('content-length'));
   ok('静态 gzip 生效', gz.status === 200 && gz.headers.get('content-encoding') === 'gzip' && rawLen < 20000, rawLen + 'B');
   ok('带版本=长期缓存', /immutable/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
-  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=41', { headers: { 'Accept-Encoding': 'gzip' } });
+  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=42', { headers: { 'Accept-Encoding': 'gzip' } });
   ok('vendor 带版本 gzip+长期缓存', gz.headers.get('content-encoding') === 'gzip' && /immutable/.test(gz.headers.get('cache-control') || ''));
   gz = await fetch(BASE + '/vendor/basecoat-nova.min.css');
   ok('vendor 无版本=1h缓存(防坏文件锁死30天)', /max-age=3600/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
@@ -101,10 +101,10 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   }
   r = await admin.call('GET', '/api/me');
   ok('未登录 /api/me = user:null', r.status === 200 && r.j.user === null);
-  ok('/api/me 带版本号', r.j.version === '4.4.0', JSON.stringify(r.j));
+  ok('/api/me 带版本号', r.j.version === '4.4.1', JSON.stringify(r.j));
   ok('安全响应头 nosniff 在位且无 XFO(不拒 iframe)', r.headers.get('x-content-type-options') === 'nosniff' && !r.headers.get('x-frame-options'), String(r.headers.get('x-content-type-options')));
   r = await client().call('GET', '/api/health');
-  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '4.4.0', JSON.stringify(r.j).slice(0, 120));
+  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '4.4.1', JSON.stringify(r.j).slice(0, 120));
   r = await admin.call('GET', '/api/photo?sid=1');
   ok('未登录照片 401', r.status === 401);
 
@@ -270,7 +270,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/fees/set', { student_id: S.S1.id, item: '押金', amount: 0, paid: false });
   ok('四项齐才 fee_ok=true(押金不强制)', r.j.fee_ok === true, JSON.stringify(r.j));
   r = await admin.call('POST', '/api/fees/set', { student_id: S.S1.id, item: '学费', amount: -50, paid: true });
-  ok('负金额钳到 0', r.status === 200);
+  ok('负金额被拒 400', r.status === 400, JSON.stringify(r.j));
 
   // ================= F3. 宿舍 =================
   console.log('F3. 宿舍');
@@ -315,8 +315,8 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('互换成功', r.status === 200);
   let occ = (await admin.call('GET', '/api/dorms')).j.occupants;
   ok('互换后床位对调', occ.find(o => o.student_id === S.S1.id).dorm_id === dM2.id && occ.find(o => o.student_id === S.S3.id).dorm_id === dM1.id);
-  r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S5.id });
-  ok('单方有床=转移', r.status === 200);
+  r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S5.id, override_fee: true, override_reason: '测试特批' });
+  ok('单方有床=转移（未缴特批）', r.status === 200, JSON.stringify(r.j));
   occ = (await admin.call('GET', '/api/dorms')).j.occupants;
   ok('转移后 S5 入住 S1 原床', occ.find(o => o.student_id === S.S5.id).dorm_id === dM2.id && !occ.find(o => o.student_id === S.S1.id));
   // 女生先入住 T201，再做「有人住」的编辑边界

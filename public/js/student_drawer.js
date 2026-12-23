@@ -410,9 +410,10 @@ export async function openStudentDrawer(studentId, opts = {}) {
     const s = j.student;
     recordRecentStudent(s);
 
+    const canSeeFee = has(['fee.record', 'fee.edit', 'fee.override', 'deposit.refund', 'depart.process', 'report.view']);
     const tabs = [
       { value: 'overview', label: '概览' },
-      { value: 'fees', label: `缴费${j.fee_ok ? ' ✓' : ''}` },
+      ...(canSeeFee ? [{ value: 'fees', label: `缴费${j.fee_ok ? ' ✓' : ''}` }] : []),
       { value: 'dorm', label: '宿舍' },
       { value: 'gear', label: '物资/发书' },
       { value: 'att', label: '考勤/请假' },
@@ -494,7 +495,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
             )
           ),
           el('div', { class: 'grid-kpi' },
-            el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实缴合计'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, fmtMoney(paidSum)), el('div', { class: 'kpi-sub' }, j.fee_ok ? '必缴四项已齐' : '必缴未齐')),
+            canSeeFee ? el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实缴合计'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, fmtMoney(paidSum)), el('div', { class: 'kpi-sub' }, j.fee_ok ? '必缴四项已齐' : '必缴未齐')) : null,
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已领物资'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${ledN} 项`)),
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已发教材'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${bookN} 本`)),
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '考勤 / 请假'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${j.att.length} / ${j.leaves.length}`))
@@ -776,7 +777,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
       subtitle: `${s.sex} · ${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'} · ${s.has_idcard === false || !s.idcard_mask ? '未采身份证' : s.idcard_mask}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
       badges: [
         pill(s.status, statusTone(s.status)),
-        pill(j.fee_ok ? '必缴已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn'),
+        ...(canSeeFee ? [pill(j.fee_ok ? '必缴已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn')] : []),
       ],
       actions: [
         has('student.edit') ? btn('编辑', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openEditModal(s, Boolean(j.dorm)) }) : null,

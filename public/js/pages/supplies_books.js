@@ -512,6 +512,7 @@ export async function supplies(m) {
   const claimBarHost = el('div', { hidden: true });
   const catWrap = el('div');
   const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
+  autoList(stripWrap, 160);
   const editor = el('div', { hidden: true });
   const qpHost = el('div');
   const truncHost = el('div');
@@ -708,7 +709,6 @@ export async function supplies(m) {
   }
 
   function renderCatalogAndStrip() {
-    autoList(stripWrap, 160);
     quickInBtn.disabled = !catalog.length;
     if (!catalog.length) {
       catWrap.hidden = false;
@@ -724,6 +724,7 @@ export async function supplies(m) {
     }
     catWrap.hidden = true;
     catWrap.replaceChildren();
+    stripWrap.hidden = false;
     stripWrap.replaceChildren(...catalog.map(it => {
       const itCampus = String(it.campus || '');
       const got = Number(it.got) || 0;
@@ -744,7 +745,7 @@ export async function supplies(m) {
         kind: 'supply',
         item: it,
         canWrite,
-        showCampusBadge: !activeCampus && (campusItems.length > 0 || unassignedCount > 0),
+        showCampusBadge: !activeCampus && (campusItems.length > 0 || unassignedCount > 0 || !!itCampus),
         editCampusOpts: { campus: currentCampusParam() },
         onSaved: refreshAllAfterGear,
         onDelete: handleDeleteCatalog,
@@ -1072,6 +1073,7 @@ export async function books(m) {
   const claimBarHost = el('div', { hidden: true });
   const catWrap = el('div');
   const stripWrap = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(232px,1fr));gap:12px' });
+  autoList(stripWrap, 160);
   const editor = el('div', { hidden: true });
   const qpHost = el('div');
   const truncHost = el('div');
@@ -1262,7 +1264,6 @@ export async function books(m) {
   }
 
   function renderCatalogAndStrip() {
-    autoList(stripWrap, 160);
     quickInBtn.disabled = !catalog.length;
     if (!catalog.length) {
       catWrap.hidden = false;
@@ -1278,11 +1279,12 @@ export async function books(m) {
     }
     catWrap.hidden = true;
     catWrap.replaceChildren();
+    stripWrap.hidden = false;
     stripWrap.replaceChildren(...catalog.map(bk => buildStockTile({
       kind: 'book',
       item: bk,
       canWrite,
-      showCampusBadge: !activeCampus && (campusItems.length > 0 || unassignedCount > 0),
+      showCampusBadge: !activeCampus && (campusItems.length > 0 || unassignedCount > 0 || !!String(bk.campus || '').trim()),
       editCampusOpts: { campus: currentCampusParam() },
       onSaved: refreshAllAfterBook,
       onDelete: handleDeleteCatalog,

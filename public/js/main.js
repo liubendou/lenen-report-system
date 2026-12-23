@@ -1,7 +1,7 @@
 // 应用入口：4 组可折叠侧栏、实时待办角标、SSE 状态指示、移动端底栏、命令面板与路由调度（零 innerHTML）
 import {
   api, state, has, navigate, applySettings, connectEvents, disconnectEvents, onDataChange, fmtBytes,
-  safeGet, safeSet,
+  safeGet, safeSet, closeAllOverlays,
 } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, $, $$, openCommandPalette, openDialog, toast } from './ui.js';
@@ -550,6 +550,7 @@ async function route() {
 function showLogin() {
   runCleanup();
   closeDrawer();
+  closeAllOverlays();
   disconnectEvents();
   activeRouteKey = '';
   shellEl = null; sidebarEl = null; scrimEl = null; topbarEl = null; themeBtn = null; sfxBtn = null;
@@ -583,6 +584,7 @@ state.refreshBadges = () => scheduleRefreshBadges(false);
 state.onUnauthorized = () => {
   disconnectEvents();
   closeDrawer();
+  closeAllOverlays();
   state.me = null;
   toast('登录已过期，请重新登录', 'warn');
   showLogin();
@@ -597,6 +599,14 @@ onDataChange(['settings'], async () => {
 });
 
 window.addEventListener('hashchange', () => route());
+if (window.matchMedia) {
+  const mobMq = window.matchMedia('(max-width: 860px)');
+  const onMobChange = (e) => {
+    if (e.matches) setNavDrawer(false);
+  };
+  if (typeof mobMq.addEventListener === 'function') mobMq.addEventListener('change', onMobChange);
+  else if (typeof mobMq.addListener === 'function') mobMq.addListener(onMobChange);
+}
 window.addEventListener('scroll', () => {
   if (topbarEl) topbarEl.classList.toggle('scrolled', window.scrollY > 4);
 }, { passive: true });

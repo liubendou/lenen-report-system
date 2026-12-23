@@ -166,8 +166,10 @@ export async function departure(m) {
       {
         key: 'key_status', label: '钥匙状态', sortable: true, class: 'nowrap',
         render: s => {
-          if (!s.dorm_id && !s.key_status) return el('span', { class: 'muted' }, '—');
-          return keyBadgeNode(s.key_status || 'idle', { blocking: !!s.key_blocking, code: s.key_code });
+          const isDone = Boolean(s.done || s.status === '已离校');
+          if (!s.dorm_id && !s.key_status && !isDone) return el('span', { class: 'muted' }, '—');
+          const effStatus = s.key_status || (Number(s.deduct_key) > 0 ? 'lost' : 'idle');
+          return keyBadgeNode(effStatus, { blocking: !isDone && !!s.key_blocking, code: s.key_code });
         },
       },
       {
@@ -192,7 +194,7 @@ export async function departure(m) {
       },
       {
         key: 'has_sign', label: '签字', sortable: true, class: 'nowrap',
-        render: s => s.has_sign ? pill('已签字', 'ok') : el('span', { class: 'muted' }, '—'),
+        render: s => (s.has_sign || s.has_signature) ? pill('已签字', 'ok') : el('span', { class: 'muted' }, '—'),
       },
       { key: 'by_name', label: '经办人', class: 'muted nowrap', render: s => s.by_name || '—' },
       {
@@ -881,6 +883,7 @@ export async function departure(m) {
             label: '学员 / 家长手写确认离校与退费金额',
           })
         : null;
+      const paperSignedChk = el('input', { type: 'checkbox' });
 
       const missingReasons = [];
       if (blocking > 0) missingReasons.push(`① 仍有 ${blocking} 项物资未收回`);
@@ -902,8 +905,9 @@ export async function departure(m) {
           refNote
         ),
         sigPad ? el('div', { class: 'stack-xs' },
-          el('div', { class: 'row', style: 'gap:6px' },
-            el('span', { class: 'muted', style: 'font-size:13px;font-weight:500' }, '电子手写签字确认（支持鼠标与触屏）：')
+          el('div', { class: 'row-between', style: 'gap:8px;flex-wrap:wrap;align-items:center' },
+            el('span', { class: 'muted', style: 'font-size:13px;font-weight:500' }, '电子手写签字确认（支持鼠标与触屏）：'),
+            el('label', { class: 'check-label', style: 'font-size:12.5px' }, paperSignedChk, '已纸质签字存档')
           ),
           sigPad.el
         ) : null,
@@ -923,6 +927,10 @@ export async function departure(m) {
                 if (val > paidDep) {
                   toast(`实退金额不能超过实缴押金 ${fmtMoney(paidDep)}`, 'warn');
                   refInp.focus();
+                  return;
+                }
+                if (sigPad && sigPad.isEmpty() && !paperSignedChk.checked) {
+                  toast('请先在上方手写签字，或勾选「已纸质签字存档」后再办结', 'warn');
                   return;
                 }
                 const { dKey, dDmg, dSup } = getTotals();

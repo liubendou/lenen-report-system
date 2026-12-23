@@ -92,30 +92,30 @@ async function login(username, password) {
   /* ============ S0 静态资源与未登录 ============ */
   console.log('---- S0 静态/未登录 ----');
   const idx = await call(null, 'GET', '/');
-  ok(idx.status === 200 && /js\/main\.js\?v=41/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=41 与 basecoat-nova');
+  ok(idx.status === 200 && /js\/main\.js\?v=42/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=42 与 basecoat-nova');
   ok((idx.headers.get('cache-control') || '') === 'no-cache', '首页 no-cache');
-  const appjs = await GET(null, '/js/main.js?v=41');
+  const appjs = await GET(null, '/js/main.js?v=42');
   ok(appjs.status === 200 && /immutable/.test(appjs.headers.get('cache-control') || ''), 'main.js 带版本=immutable 长缓存');
-  const css = await GET(null, '/style.css?v=41');
-  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=41 200 immutable');
+  const css = await GET(null, '/style.css?v=42');
+  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=42 200 immutable');
   const css2 = await GET(null, '/style.css');
   ok(/max-age=3600/.test(css2.headers.get('cache-control') || ''), '无版本 css=1h 缓存');
-  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=41');
+  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=42');
   ok(bc.status === 200 && /immutable/.test(bc.headers.get('cache-control') || ''), 'vendor/basecoat-nova 带版本 200 immutable');
-  const anime = await GET(null, '/vendor/anime.esm.min.js?v=41');
+  const anime = await GET(null, '/vendor/anime.esm.min.js?v=42');
   ok(anime.status === 200, 'vendor/anime.esm.min.js 200');
-  const icons = await GET(null, '/js/icons.js?v=41');
+  const icons = await GET(null, '/js/icons.js?v=42');
   ok(icons.status === 200, 'js/icons.js 200');
   const spa = await GET(null, '/some/unknown/page');
   ok(spa.status === 200 && /text\/html/.test(spa.headers.get('content-type') || ''), 'SPA 回退：未知路径返回首页');
-  const gz = await call(null, 'GET', '/js/main.js?v=41', undefined, { 'accept-encoding': 'gzip' });
+  const gz = await call(null, 'GET', '/js/main.js?v=42', undefined, { 'accept-encoding': 'gzip' });
   ok(gz.headers.get('content-encoding') === 'gzip', '静态 gzip 生效');
   const me0 = await GET(null, '/api/me');
-  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '4.4.0', '/api/me 未登录 user=null version=4.4.0');
+  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '4.4.1', '/api/me 未登录 user=null version=4.4.1');
   ok((me0.headers.get('x-content-type-options') || '') === 'nosniff' && !me0.headers.get('x-frame-options'), '安全头 nosniff 在位且无 XFO（手机 iframe 访问兼容）');
   ok(/default-src/.test(idx.headers.get('content-security-policy') || '') && !/frame-ancestors/.test(idx.headers.get('content-security-policy') || ''), '入口页 CSP 在位且不锁 iframe');
   const h0 = await GET(null, '/api/health');
-  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '4.4.0', '健康检查 /api/health 免登录');
+  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '4.4.1', '健康检查 /api/health 免登录');
   const meStore = await GET(null, '/api/students');
   ok(/no-store/.test(meStore.headers.get('cache-control') || ''), 'API 响应 no-store');
   const anon401 = await GET(null, '/api/students');
@@ -329,7 +329,7 @@ async function login(username, password) {
   const det1 = await POST(A2, '/api/student/detail', { id: zw.id });
   ok(det1.j.fee_ok === true && det1.j.fees.length === 4, '四项缴齐 fee_ok=true（此时押金未缴不阻塞）');
   const feNeg = await POST(A2, '/api/fees/set', { student_id: zw.id, item: '押金', amount: -500, paid: true });
-  ok(feNeg.j.ok === true, '负数金额钳到 0 不炸');
+  ok(feNeg.status === 400, '负数金额被拒 400');
   const feScope = await POST(F, '/api/fees/set', { student_id: feDone.j.students.find(s => s.name === '王强').id, item: '报名费', amount: 100, paid: true });
   ok(feScope.status === 403 && /不在你的数据范围/.test(feScope.j.error), '前台缴二班学生 403 范围拦截');
   const feFrontOk = await POST(F, '/api/fees/set', { student_id: feDone.j.students.find(s => s.name === '李娜').id, item: '住宿费', amount: 800, paid: true, method: '现金' });
@@ -392,8 +392,8 @@ async function login(username, password) {
   ok(zwOcc && zwOcc.dorm_id === d301.id && wqOcc && wqOcc.dorm_id === d101.id, '互换生效：张伟→301 王强→101');
   const sw3 = await POST(A2, '/api/dorm/swap', { a: byName['李娜'].id, b: byName['赵敏'].id });
   ok(sw3.status === 400 && /同一宿舍/.test(sw3.j.error), '同宿舍两人调换 400');
-  const sw4 = await POST(A2, '/api/dorm/swap', { a: byName['张伟'].id, b: byName['钱进'].id });
-  ok(sw4.j.ok === true, '单边调换=床位转移（钱进接过张伟床位）');
+  const sw4 = await POST(A2, '/api/dorm/swap', { a: byName['张伟'].id, b: byName['钱进'].id, override_fee: true, override_reason: '测试特批' });
+  ok(sw4.j.ok === true, '单边调换=床位转移（钱进接过张伟床位，未缴特批）');
   const occ2 = (await GET(A2, '/api/dorms')).j.occupants;
   ok(occ2.find(o => o.student_id === byName['钱进'].id).dorm_id === d301.id && !occ2.find(o => o.student_id === byName['张伟'].id), '转移后钱进在301、张伟无床位');
   const delOcc = await POST(A2, '/api/dorms/delete', { id: d201.id });
@@ -540,6 +540,7 @@ async function login(username, password) {
   ok(rfOver.status === 400 && /超过实缴/.test(rfOver.j.error || ''), '修复⑤验证：退款超过实缴押金 400');
   const rf2 = await POST(A2, '/api/depart/refund', { student_id: byName['赵敏'].id, refund: 500 });
   ok(rf2.j.ok === true, '收回后退押金成功（500 ≤ 实缴 800）');
+  await POST(A2, '/api/dorm/assign', { student_id: byName['张伟'].id, dorm_id: d101.id });
   const depStart2 = await POST(A2, '/api/depart/start', { student_id: byName['张伟'].id });
   ok(depStart2.j.ok === true, '在训学生可开始离校（张伟→离校办理中）');
 

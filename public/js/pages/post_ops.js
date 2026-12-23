@@ -72,6 +72,7 @@ function buildThumb(url, caption) {
 async function mountRepairsTab(host) {
   const canReport = has('repair.report');
   const canHandle = has('repair.handle');
+  const canDeleteRepair = has(['dorm.manage', 'patrol.assign', 'admin.users']);
 
   let activeCampus = getHashParams().get('campus') || '';
   let statusFilter = '';
@@ -107,10 +108,12 @@ async function mountRepairsTab(host) {
     const loadLocOpts = async () => {
       const cp = cpSel.value;
       const qs = cp ? `?campus=${encodeURIComponent(cp)}` : '';
+      const canDormList = has(['dorm.view', 'dorm.manage', 'dorm.assign']);
+      const canCrList = has(['classroom.view', 'classroom.manage', 'classroom.assign', 'student.edit', 'report.view']);
       try {
         const [dRes, cRes] = await Promise.all([
-          api('/api/dorms' + qs, undefined, 'GET', { silent: true }).catch(() => ({ dorms: [] })),
-          api('/api/classrooms' + qs, undefined, 'GET', { silent: true }).catch(() => ({ classrooms: [] })),
+          canDormList ? api('/api/dorms' + qs, undefined, 'GET', { silent: true }).catch(() => ({ dorms: [] })) : Promise.resolve({ dorms: [] }),
+          canCrList ? api('/api/classrooms' + qs, undefined, 'GET', { silent: true }).catch(() => ({ classrooms: [] })) : Promise.resolve({ classrooms: [] }),
         ]);
         dormList = dRes.dorms || [];
         crList = cRes.classrooms || [];
@@ -325,10 +328,10 @@ async function mountRepairsTab(host) {
           el('span', {}, `${it.campus ? it.campus + ' · ' : ''}报修：${it.reported_by_name || it.reported_by || '—'} · ${fmtDT(it.reported_at).slice(5, 16)}`),
           (it.fixed_by_name || it.fixed_by) ? el('span', {}, `结案：${it.fixed_by_name || it.fixed_by} · ${fmtDT(it.fixed_at).slice(5, 16)}`) : null
         ),
-        canHandle ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;margin-top:4px' },
-          it.status === 'open' ? btn('暂缓并填原因', { size: 'sm', variant: 'outline', iconName: 'pause-circle', onClick: () => openHoldDialog(it) }) : null,
-          it.status !== 'fixed' ? btn('确认修好(拍完工照)', { size: 'sm', variant: 'primary', iconName: 'camera', onClick: () => openCompleteDialog(it) }) : null,
-          btn('删除', {
+        (canHandle || canDeleteRepair) ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;margin-top:4px' },
+          canHandle && it.status === 'open' ? btn('暂缓并填原因', { size: 'sm', variant: 'outline', iconName: 'pause-circle', onClick: () => openHoldDialog(it) }) : null,
+          canHandle && it.status !== 'fixed' ? btn('确认修好(拍完工照)', { size: 'sm', variant: 'primary', iconName: 'camera', onClick: () => openCompleteDialog(it) }) : null,
+          canDeleteRepair ? btn('删除', {
             size: 'sm', variant: 'destructive-outline',
             onClick: async (e) => {
               const target = e && e.currentTarget;
@@ -336,7 +339,7 @@ async function mountRepairsTab(host) {
               const r = await runAction(target, () => api('/api/repairs/delete', { id: it.id }), { okMsg: '已删除' });
               if (r !== undefined) await reload(true);
             },
-          })
+          }) : null
         ) : null
       );
     })));
@@ -375,7 +378,7 @@ async function mountPatrolsTab(host) {
   const canRecord = has('patrol.record');
 
   let activeCampus = getHashParams().get('campus') || '';
-  let filterDate = todaySh();
+  let filterDate = '';
   let onlyMine = false;
   let campusItems = [];
   let tasks = [];
@@ -751,7 +754,7 @@ async function mountIssuesTab(host) {
     const uploader = createPhotoUploader({
       module: 'issue',
       campus: item.campus || '',
-      label: '处理结果照片（可选）',
+      label: '处理结果照片',
       initialMediaId: item.handle_media_id || null,
       initialUrl: item.handle_media_url || '',
     });

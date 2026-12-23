@@ -75,6 +75,7 @@ export async function students(m) {
   const canEdit = has('student.edit');
   const canCreate = has('student.create');
   const canExport = has('report.export');
+  const canSeeFee = has(['fee.record', 'fee.edit', 'fee.override', 'deposit.refund', 'depart.process', 'report.view']);
 
   const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
 
@@ -368,7 +369,7 @@ export async function students(m) {
     if (cpVal) qs.set('campus', cpVal);
     if (clVal) qs.set('class_name', clVal);
     if (dormSel.value) qs.set('dorm', dormSel.value);
-    if (feeSel.value) qs.set('fee', feeSel.value);
+    if (canSeeFee && feeSel.value) qs.set('fee', feeSel.value);
     for (const [k, v] of Object.entries(extra)) if (v) qs.set(k, v);
     return qs;
   }
@@ -404,7 +405,7 @@ export async function students(m) {
         canEdit ? el('th', { class: 'dt-col-chk' }, headChk) : null,
         el('th', {}, '姓名'), el('th', {}, '报到号'), el('th', {}, '性别'), el('th', {}, '身份证号'),
         el('th', {}, '校区'), el('th', {}, '班级'), el('th', {}, '状态'),
-        el('th', {}, '缴费'), el('th', {}, '宿舍 / 座位'), el('th', {}, '手机号'),
+        canSeeFee ? el('th', {}, '缴费') : null, el('th', {}, '宿舍 / 座位'), el('th', {}, '手机号'),
         el('th', {}, '报到时间'), el('th', {}, '经办人')
       )),
       el('tbody', {}, rows.map(s => {
@@ -431,7 +432,7 @@ export async function students(m) {
           el('td', { class: 'nowrap' }, s.campus || el('span', { class: 'muted' }, '未分校区')),
           el('td', { class: 'nowrap' }, s.class_name || el('span', { class: 'muted' }, '未分班')),
           el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
-          el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')),
+          canSeeFee ? el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')) : null,
           el('td', { class: 'muted nowrap' }, dormCellLabel(s)),
           el('td', { class: 'num nowrap' }, s.phone || el('span', { class: 'muted' }, '未填')),
           el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
@@ -443,7 +444,7 @@ export async function students(m) {
       el('div', { class: 'm-card-head' }, el('span', {}, s.name, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)), pill(s.status, statusTone(s.status))),
       el('div', { class: 'm-card-grid' },
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
-        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍·座位'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}`)),
+        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, canSeeFee ? '缴费 / 宿舍·座位' : '宿舍·座位'), el('span', {}, canSeeFee ? `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}` : dormCellLabel(s))),
         s.water_card_no ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '水卡'), el('span', { class: 'wc-badge is-issued num' }, `水卡 ${s.water_card_no}`)) : null
       )
     )));
@@ -517,7 +518,7 @@ export async function students(m) {
     el('section', { class: 'panel' },
       qpHost,
       el('div', { class: 'filter-bar' },
-        qInput, sexSel, campusSel, clsSel, dormSel, feeSel, sortSel,
+        qInput, sexSel, campusSel, clsSel, dormSel, canSeeFee ? feeSel : null, sortSel,
         canEdit ? btn('分配校区/班级', {
           variant: 'outline', size: 'sm', iconName: 'building-2',
           onClick: () => {

@@ -1,6 +1,7 @@
 // 通用可访问 UI 组件原语（Basecoat 语义类 + 原生 HTML + Anime.js / AutoAnimate）
 import { icon } from './icons.js';
-import { api, state, has, navigate, getRecentStudents } from './api.js';
+import { api, state, has, navigate, getRecentStudents, closeAllOverlays } from './api.js';
+export { closeAllOverlays };
 import { autoList, popIn, shake } from './fx.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';

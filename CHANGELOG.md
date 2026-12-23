@@ -2,6 +2,21 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.4.1] - 2026-12-24 · 盲测全量安全、状态机与体验加固
+
+### 安全与权限隔离
+- **未登录/低权敏感配置脱敏**：`GET /api/me` 未登录剔除全部 `sms_*` 配置；`GET /api/settings` 仅 `_system`/`sms.send`/`admin.settings` 可见 `sms_*`；`GET /api/classes` 无管理权隐藏 `teachers` 名录；`GET /api/dash` `dorms` 统计叠加 `dormScopeSql`；`GET /api/students` `classes` 下拉按用户范围过滤；`GET /api/classrooms`/`sms/logs`/`office/list`/`watercards/list` 移除宽松 `student.view` 回退；`GET /api/export/dorm-sheet` 超范围 `key_holder_name` 脱敏为「他班学员」
+- **全链路三维隔离加固**：`POST /api/checkin/confirm` 禁用 `campus || undefined` 并强制范围校验；物资/教材目录与出入库流水（含无学生记录）、`report/supplies`、`export/bedding-summary`、`fee-presets`、`scores/import`、`report/attendance`、`scores/list`/`report/scores` 的 `exams` 下拉、`dorm/floors`、`dorm/assign`（新旧宿舍）、`dorm/key/action`、维修（`repairInScope` 与删除收紧）、问题（`inScope`）及 `GET /api/media`（按模块细粒度读权）全部完成跨校区/跨楼栋/跨班级隔离
+- **数据完整性与防孤儿**：`POST /api/student/edit` 与 `batch-class` 拦截入住班级专属宿舍跨班调班（400）；`student/delete` 补查 `issues`/`att_report_items`/`water_card_logs` 引用（400）；`patrols/task/delete` 有关联日志拦截 400；`classes/delete` 拦截已绑宿舍/教室（400）；`campuses/save` 改名与 `classes/save` 改名级联 `positions.scope` 及 `issues`/`att_reports`；`dorms/save` 缩床防隐身（`beds >= MAX(bed_no)`）
+
+### 状态机、金额门禁与导入加固
+- **已离校与缴费门禁闭环**：物资/教材发放与修正、考勤补录、缴费修改（`fees/set` 与 `batch-set`）全部拦截 `已离校` 学员（400）；`POST /api/dorm/swap` 单边空床与 `POST /api/seat/assign` 统一接入 `fee_gate_strict` 缴费门禁（`FEE_UNPAID` + `fee.override` 特批）；`parseMoney`、`fees/*`、`depart/inspect`、`depart/refund`、`office/save` 严禁负数/`NaN` 金额或库存，`depart/refund` 强校验 `refund <= Math.max(0, cap - totalDeduct)`；`dorm/key/action` 拦截非法状态跃迁（`idle→lost`/`lost→return`）
+- **离校快照与导入清洗**：`depart/list` 办结记录返回快照级 `key_status` 与 `has_signature`；`lib/xlsxmini.js` 剥离 Excel `<rPh>` 东亚注音与 XML 1.0 非法控制字符并扩充双行表头关键词；`students/import` 归一化 `YYYY/M/D`/`YYYY.M.D`/Excel 序列号日期，空 `signup_at` 保持 `''` 不再回填 `now()`；巡查统计与日期过滤改为北京时间 `+8 hours`，各报表与筛选接口非法日期返回 `400`
+
+### 前端体验与修复
+- **弹窗清理与 CSP**：`api.js` 新增 `closeAllOverlays()` 在 401 退回登录时自动清理残留弹窗/抽屉/灯箱；`fx.js` 绕开 `confetti.esm.mjs` 默认 Blob Worker 消除 CSP 报错；`main.js` 监听 `max-width: 860px` 缩放自动收起侧栏
+- **页面与移动端优化**：`departure.js` 增加手写签字非空校验 +「已纸质签字存档」兜底并显示快照钥匙/签字状态；`classrooms.js` 区分过道/区域行头涂刷、`fmtDT` 格式化报名时间并接入 `FEE_UNPAID` 特批；`attendance_leaves.js` 隐藏无权「请假销假」页签、默认落地「考勤上报」、窄屏 `.tbl-wrap` 横滚与「未到校」角标；`checkin.js` Step 4 接入选座门禁；`students.js`/`student_drawer.js` 无缴费权隐藏缴费信息；`post_ops.js` 巡查日期默认置空与删除按钮收紧；`inventory_office_water.js` 空闲水卡发放时间显示 `—`；`dash.js` 零学员空状态修复；`style.css` 优化灯箱居中、窄屏 Toast 防重叠、暗黑签字画布与表格滚动；新增 `test/v4-blind-hardening-regression.js` 并接入 `test/run-all.js`（12 大套件）
+
 ## [4.4.0] - 2026-12-23 · 乐恩办公系统 Phase 4
 
 ### 新增与升级

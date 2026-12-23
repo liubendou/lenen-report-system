@@ -178,7 +178,7 @@ export async function dash(m) {
             }, s.name)),
             a.missingTotal > 18 ? el('span', { class: 'muted-sm' }, `等共 ${a.missingTotal} 人`) : null
           )
-        : el('p', { class: 'muted', style: 'margin:0;line-height:1.6' }, '今日全员已出勤或已请假');
+        : el('p', { class: 'muted', style: 'margin:0;line-height:1.6' }, a.total === 0 ? '暂无在训学员' : '今日全员已出勤或已请假');
 
       midRow.push(el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
