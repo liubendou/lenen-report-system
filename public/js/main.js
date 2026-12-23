@@ -26,39 +26,39 @@ import { settings } from './pages/settings.js';
 
 const NAV_GROUPS = [
   {
-    group: '接待与日常',
+    group: '工作台与接待',
     items: [
       { key: 'dash', label: '概览', perm: null, ico: 'layout-dashboard', fn: dash },
-      { key: 'checkin', label: '报到', perm: 'student.view', ico: 'scan-line', fn: checkin },
-      { key: 'attendance', label: '考勤', perm: 'att.view', ico: 'fingerprint', fn: attendance },
-      { key: 'students', label: '学生', perm: 'student.view', ico: 'users', fn: students },
+      { key: 'checkin', label: '到校报到', perm: 'student.view', ico: 'scan-line', fn: checkin },
+      { key: 'students', label: '学员档案', perm: 'student.view', ico: 'users', fn: students },
       { key: 'classes', label: '校区班级', perm: 'student.view', ico: 'building-2', fn: campusesClasses },
+    ],
+  },
+  {
+    group: '资源与费用',
+    items: [
+      { key: 'dorm', label: '宿舍楼控', perm: ['dorm.view', 'dorm.assign', 'dorm.manage'], ico: 'bed-double', fn: dorm },
+      { key: 'supplies', label: '宿舍物资', perm: 'student.view', ico: 'package', fn: supplies },
+      { key: 'books', label: '教材发书', perm: 'student.view', ico: 'book-open', fn: books },
+      { key: 'fees', label: '缴费财务', perm: 'fee.record', ico: 'wallet', fn: fees },
+    ],
+  },
+  {
+    group: '教学与日常',
+    items: [
+      { key: 'attendance', label: '考勤打卡', perm: 'att.view', ico: 'fingerprint', fn: attendance },
       { key: 'leaves', label: '请假销假', perm: ['leave.record', 'leave.close'], ico: 'calendar-minus', fn: leaves },
-    ],
-  },
-  {
-    group: '费用与宿管',
-    items: [
-      { key: 'fees', label: '缴费', perm: 'fee.record', ico: 'wallet', fn: fees },
-      { key: 'dorm', label: '宿舍', perm: 'dorm.assign', ico: 'bed-double', fn: dorm },
-      { key: 'supplies', label: '物资', perm: 'student.view', ico: 'package', fn: supplies },
-      { key: 'books', label: '发书', perm: 'student.view', ico: 'book-open', fn: books },
-      { key: 'departure', label: '离校', perm: 'depart.process', ico: 'door-open', fn: departure },
-    ],
-  },
-  {
-    group: '教学与数据',
-    items: [
-      { key: 'scores', label: '成绩', perm: 'score.view', ico: 'clipboard-list', fn: scores },
-      { key: 'import', label: '学生导入', perm: 'student.import', ico: 'file-spreadsheet', fn: importStudents },
-      { key: 'reports', label: '报表', perm: 'report.view', ico: 'bar-chart-3', fn: reports },
+      { key: 'scores', label: '成绩管理', perm: 'score.view', ico: 'clipboard-list', fn: scores },
+      { key: 'import', label: '批量导入', perm: 'student.import', ico: 'file-spreadsheet', fn: importStudents },
+      { key: 'departure', label: '离校办理', perm: 'depart.process', ico: 'door-open', fn: departure },
+      { key: 'reports', label: '统计报表', perm: 'report.view', ico: 'bar-chart-3', fn: reports },
     ],
   },
   {
     group: '系统管理',
     items: [
-      { key: 'users', label: '员工', perm: 'admin.users', ico: 'user-cog', fn: users },
-      { key: 'positions', label: '岗位权限', perm: 'admin.positions', ico: 'shield-check', fn: positions },
+      { key: 'users', label: '员工账号', perm: 'admin.users', ico: 'user-cog', fn: users },
+      { key: 'positions', label: '角色权限', perm: 'admin.positions', ico: 'shield-check', fn: positions },
       { key: 'audit', label: '审计日志', perm: 'audit.view', ico: 'scroll-text', fn: audit },
       { key: 'settings', label: '系统设置', perm: null, system: true, ico: 'settings', fn: settings },
     ],
@@ -135,7 +135,7 @@ function permittedNav() {
 
 function updateBranding(cfg = state.settings) {
   const org = (cfg && cfg.org_name) || '乐恩教育';
-  const camp = (cfg && cfg.camp_name) || '报到管理系统';
+  const camp = (cfg && cfg.camp_name) || '办公系统';
   if (brandMarkEl) brandMarkEl.textContent = org.slice(0, 1) || '乐';
   if (brandNameEl) brandNameEl.textContent = org;
   if (brandSubEl) brandSubEl.textContent = camp;
@@ -233,10 +233,12 @@ function scheduleRefreshBadges(immediate = false) {
 
 function buildQuickActions() {
   const list = [];
-  if (has('student.edit')) list.push({ ico: 'scan-line', label: '打开刷卡报到工作台', keywords: 'baodao checkin', hint: '5步流水线', run: () => navigate('#checkin') });
+  if (has('student.view')) list.push({ ico: 'scan-line', label: '打开到校报到工作台', keywords: 'baodao checkin daoxiao', hint: '5步流水线', run: () => navigate('#checkin') });
+  if (has('student.view')) list.push({ ico: 'users', label: '打开学员档案', keywords: 'xueyuan xuesheng student dangan', run: () => navigate('#students') });
   if (has('student.view')) list.push({ ico: 'building-2', label: '校区与班级管理 / 分班', keywords: 'xiaoqu banji campus class fenban', run: () => navigate('#classes') });
-  if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏门禁打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
-  if (has('dorm.assign')) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
+  if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏考勤打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
+  if (has(['dorm.view', 'dorm.assign', 'dorm.manage'])) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
+  if (has('admin.positions')) list.push({ ico: 'shield-check', label: '管理角色权限与数据范围', keywords: 'juese quanxian role perm position', run: () => navigate('#positions') });
   if (has('report.view')) list.push({ ico: 'receipt', label: '查看收银日结对账', keywords: 'reconcile duizhang fee', run: () => navigate('#reports', { tab: 'reconcile' }) });
   list.push({
     ico: isDark() ? 'sun' : 'moon',
@@ -299,7 +301,7 @@ function buildLayout() {
 
   brandMarkEl = el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '乐');
   brandNameEl = el('div', { class: 'brand-name' }, '乐恩教育');
-  brandSubEl = el('div', { class: 'brand-sub' }, '报到管理系统');
+  brandSubEl = el('div', { class: 'brand-sub' }, '办公系统');
   avatarEl = el('div', { class: 'avatar', 'aria-hidden': 'true' }, '');
   userNameEl = el('button', {
     type: 'button',
@@ -389,7 +391,7 @@ function buildLayout() {
         title: '展开侧栏', 'aria-label': '展开侧栏', onclick: toggleSidebar,
       }, icon('panel-left-open', 17)),
       el('button', { type: 'button', class: 'cmd-trigger', onclick: runCommandPalette },
-        icon('search', 15), el('span', {}, '快速跳转或搜索学生/宿舍…'), el('kbd', {}, IS_MAC ? '⌘K' : 'Ctrl K')
+        icon('search', 15), el('span', {}, '快速跳转或搜学员档案/宿舍…'), el('kbd', {}, IS_MAC ? '⌘K' : 'Ctrl K')
       )
     ),
     el('div', { class: 'topbar-right' },

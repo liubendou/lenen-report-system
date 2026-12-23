@@ -1,6 +1,7 @@
 // 系统管理：员工管理（待激活置顶/改名/导入预览）、岗位权限（5 套预设模板/高危标注/班级勾选）、审计日志
 import {
   api, state, has, fmtDT, downloadFile, readFileB64, getClasses, getHashParams, onDataChange,
+  formatScopeSummary,
 } from '../api.js';
 import {
   el, btn, pill, pageHeader, askConfirm, showSecretDialog, openDialog,
@@ -19,13 +20,21 @@ function colLetter(i) {
   return s;
 }
 
-const DANGER_PERMS = new Set(['fee.edit', 'deposit.refund', 'score.edit', 'admin.users', 'admin.positions', 'audit.view']);
+const DANGER_PERMS = new Set([
+  'fee.edit', 'deposit.refund', 'fee.override', 'score.edit',
+  'admin.users', 'admin.positions', 'audit.view',
+]);
 
 const ROLE_PRESETS = [
   {
     name: '前台接待',
-    desc: '刷卡报到、核对信息、看考勤与代请假',
+    desc: '查学员、到校报到、看考勤与代请假（不含新建学员）',
     perms: ['student.view', 'student.edit', 'att.view', 'leave.record'],
+  },
+  {
+    name: '教务建档员',
+    desc: '新建/编辑/批量导入学员档案与查看报表',
+    perms: ['student.view', 'student.create', 'student.edit', 'student.import', 'report.view'],
   },
   {
     name: '财务出纳',
@@ -34,14 +43,14 @@ const ROLE_PRESETS = [
   },
   {
     name: '宿管后勤',
-    desc: '建楼分宿、发物资发书、离校核验与报表',
-    perms: ['student.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'depart.process', 'report.view'],
+    desc: '查看/管理宿舍与分宿、发物资发书、离校核验与报表',
+    perms: ['student.view', 'dorm.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'depart.process', 'report.view'],
   },
   {
     name: '班主任',
-    desc: '管理所带班级学生、考勤补卡、请假销假与成绩',
+    desc: '管理所带班级学员、考勤补卡、请假销假与成绩',
     perms: ['student.view', 'student.edit', 'att.view', 'att.manual', 'leave.record', 'leave.close', 'score.view', 'score.import', 'score.edit', 'report.view'],
-    hintClasses: true,
+    hintScope: true,
   },
   {
     name: '副校长',
@@ -49,6 +58,16 @@ const ROLE_PRESETS = [
     all: true,
   },
 ];
+
+function inferPermOp(p) {
+  if (p && p.op) return p.op;
+  const k = String((p && p.k) || '');
+  if (k.endsWith('.view')) return 'view';
+  if (k.endsWith('.delete')) return 'delete';
+  if (k === 'deposit.refund' || k === 'fee.override') return 'special';
+  if (k.endsWith('.create') || k.endsWith('.import') || k.endsWith('.record') || k.endsWith('.give')) return 'create';
+  return 'edit';
+}
 
 export async function users(m) {
   const hp = getHashParams();
@@ -381,101 +400,335 @@ export async function positions(m) {
   let data = null;
   let knownClasses = [];
 
+  function normalizeCampuses(list) {
+    return [...new Set((list || []).map(x => typeof x === 'string' ? x : (x && x.name) || '').filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }
+
+  function normalizeClasses(list) {
+    const out = [];
+    const seen = new Set();
+    for (const x of list || []) {
+      const name = typeof x === 'string' ? x : (x && x.name) || '';
+      const campus_name = (typeof x === 'object' && x) ? (x.campus_name || x.campus || '') : '';
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push({ name, campus_name });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
+  function normalizeDorms(list) {
+    return (list || []).filter(d => d && d.id).map(d => ({
+      id: Number(d.id),
+      campus: String(d.campus || ''),
+      building: String(d.building || ''),
+      floor: Number(d.floor) || 1,
+      room: String(d.room || ''),
+      sex: String(d.sex || ''),
+      class_name: String(d.class_name || ''),
+    }));
+  }
+
   function openEditor(pos) {
     const perms = new Set(pos ? pos.perms : []);
-    const name = el('input', { class: 'input', value: pos ? pos.name : '', placeholder: '如 副校长 / 前台 / 宿管', style: 'min-width:220px' });
+    const name = el('input', { class: 'input', value: pos ? pos.name : '', placeholder: '如 副校长 / 前台 / 教务建档员 / 宿管', style: 'min-width:240px' });
+
+    const origScope = (pos && pos.scope) || { type: 'all' };
+    const initCustom = origScope.type === 'classes' || origScope.type === 'custom';
     const rName = 'scope-' + (pos ? pos.id : 'new');
-    const isAll = el('input', { type: 'radio', name: rName, checked: !pos || pos.scope.type === 'all' });
-    const isCls = el('input', { type: 'radio', name: rName, checked: !!(pos && pos.scope.type === 'classes') });
+    const isAll = el('input', { type: 'radio', name: rName, checked: !initCustom });
+    const isCustom = el('input', { type: 'radio', name: rName, checked: initCustom });
 
-    const selectedClasses = new Set(pos && pos.scope.type === 'classes' ? (pos.scope.classes || []) : []);
-    const allClassChoices = [...new Set([...knownClasses, ...selectedClasses])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-    const clsBoxWrap = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' });
+    const campusList = normalizeCampuses(data.campuses || []);
+    const rawClasses = normalizeClasses(data.classes && data.classes.length ? data.classes : knownClasses);
+    const dormList = normalizeDorms(data.dorms || []);
+
+    const selectedCampuses = new Set(origScope.type === 'custom' ? (origScope.campuses || []) : []);
+    const selectedClasses = new Set(
+      (origScope.type === 'classes' || origScope.type === 'custom') ? (origScope.classes || []) : []
+    );
+    const selectedBuildings = new Set(origScope.type === 'custom' ? (origScope.buildings || []) : []);
+    const selectedDorms = new Set(
+      origScope.type === 'custom' ? (origScope.dorms || []).map(Number).filter(Boolean) : []
+    );
+    const manualClasses = [];
+    for (const cn of selectedClasses) {
+      if (!rawClasses.some(c => c.name === cn)) manualClasses.push({ name: cn, campus_name: '' });
+    }
+    const expandedBuildings = new Set();
+
+    const campusBoxWrap = el('div', { class: 'row gap-1' });
+    const clsBoxWrap = el('div', { class: 'row gap-1' });
+    const dormBoxWrap = el('div', { class: 'stack-sm' });
+    const summaryBox = el('div', { class: 'scope-summary-box' });
     const newClsInput = el('input', { class: 'input input-sm', placeholder: '输入新班级名（支持逗号分隔）', style: 'width:220px' });
-    const clsPanel = el('div', { class: 'stack-sm', style: 'padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--muted)', hidden: !isCls.checked });
 
-    function renderClassChips() {
-      if (!allClassChoices.length) {
-        clsBoxWrap.replaceChildren(el('span', { class: 'muted', style: 'font-size:12.5px' }, '暂无已有班级，可在下方直接添加'));
+    function buildCurrentScope() {
+      if (!isCustom.checked) return { type: 'all' };
+      const sc = {
+        type: 'custom',
+        campuses: [...selectedCampuses],
+        classes: [...selectedClasses],
+        buildings: [...selectedBuildings],
+        dorms: [...selectedDorms],
+      };
+      if (!sc.campuses.length && !sc.classes.length && !sc.buildings.length && !sc.dorms.length) {
+        return { type: 'all' };
+      }
+      return sc;
+    }
+
+    function updateSummary() {
+      const sc = buildCurrentScope();
+      const text = formatScopeSummary(sc, dormList);
+      summaryBox.replaceChildren(
+        el('strong', {}, '数据范围预览：'),
+        el('span', {}, isCustom.checked && sc.type === 'all' ? '已选指定范围但尚未勾选具体项（保存时等同于全校数据）' : text)
+      );
+    }
+
+    function renderCampusChips() {
+      const choices = [...new Set([...campusList, ...selectedCampuses])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+      if (!choices.length) {
+        campusBoxWrap.replaceChildren(el('span', { class: 'muted-sm' }, '暂无校区（请先在「校区班级」中创建）'));
         return;
       }
-      clsBoxWrap.replaceChildren(...allClassChoices.map(cn => {
-        const on = selectedClasses.has(cn);
+      campusBoxWrap.replaceChildren(...choices.map(cp => {
+        const on = selectedCampuses.has(cp);
         return el('button', {
           type: 'button',
           class: on ? 'qp-btn is-active' : 'qp-btn',
           onclick: () => {
-            if (selectedClasses.has(cn)) selectedClasses.delete(cn);
-            else selectedClasses.add(cn);
+            if (selectedCampuses.has(cp)) selectedCampuses.delete(cp);
+            else selectedCampuses.add(cp);
+            renderCampusChips();
             renderClassChips();
+            renderDormTree();
+            updateSummary();
           },
-        }, cn);
+        }, cp);
       }));
     }
+
+    function renderClassChips() {
+      const merged = [...rawClasses, ...manualClasses];
+      const filtered = merged.filter(c => {
+        if (selectedClasses.has(c.name)) return true;
+        if (!selectedCampuses.size) return true;
+        return !c.campus_name || selectedCampuses.has(c.campus_name);
+      });
+      if (!filtered.length) {
+        clsBoxWrap.replaceChildren(el('span', { class: 'muted-sm' }, selectedCampuses.size ? '所选校区下暂无班级，可在下方手动添加' : '暂无已有班级，可在下方直接添加'));
+        return;
+      }
+      clsBoxWrap.replaceChildren(...filtered.map(c => {
+        const on = selectedClasses.has(c.name);
+        return el('button', {
+          type: 'button',
+          class: on ? 'qp-btn is-active' : 'qp-btn',
+          title: c.campus_name ? `所属校区：${c.campus_name}` : '未绑定校区',
+          onclick: () => {
+            if (selectedClasses.has(c.name)) selectedClasses.delete(c.name);
+            else selectedClasses.add(c.name);
+            renderClassChips();
+            updateSummary();
+          },
+        }, c.name, c.campus_name && !selectedCampuses.size ? el('span', { class: 'fs-xs', style: 'opacity:0.75;margin-left:4px' }, `(${c.campus_name})`) : null);
+      }));
+    }
+
+    function renderDormTree() {
+      const filtered = dormList.filter(d => {
+        if (selectedDorms.has(d.id) || selectedBuildings.has(d.building)) return true;
+        if (!selectedCampuses.size) return true;
+        return !d.campus || selectedCampuses.has(d.campus);
+      });
+      if (!filtered.length) {
+        dormBoxWrap.replaceChildren(el('span', { class: 'muted-sm' }, selectedCampuses.size ? '所选校区下暂无宿舍房间' : '暂无已建宿舍房间'));
+        return;
+      }
+      const byBld = new Map();
+      for (const d of filtered) {
+        const key = `${d.campus || ''}||${d.building}`;
+        if (!byBld.has(key)) byBld.set(key, { campus: d.campus, building: d.building, rooms: [] });
+        byBld.get(key).rooms.push(d);
+      }
+      const blocks = [];
+      for (const grp of byBld.values()) {
+        const bKey = `${grp.campus}||${grp.building}`;
+        const bOn = selectedBuildings.has(grp.building);
+        const selInGrp = grp.rooms.filter(r => selectedDorms.has(r.id)).length;
+        const expanded = expandedBuildings.has(bKey);
+        const label = `${grp.campus ? grp.campus + ' · ' : ''}${grp.building}`;
+        const roomWrap = el('div', { class: 'row gap-1 mt-1', hidden: !expanded },
+          ...grp.rooms.map(r => {
+            const on = selectedDorms.has(r.id);
+            return el('button', {
+              type: 'button',
+              class: on ? 'qp-btn is-active' : 'qp-btn',
+              disabled: bOn,
+              title: `${r.floor}层 · ${r.sex}${r.class_name ? ' · ' + r.class_name : ' · 混合'}`,
+              onclick: () => {
+                if (selectedDorms.has(r.id)) selectedDorms.delete(r.id);
+                else selectedDorms.add(r.id);
+                renderDormTree();
+                updateSummary();
+              },
+            }, `${r.room}`, el('span', { class: 'fs-xs', style: 'opacity:0.75;margin-left:3px' }, r.sex));
+          })
+        );
+        blocks.push(el('div', { style: 'padding:6px 10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card)' },
+          el('div', { class: 'row-between gap-2' },
+            el('div', { class: 'row gap-2' },
+              el('button', {
+                type: 'button',
+                class: bOn ? 'qp-btn is-active' : 'qp-btn',
+                onclick: () => {
+                  if (selectedBuildings.has(grp.building)) selectedBuildings.delete(grp.building);
+                  else {
+                    selectedBuildings.add(grp.building);
+                    for (const r of grp.rooms) selectedDorms.delete(r.id);
+                  }
+                  renderDormTree();
+                  updateSummary();
+                },
+              }, bOn ? `已选整栋：${label}` : `整栋：${label}`),
+              el('span', { class: 'muted-sm num' }, bOn ? `含全部 ${grp.rooms.length} 间` : `${grp.rooms.length} 间${selInGrp ? ` · 已选 ${selInGrp} 间` : ''}`)
+            ),
+            btn(expanded ? '收起房间' : '展开选单间', {
+              size: 'sm', variant: 'ghost',
+              onClick: () => {
+                if (expandedBuildings.has(bKey)) expandedBuildings.delete(bKey);
+                else expandedBuildings.add(bKey);
+                renderDormTree();
+              },
+            })
+          ),
+          roomWrap
+        ));
+      }
+      dormBoxWrap.replaceChildren(...blocks);
+    }
+
     const addNewClass = () => {
       const parts = newClsInput.value.split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
       if (!parts.length) return;
       for (const p of parts) {
-        if (!allClassChoices.includes(p)) allClassChoices.push(p);
+        if (!rawClasses.some(c => c.name === p) && !manualClasses.some(c => c.name === p)) {
+          manualClasses.push({ name: p, campus_name: '' });
+        }
         selectedClasses.add(p);
       }
-      allClassChoices.sort((a, b) => a.localeCompare(b, 'zh-CN'));
       newClsInput.value = '';
       renderClassChips();
+      updateSummary();
     };
     newClsInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addNewClass(); } });
-    clsPanel.append(
-      el('div', { class: 'muted', style: 'font-size:12.5px' }, '点击选择允许查看/操作的班级（未勾选时仅能看到未分班学生）：'),
-      clsBoxWrap,
-      el('div', { class: 'row', style: 'gap:6px' }, newClsInput, btn('添加班级', { size: 'sm', variant: 'outline', iconName: 'plus', onClick: addNewClass }))
+
+    const scopePanel = el('div', { class: 'scope-tree stack-sm', hidden: !isCustom.checked },
+      el('div', { class: 'scope-branch stack-sm' },
+        el('div', { class: 'row-between' },
+          el('strong', { class: 'fs-xs' }, '1. 指定校区（不选表示不限校区）'),
+          selectedCampuses.size ? btn('清空校区', { size: 'sm', variant: 'ghost', onClick: () => { selectedCampuses.clear(); renderCampusChips(); renderClassChips(); renderDormTree(); updateSummary(); } }) : null
+        ),
+        campusBoxWrap
+      ),
+      el('div', { class: 'scope-branch stack-sm' },
+        el('div', { class: 'row-between' },
+          el('strong', { class: 'fs-xs' }, '2. 指定班级（不选表示不限班级）'),
+          selectedClasses.size ? btn('清空班级', { size: 'sm', variant: 'ghost', onClick: () => { selectedClasses.clear(); renderClassChips(); updateSummary(); } }) : null
+        ),
+        clsBoxWrap,
+        el('div', { class: 'row gap-1' }, newClsInput, btn('添加班级', { size: 'sm', variant: 'outline', iconName: 'plus', onClick: addNewClass }))
+      ),
+      el('div', { class: 'scope-branch stack-sm' },
+        el('div', { class: 'row-between' },
+          el('strong', { class: 'fs-xs' }, '3. 指定宿舍（可整栋勾选或展开选单间；不选表示不限宿舍）'),
+          (selectedBuildings.size || selectedDorms.size) ? btn('清空宿舍', { size: 'sm', variant: 'ghost', onClick: () => { selectedBuildings.clear(); selectedDorms.clear(); renderDormTree(); updateSummary(); } }) : null
+        ),
+        dormBoxWrap
+      )
     );
+
+    renderCampusChips();
     renderClassChips();
+    renderDormTree();
+    updateSummary();
 
-    isAll.addEventListener('change', () => { clsPanel.hidden = true; });
-    isCls.addEventListener('change', () => { clsPanel.hidden = false; });
+    isAll.addEventListener('change', () => { scopePanel.hidden = true; updateSummary(); });
+    isCustom.addEventListener('change', () => { scopePanel.hidden = false; updateSummary(); });
 
-    const grid = el('div');
+    // 模块 × CRUD 权限矩阵
+    const matrix = el('div', { class: 'perm-matrix' });
+    matrix.append(el('div', { class: 'perm-matrix-head' },
+      el('div', {}, '业务模块'),
+      el('div', {}, '查看'),
+      el('div', {}, '新建'),
+      el('div', {}, '编辑'),
+      el('div', {}, '删除 / 敏感特权'),
+      el('div', {}, '全选')
+    ));
     const allBoxes = new Map();
     const rowToggles = [];
     const PL = data.permList || [];
     const myPerms = new Set((state.me && state.me.perms) || []);
     const isSysMe = !!(state.me && state.me.system);
 
+    const makeChip = (p) => {
+      const cb = el('input', {
+        type: 'checkbox', value: p.k,
+        checked: perms.has(p.k),
+        disabled: !isSysMe && !myPerms.has(p.k),
+      });
+      allBoxes.set(p.k, cb);
+      const isDanger = DANGER_PERMS.has(p.k);
+      const chip = el('label', {
+        class: isDanger ? 'perm-op-chip perm-danger' : 'perm-op-chip',
+        title: isDanger ? '高危敏感权限，请谨慎授予' : p.k,
+      }, cb, el('span', {}, p.t), isDanger ? el('span', { class: 'fs-xs', style: 'opacity:0.85' }, '[敏]') : null);
+      return { cb, chip };
+    };
+
     for (const g of data.groups || []) {
       const items = PL.filter(p => p.g === g);
       if (!items.length) continue;
-      const boxes = items.map(p => {
-        const cb = el('input', { type: 'checkbox', value: p.k, checked: perms.has(p.k), disabled: !isSysMe && !myPerms.has(p.k) });
-        allBoxes.set(p.k, cb);
-        return cb;
-      });
+      const buckets = { view: [], create: [], edit: [], danger: [] };
+      const rowBoxes = [];
+      for (const p of items) {
+        const op = inferPermOp(p);
+        const { cb, chip } = makeChip(p);
+        rowBoxes.push(cb);
+        if (op === 'view') buckets.view.push(chip);
+        else if (op === 'create') buckets.create.push(chip);
+        else if (op === 'delete' || op === 'special') buckets.danger.push(chip);
+        else buckets.edit.push(chip);
+      }
       const toggle = btn('全选', {
         size: 'sm', variant: 'ghost',
         onClick: () => {
-          const enabled = boxes.filter(b => !b.disabled);
+          const enabled = rowBoxes.filter(b => !b.disabled);
           const allOn = enabled.length > 0 && enabled.every(b => b.checked);
           enabled.forEach(b => { b.checked = !allOn; });
           syncToggle();
         },
       });
       const syncToggle = () => {
-        const enabled = boxes.filter(b => !b.disabled);
+        const enabled = rowBoxes.filter(b => !b.disabled);
         toggle.textContent = enabled.length > 0 && enabled.every(b => b.checked) ? '清空' : '全选';
       };
       rowToggles.push(syncToggle);
-      boxes.forEach(b => b.addEventListener('change', syncToggle));
+      rowBoxes.forEach(b => b.addEventListener('change', syncToggle));
       syncToggle();
 
-      grid.append(el('div', { class: 'perm-row' },
-        el('div', { class: 'perm-group-name' }, g),
-        el('div', { class: 'perm-items' }, ...items.map((p, i) => {
-          const isDanger = DANGER_PERMS.has(p.k);
-          return el('label', {
-            class: isDanger ? 'check-label perm-danger' : 'check-label',
-            title: isDanger ? '高危敏感权限，请谨慎授予' : '',
-          }, boxes[i], p.t, isDanger ? el('span', { style: 'font-size:11px;opacity:0.8' }, ' [敏]') : null);
-        })),
-        toggle
+      const colNode = (nodes) => el('div', { class: 'perm-col' }, ...(nodes.length ? nodes : [el('span', { class: 'muted-sm' }, '—')]));
+      matrix.append(el('div', { class: 'perm-matrix-row' },
+        el('div', { class: 'perm-mod-name' }, g),
+        colNode(buckets.view),
+        colNode(buckets.create),
+        colNode(buckets.edit),
+        colNode(buckets.danger),
+        el('div', { class: 'perm-col', style: 'align-items:center' }, toggle)
       ));
     }
 
@@ -487,44 +740,43 @@ export async function positions(m) {
         cb.checked = target.has(k);
       }
       rowToggles.forEach(fn => fn());
-      if (pr.hintClasses && isAll.checked) {
-        toast(`已套用「${pr.name}」模板，如需限制所带班级请在下方勾选「仅指定班级」`, 'info', { duration: 4000 });
+      if (pr.hintScope && isAll.checked) {
+        toast(`已套用「${pr.name}」模板，如需限制所带校区/班级/宿舍请切换「指定范围」`, 'info', { duration: 4000 });
       } else {
-        toast(`已套用「${pr.name}」模板（可在下方微调）`, 'ok', { duration: 2000 });
+        toast(`已套用「${pr.name}」模板（可在矩阵中微调）`, 'ok', { duration: 2200 });
       }
     };
 
-    const presetBar = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap;align-items:center' },
-      el('span', { class: 'muted', style: 'font-size:12.5px' }, '一键套用模板：'),
+    const presetBar = el('div', { class: 'row gap-1', style: 'align-items:center' },
+      el('span', { class: 'muted-sm' }, '一键套用模板：'),
       ...ROLE_PRESETS.map(pr => btn(pr.name, { size: 'sm', variant: 'outline', title: pr.desc, onClick: () => applyPreset(pr) }))
     );
 
     const card = el('section', { class: 'panel stack-sm', style: 'margin-bottom:16px' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
         el('div', {},
-          el('h2', { class: 'panel-title' }, pos ? `编辑岗位：${pos.name}` : '新建岗位'),
-          el('p', { class: 'panel-sub' }, '标红 [敏] 为高危权限（改金额/退押金/改成绩/员工岗位管理/审计日志）')
+          el('h2', { class: 'panel-title' }, pos ? `编辑角色：${pos.name}` : '新建角色'),
+          el('p', { class: 'panel-sub' }, '标红 [敏] 为敏感特权（改额/退押金/未缴特批/改成绩/角色与员工管理/审计日志）')
         )
       ),
-      el('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' }, el('label', { style: 'font-weight:500' }, '岗位名：'), name),
+      el('div', { class: 'row gap-2' }, el('label', { style: 'font-weight:500' }, '角色名称：'), name),
       presetBar,
-      grid,
-      el('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' },
+      matrix,
+      el('div', { class: 'row gap-2', style: 'margin-top:4px' },
         el('span', { style: 'font-weight:500' }, '数据范围：'),
-        el('label', { class: 'check-label' }, isAll, '全部学生'),
-        el('label', { class: 'check-label' }, isCls, '仅指定班级')
+        el('label', { class: 'check-label' }, isAll, '所有校区（全校数据）'),
+        el('label', { class: 'check-label' }, isCustom, '指定范围（校区 / 班级 / 宿舍）')
       ),
-      clsPanel,
+      scopePanel,
+      summaryBox,
       el('div', { class: 'row' },
-        btn('保存岗位', {
+        btn('保存角色', {
           onClick: async (ev) => {
-            if (!name.value.trim()) { toast('请填写岗位名', 'warn'); return; }
+            if (!name.value.trim()) { toast('请填写角色名称', 'warn'); return; }
             if (newClsInput.value.trim()) addNewClass();
-            const chosen = [...grid.querySelectorAll('input:checked')].map(i => i.value);
-            const scope = isCls.checked
-              ? { type: 'classes', classes: [...selectedClasses] }
-              : { type: 'all' };
-            const res = await runAction(ev.currentTarget, () => api('/api/positions/save', { id: pos ? pos.id : undefined, name: name.value.trim(), perms: chosen, scope }), { okMsg: '岗位已保存' });
+            const chosen = [...matrix.querySelectorAll('input:checked')].map(i => i.value);
+            const scope = buildCurrentScope();
+            const res = await runAction(ev.currentTarget, () => api('/api/positions/save', { id: pos ? pos.id : undefined, name: name.value.trim(), perms: chosen, scope }), { okMsg: '角色权限已保存' });
             if (res !== undefined) {
               editorWrap.replaceChildren();
               reload();
@@ -532,11 +784,11 @@ export async function positions(m) {
           },
         }),
         btn('取消', { variant: 'outline', onClick: () => editorWrap.replaceChildren() }),
-        pos && !pos.system ? btn('删除岗位', {
+        pos && !pos.system ? btn('删除角色', {
           variant: 'destructive-outline',
           onClick: async (ev) => {
             const btnEl = ev.currentTarget;
-            const ok = await askConfirm('删除岗位？', `「${pos.name}」（需先移走该岗位上的全部员工）`, { danger: true, ok: '确认删除' });
+            const ok = await askConfirm('删除角色？', `「${pos.name}」（需先移走该角色下的全部员工）`, { danger: true, ok: '确认删除' });
             if (!ok) return;
             const res = await runAction(btnEl, () => api('/api/positions/delete', { id: pos.id }), { okMsg: '已删除' });
             if (res !== undefined) {
@@ -555,22 +807,23 @@ export async function positions(m) {
     const [d, cls] = await Promise.all([api('/api/positions'), getClasses(true).catch(() => [])]);
     data = d;
     knownClasses = cls || [];
+    const dormsForLabel = data.dorms || [];
     const rows = (data.positions || []).map(p => el('tr', {},
-      el('td', {}, el('strong', {}, p.name)),
-      el('td', { class: 'num' }, `${p.perms.length} 项`),
-      el('td', {}, p.scope.type === 'all' ? '全部学生' : `班级：${(p.scope.classes || []).join('、') || '无（仅未分班）'}`),
-      el('td', {}, p.system ? el('span', { class: 'muted' }, '系统岗位') : btn('编辑', { size: 'sm', variant: 'outline', onClick: () => openEditor(p) }))
+      el('td', { class: 'nowrap' }, el('strong', {}, p.name)),
+      el('td', { class: 'num nowrap' }, `${p.perms.length} 项`),
+      el('td', {}, formatScopeSummary(p.scope, dormsForLabel)),
+      el('td', { class: 'nowrap' }, p.system ? el('span', { class: 'muted' }, '系统角色') : btn('编辑', { size: 'sm', variant: 'outline', onClick: () => openEditor(p) }))
     ));
     listWrap.replaceChildren(el('section', { class: 'panel' },
       el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
-        el('thead', {}, el('tr', {}, el('th', {}, '岗位'), el('th', {}, '权限数'), el('th', {}, '数据范围'), el('th', {}, '操作'))),
+        el('thead', {}, el('tr', {}, el('th', {}, '角色'), el('th', {}, '权限数'), el('th', {}, '数据范围'), el('th', {}, '操作'))),
         el('tbody', {}, rows)
       ))
     ));
   }
 
   m.append(
-    pageHeader('岗位权限', '支持 5 套常用岗位一键模板、高危权限标红与班级多选；「校长」为系统岗位不可修改', btn('新建岗位', { iconName: 'plus', onClick: () => openEditor(null) })),
+    pageHeader('角色权限', '模块 × CRUD 权限矩阵与三维数据范围（校区 / 班级 / 宿舍）；「校长」为系统角色不可修改', btn('新建角色', { iconName: 'plus', onClick: () => openEditor(null) })),
     editorWrap,
     listWrap
   );

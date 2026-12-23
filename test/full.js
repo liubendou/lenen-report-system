@@ -79,11 +79,11 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('GET', '/some/deep/route');
   ok('SPA 回退', r.status === 200 && /text\/html/.test(r.ct));
   // 性能：gzip + 分级缓存
-  let gz = await fetch(BASE + '/js/main.js?v=36', { headers: { 'Accept-Encoding': 'gzip' } });
+  let gz = await fetch(BASE + '/js/main.js?v=37', { headers: { 'Accept-Encoding': 'gzip' } });
   const rawLen = Number(gz.headers.get('content-length'));
   ok('静态 gzip 生效', gz.status === 200 && gz.headers.get('content-encoding') === 'gzip' && rawLen < 20000, rawLen + 'B');
   ok('带版本=长期缓存', /immutable/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
-  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=36', { headers: { 'Accept-Encoding': 'gzip' } });
+  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=37', { headers: { 'Accept-Encoding': 'gzip' } });
   ok('vendor 带版本 gzip+长期缓存', gz.headers.get('content-encoding') === 'gzip' && /immutable/.test(gz.headers.get('cache-control') || ''));
   gz = await fetch(BASE + '/vendor/basecoat-nova.min.css');
   ok('vendor 无版本=1h缓存(防坏文件锁死30天)', /max-age=3600/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
@@ -101,10 +101,10 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   }
   r = await admin.call('GET', '/api/me');
   ok('未登录 /api/me = user:null', r.status === 200 && r.j.user === null);
-  ok('/api/me 带版本号', r.j.version === '3.4.2', JSON.stringify(r.j));
+  ok('/api/me 带版本号', r.j.version === '4.0.0', JSON.stringify(r.j));
   ok('安全响应头 nosniff 在位且无 XFO(不拒 iframe)', r.headers.get('x-content-type-options') === 'nosniff' && !r.headers.get('x-frame-options'), String(r.headers.get('x-content-type-options')));
   r = await client().call('GET', '/api/health');
-  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '3.4.2', JSON.stringify(r.j).slice(0, 120));
+  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '4.0.0', JSON.stringify(r.j).slice(0, 120));
   r = await admin.call('GET', '/api/photo?sid=1');
   ok('未登录照片 401', r.status === 401);
 
@@ -285,8 +285,8 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/dorms/save', { building: 'T栋', floor: 1, room: '101', sex: '男', beds: 2 });
   ok('重复宿舍 409', r.status === 409);
   await admin.call('POST', '/api/dorms/save', { building: 'T栋', floor: 1, room: '102', sex: '男', beds: 1 });
-  await admin.call('POST', '/api/dorms/save', { building: 'T栋', floor: 1, room: '201', sex: '女', beds: 2 });
-  await admin.call('POST', '/api/dorms/save', { building: 'T栋', floor: 1, room: '301', sex: '男', beds: 4 });
+  await admin.call('POST', '/api/dorms/save', { building: 'T栋', floor: 2, room: '201', sex: '女', beds: 2 });
+  await admin.call('POST', '/api/dorms/save', { building: 'T栋', floor: 3, room: '301', sex: '男', beds: 4 });
   const dorms = (await admin.call('GET', '/api/dorms')).j.dorms;
   const dM1 = dorms.find(d => d.room === '101'), dM2 = dorms.find(d => d.room === '102'), dF1 = dorms.find(d => d.room === '201'), dM3 = dorms.find(d => d.room === '301');
   // 调换边界（未分配时）
@@ -294,18 +294,20 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('两个男生都没宿舍调换 400', r.status === 400);
   r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S4.id });
   ok('异性调换 400(未分配也先拒)', r.status === 400);
-  // 分配
+  // 分配（先验未缴默认拦 400，再用特批原因放行以覆盖满床/性别/互换/转移边界）
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S2.id, dorm_id: dM1.id });
+  ok('未缴分宿默认拦截 400', r.status === 400, JSON.stringify(r.j));
   r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S1.id, dorm_id: dM1.id });
   ok('分配 S1→T101', r.status === 200);
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S2.id, dorm_id: dM1.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S2.id, dorm_id: dM1.id, override_fee: true, override_reason: '测试特批' });
   ok('分配 S2→T101(满)', r.status === 200, JSON.stringify(r.j));
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dM1.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dM1.id, override_fee: true, override_reason: '测试特批' });
   ok('满床再分 400', r.status === 400);
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dF1.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dF1.id, override_fee: true, override_reason: '测试特批' });
   ok('性别不符 400', r.status === 400);
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dM2.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dM2.id, override_fee: true, override_reason: '测试特批' });
   ok('分配 S3→T102', r.status === 200);
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dM2.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S3.id, dorm_id: dM2.id, override_fee: true, override_reason: '测试特批' });
   ok('重复分配同宿舍 400', r.status === 400);
   r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S2.id });
   ok('同宿舍调换 400', r.status === 400);
@@ -318,9 +320,9 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   occ = (await admin.call('GET', '/api/dorms')).j.occupants;
   ok('转移后 S5 入住 S1 原床', occ.find(o => o.student_id === S.S5.id).dorm_id === dM2.id && !occ.find(o => o.student_id === S.S1.id));
   // 女生先入住 T201，再做「有人住」的编辑边界
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S4.id, dorm_id: dF1.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S4.id, dorm_id: dF1.id, override_fee: true, override_reason: '测试特批' });
   ok('分配 S4→T201', r.status === 200);
-  r = await admin.call('POST', '/api/dorms/save', { id: dF1.id, building: 'T栋', floor: 1, room: '201', sex: '男', beds: 2 });
+  r = await admin.call('POST', '/api/dorms/save', { id: dF1.id, building: 'T栋', floor: 2, room: '201', sex: '男', beds: 2 });
   ok('有人住改性别 400', r.status === 400);
   r = await admin.call('POST', '/api/dorms/save', { id: dM2.id, building: 'T栋', floor: 1, room: '102', sex: '男', beds: 1 });
   ok('床位数=在住数 可改', r.status === 200);
@@ -336,12 +338,12 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/student/detail', { id: S.S7.id });
   ok('S7 状态=在训', r.j.student.status === '在训');
   // 女生满床：S4 已在 T201，S10 补满，S11 无床可分
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S10.id, dorm_id: dF1.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S10.id, dorm_id: dF1.id, override_fee: true, override_reason: '测试特批' });
   ok('分配 S10→T201(满)', r.status === 200);
   await admin.call('POST', '/api/checkin/confirm', { idcard: S.S11.idcard, phone: '13911000001' });
   for (const it of ['报名费', '住宿费', '书费', '学费']) await admin.call('POST', '/api/fees/set', { student_id: S.S11.id, item: it, amount: 100, paid: true });
   r = await admin.call('POST', '/api/dorm/auto', {});
-  ok('女生无空床跳过', r.j.skipped.some(x => x.id === S.S11.id && /没有空/.test(x.why)), JSON.stringify(r.j));
+  ok('女生无空床跳过', r.j.skipped.some(x => x.id === S.S11.id && /没有.*空.*床/.test(x.why)), JSON.stringify(r.j));
 
   // ================= D. 权限矩阵与数据范围 =================
   console.log('D. 权限矩阵与数据范围');
@@ -489,7 +491,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('删除补卡', r.status === 200);
   // 请假流（S2：报到→分配→在训→请假）
   await admin.call('POST', '/api/checkin/confirm', { idcard: S.S2.idcard, phone: '13900000002' });
-  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S2.id, dorm_id: dM3.id });
+  r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S2.id, dorm_id: dM3.id, override_fee: true, override_reason: '测试特批' });
   ok('S2 补分配→在训前置', r.status === 200);
   const td = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
   r = await admin.call('POST', '/api/leave/add', { student_id: S.S2.id, from: td, to: '2020-01-01', reason: 'x' });
@@ -522,17 +524,17 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('物资重名 409', r.status === 409);
   const cat = (await admin.call('GET', '/api/supplies/catalog')).j.catalog;
   const itemA = cat.find(c => c.name === '测试物资A');
-  r = await admin.call('POST', '/api/supply/set', { student_id: S.S3.id, item_id: itemA.id, status: '已领' });
+  r = await admin.call('POST', '/api/supply/set', { student_id: S.S3.id, item_id: itemA.id, status: '已领', override_fee: true, override_reason: '测试特批' });
   ok('物资登记已领', r.status === 200);
   r = await admin.call('POST', '/api/supply/set', { student_id: S.S3.id, item_id: 9999 });
   ok('物资不存在 404', r.status === 404);
   await admin.call('POST', '/api/books/catalog', { name: '测试教材X' });
   r = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 9999 });
   ok('书不存在 404', r.status === 404);
-  r = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 1 });
-  const rDup = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 1 });
+  r = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 1, override_fee: true, override_reason: '测试特批' });
+  const rDup = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 1, override_fee: true, override_reason: '测试特批' });
   ok('重复发书拦截 400', rDup.status === 400, JSON.stringify(rDup.j));
-  r = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 1, force: true });
+  r = await admin.call('POST', '/api/book/give', { student_id: S.S3.id, book_id: 1, force: true, override_fee: true, override_reason: '测试特批' });
   ok('显式补发发书计数=2', r.status === 200 && r.j.count === 2, JSON.stringify(r.j));
   // 成绩
   r = await admin.call('POST', '/api/scores/import', { filename: 'x.csv', b64: b64('身份证号,分数\n'), exam: 'E1', subject: '语文' });
@@ -609,7 +611,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('25 并发读全 200', prs.every(x => x.status === 200));
   await admin.call('POST', '/api/dorms/save', { building: 'R栋', floor: 1, room: '001', sex: '男', beds: 1 });
   const dR = (await admin.call('GET', '/api/dorms')).j.dorms.find(d => d.room === '001');
-  const race = await Promise.all([S.S8, S.S9].map(s => admin.call('POST', '/api/dorm/assign', { student_id: s.id, dorm_id: dR.id })));
+  const race = await Promise.all([S.S8, S.S9].map(s => admin.call('POST', '/api/dorm/assign', { student_id: s.id, dorm_id: dR.id, override_fee: true, override_reason: '测试特批' })));
   ok('抢床并发恰好 1 成功', race.filter(x => x.status === 200).length === 1 && race.some(x => x.status === 400), JSON.stringify(race.map(x => x.status)));
   const lps = []; for (let i = 0; i < 8; i++) lps.push(client().call('POST', '/api/login', { username: 'admin', password: ADMIN_PW }));
   ok('8 并发登录全成功', (await Promise.all(lps)).every(x => x.status === 200));

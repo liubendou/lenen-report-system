@@ -173,8 +173,8 @@ function rawGet(rawPath) {
     await adm.call('POST', '/api/dorms/save', { building: 'B', floor: 1, room: '103', sex: '男', beds: 2, bad: false });
     const dorms = (await adm.call('GET', '/api/dorms')).j.dorms;
     const d102 = dorms.find(d => d.room === '102'), d103 = dorms.find(d => d.room === '103');
-    await adm.call('POST', '/api/dorm/assign', { student_id: s1.id, dorm_id: d102.id });
-    await adm.call('POST', '/api/dorm/assign', { student_id: s2.id, dorm_id: d103.id });
+    await adm.call('POST', '/api/dorm/assign', { student_id: s1.id, dorm_id: d102.id, override_fee: true, override_reason: '测试特批' });
+    await adm.call('POST', '/api/dorm/assign', { student_id: s2.id, dorm_id: d103.id, override_fee: true, override_reason: '测试特批' });
     await adm.call('POST', '/api/dorm/swap', { a: s1.id, b: s2.id });
 
     const tap = await adm.call('POST', '/api/att/tap', { idcard: '130503196704015618' });
@@ -202,7 +202,7 @@ function rawGet(rawPath) {
     const cats = (await adm.call('GET', '/api/supplies/catalog')).j.catalog;
     const idPillow = cats.find(x => x.name === '枕头').id;
     const idBasin = cats.find(x => x.name === '盆').id;
-    await adm.call('POST', '/api/supply/set', { student_id: s1.id, item_id: idPillow, status: '已领' });
+    await adm.call('POST', '/api/supply/set', { student_id: s1.id, item_id: idPillow, status: '已领', override_fee: true, override_reason: '测试特批' });
     await adm.call('POST', '/api/supply/set', { student_id: s1.id, item_id: idBasin, status: '未领' });
     const delR = await adm.call('POST', '/api/supplies/catalog', { delete_id: idPillow });
     ok('删除已用物资自动软归档（无需占位 name）', delR.status === 200 && delR.j.archived === true);
@@ -239,12 +239,12 @@ function rawGet(rawPath) {
     const plainAud = db.prepare("SELECT COUNT(*) AS n FROM audit WHERE target='130503196704015618' OR detail LIKE '%130503196704015618%'").get().n;
     ok('审计日志不含明文身份证号', plainAud === 0, plainAud);
     const uv = db.prepare('PRAGMA user_version').get().user_version;
-    ok('schema user_version=15', uv === 15, uv);
+    ok('schema user_version=16', uv === 16, uv);
     const tbls = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
-    ok('v3.3 新表 campuses/classes/inventory_log 存在', tbls.has('campuses') && tbls.has('classes') && tbls.has('inventory_log'), [...tbls].join(','));
+    ok('v3.3/v4.0 新表 campuses/classes/inventory_log/dorm_floors 存在', tbls.has('campuses') && tbls.has('classes') && tbls.has('inventory_log') && tbls.has('dorm_floors'), [...tbls].join(','));
     const idxs = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));
-    ok('v3.2/v3.3/v3.4 关键索引存在',
-      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus'].every(n => idxs.has(n)),
+    ok('v3.2/v3.3/v3.4/v4.0 关键索引存在',
+      ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus', 'idx_students_phone', 'idx_students_idcard_nonempty', 'idx_dorms_class', 'idx_da_dorm_bed'].every(n => idxs.has(n)),
       [...idxs].join(','));
     const hasCampusCol = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map(r => r.name)).has('campus');
     ok('v3.4 dorms/supplies_catalog/books_catalog/inventory_log 均含 campus 列',

@@ -1,13 +1,13 @@
 'use strict';
-// 乐恩报到管理系统 v3.4.2 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
+// 乐恩办公系统 v4.0.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
 const http = require('node:http');
 const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 
-const VERSION = '3.4.2';
-const ASSET_VER = '36';
+const VERSION = '4.0.0';
+const ASSET_VER = '37';
 const ASSET_CACHE = new Map(); // path -> { mtimeMs, size, raw, gz, etag }
 const GZ_TYPES = new Set([
   'text/css',
@@ -270,7 +270,7 @@ const server = http.createServer(async (req, res) => {
         perms = pos ? parseJsonSafe(pos.perms, []) : [];
         if (!Array.isArray(perms)) perms = [];
         scope = pos ? parseJsonSafe(pos.scope, { type: 'all' }) : { type: 'all' };
-        if (!isPlainObject(scope) || (scope.type !== 'all' && scope.type !== 'classes')) scope = { type: 'all' };
+        if (!isPlainObject(scope) || !['all', 'classes', 'custom'].includes(scope.type)) scope = { type: 'all' };
         isSystem = !!(pos && pos.system);
         if (route.perm && !hasRoutePerm(perms, route.perm)) {
           const label = Array.isArray(route.perm) ? route.perm.join(' / ') : route.perm;
@@ -425,7 +425,7 @@ server.headersTimeout = 15_000;
 server.keepAliveTimeout = 5_000;
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[lenen] 乐恩报到管理系统 v${VERSION} 已启动: http://0.0.0.0:${PORT}  数据目录: ${DATA_DIR}`);
+  console.log(`[lenen] 乐恩办公系统 v${VERSION} 已启动: http://0.0.0.0:${PORT}  数据目录: ${DATA_DIR}`);
   const adminPending = q.one("SELECT must_change FROM users WHERE username='admin'");
   if (adminPending && adminPending.must_change) {
     console.log('[lenen] 默认校长账号 admin / change-me-on-first-login（首次登录后请立即改密码）');

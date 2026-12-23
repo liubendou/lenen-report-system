@@ -1,5 +1,5 @@
-// 宿舍建楼与单间维护弹窗（从 dorm.js 拆出）
-import { api, getCampusItems, invalidateMetaCache } from '../api.js';
+// 宿舍建楼与单间维护弹窗（从 dorm.js 拆出，v4.0 支持楼层分男女、专属/混合宿舍与自定义床铺名）
+import { api, getCampusItems, getClassItems, invalidateMetaCache } from '../api.js';
 import {
   el, btn, openDialog, toast, segControl, classCombo, runAction,
 } from '../ui.js';
@@ -8,15 +8,82 @@ import { celebrate } from '../fx.js';
 const QUICK_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中'];
 const BUILDER_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中', '不可用'];
 
+export function makeBedNames(beds, template = 'default') {
+  const n = Math.max(1, Math.min(20, Math.trunc(Number(beds) || 4)));
+  if (template === 'bunk') {
+    return Array.from({ length: n }, (_, i) => `${Math.floor(i / 2) + 1}${i % 2 === 0 ? '上' : '下'}`);
+  }
+  return Array.from({ length: n }, (_, i) => `${i + 1}号床`);
+}
+
+function isDefaultBedNames(arr) {
+  if (!Array.isArray(arr) || !arr.length) return true;
+  return arr.every((nm, i) => String(nm || '').trim() === `${i + 1}号床`);
+}
+
+function parseBedNamesInput(raw) {
+  return String(raw || '')
+    .split(/[,，、\s]+/)
+    .map(x => x.trim().slice(0, 20))
+    .filter(Boolean);
+}
+
 function buildCampusSelect(campusNames, defaultVal, disabled = false) {
   const opts = campusNames.map(nm => el('option', { value: nm, selected: nm === defaultVal }, nm));
   opts.push(el('option', { value: '', selected: defaultVal === '' }, '未归属校区'));
   return el('select', { class: 'select', 'aria-label': '归属校区', disabled }, ...opts);
 }
 
+function populateClassSelect(sel, classItems, campusVal, selectedId, extraName = '') {
+  const cp = String(campusVal || '').trim();
+  const filtered = (classItems || []).filter(c => {
+    const cCp = String(c.campus_name || c.campus || '').trim();
+    if (!cp) return true;
+    return cCp === cp;
+  });
+  const opts = [el('option', { value: '' }, '混合宿舍（本校区所有班级可用）')];
+  const seen = new Set();
+  for (const c of filtered) {
+    const cid = String(c.id);
+    seen.add(cid);
+    const cCp = String(c.campus_name || c.campus || '').trim();
+    const label = !cp && cCp ? `专属 · ${c.name}（${cCp}）` : `专属 · ${c.name}`;
+    opts.push(el('option', { value: cid, selected: cid === String(selectedId || '') }, label));
+  }
+  if (selectedId && !seen.has(String(selectedId))) {
+    opts.push(el('option', { value: String(selectedId), selected: true }, `专属 · ${extraName || ('班级 #' + selectedId)}`));
+  }
+  sel.replaceChildren(...opts);
+  sel.value = selectedId ? String(selectedId) : '';
+}
+
+function findFloorSex(floors, dorms, campusVal, building, floorNum, excludeDormId = null) {
+  const cp = String(campusVal || '').trim();
+  const bStr = String(building || '').trim();
+  const fl = Number(floorNum);
+  if (!bStr || !Number.isInteger(fl) || fl < 1) return null;
+  const peers = (dorms || []).filter(d => (
+    String(d.campus || '').trim() === cp
+    && String(d.building || '').trim() === bStr
+    && Number(d.floor) === fl
+    && (excludeDormId === null || Number(d.id) !== Number(excludeDormId))
+  ));
+  if (peers.length > 0) return { sex: peers[0].sex, peerCount: peers.length };
+  const row = (floors || []).find(x => (
+    String(x.campus || '').trim() === cp
+    && String(x.building || '').trim() === bStr
+    && Number(x.floor) === fl
+  ));
+  if (row && (excludeDormId === null)) return { sex: row.sex, peerCount: 0 };
+  return null;
+}
+
 /* ---- 单个新建 / 编辑宿舍 ---- */
-export async function openDormModal({ existing = null, activeBuilding = '', campus = '', onSaved, onDone } = {}) {
-  const campusItems = await getCampusItems().catch(() => []);
+export async function openDormModal({ existing = null, activeBuilding = '', campus = '', floors = [], dorms = [], onSaved, onDone } = {}) {
+  const [campusItems, classItems] = await Promise.all([
+    getCampusItems().catch(() => []),
+    getClassItems().catch(() => []),
+  ]);
   const campusNames = campusItems.map(c => c.name).filter(Boolean);
   if (existing && existing.campus && !campusNames.includes(existing.campus)) campusNames.push(existing.campus);
   if (!existing && campus && !campusNames.includes(campus)) campusNames.push(campus);
@@ -35,8 +102,47 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
     el('option', { value: '女', selected: existing && existing.sex === '女' }, '女')
   );
   const beds = el('input', { class: 'input num', type: 'number', min: '1', max: '20', value: existing ? existing.beds : '4' });
+  const clsSel = el('select', { class: 'select', 'aria-label': '宿舍归属' });
+  populateClassSelect(
+    clsSel,
+    classItems,
+    defaultCampus,
+    existing && existing.class_id ? existing.class_id : '',
+    existing ? (existing.class_name || '') : ''
+  );
+
+  const initBedNames = existing && Array.isArray(existing.bed_names) && !isDefaultBedNames(existing.bed_names)
+    ? existing.bed_names.join(', ')
+    : '';
+  const bedNamesInp = el('input', {
+    class: 'input',
+    value: initBedNames,
+    placeholder: '留空默认 1号床..N号床，或逗号分隔如 1上,1下,2上,2下',
+  });
+  const floorHint = el('div', { class: 'field-hint', hidden: true });
   const bad = el('input', { type: 'checkbox', checked: !!(existing && existing.bad) });
   const note = el('input', { class: 'input', value: existing ? (existing.note || '') : '', placeholder: '可选备注（如 厕所 / 水房 / 维修中）' });
+
+  const syncFloorHint = (autoPickSex = false) => {
+    const info = findFloorSex(floors, dorms, cpSel.value, b.value, f.value, existing ? existing.id : null);
+    if (info && info.sex) {
+      floorHint.hidden = false;
+      floorHint.className = 'field-hint text-warn';
+      floorHint.textContent = `该楼层当前为${info.sex}生层（同层性别须一致）`;
+      if (autoPickSex && !existing) sx.value = info.sex;
+    } else {
+      floorHint.hidden = true;
+      floorHint.textContent = '';
+    }
+  };
+
+  cpSel.addEventListener('change', () => {
+    populateClassSelect(clsSel, classItems, cpSel.value, '', '');
+    syncFloorHint(true);
+  });
+  b.addEventListener('input', () => syncFloorHint(false));
+  f.addEventListener('input', () => syncFloorHint(true));
+  syncFloorHint(!existing);
 
   openDialog({
     title: existing ? `编辑宿舍：${existing.building} ${existing.room}` : '单间补充宿舍',
@@ -54,6 +160,29 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
         el('div', { class: 'field' }, el('label', {}, '宿舍号'), r),
         el('div', { class: 'field' }, el('label', {}, '性别'), sx),
         el('div', { class: 'field' }, el('label', {}, '床位数'), beds)
+      ),
+      floorHint,
+      el('div', { class: 'field' },
+        el('label', {}, '宿舍归属'),
+        clsSel
+      ),
+      el('div', { class: 'field' },
+        el('div', { class: 'row-between', style: 'align-items:center' },
+          el('label', {}, '床铺名称（可选）'),
+          el('div', { class: 'row gap-1' },
+            btn('上下铺命名', {
+              size: 'sm', variant: 'ghost',
+              onClick: () => {
+                bedNamesInp.value = makeBedNames(beds.value, 'bunk').join(',');
+              },
+            }),
+            btn('恢复默认', {
+              size: 'sm', variant: 'ghost',
+              onClick: () => { bedNamesInp.value = ''; },
+            })
+          )
+        ),
+        bedNamesInp
       ),
       el('label', { class: 'check-label' }, bad, '标记为不可用（如厕所/水房/维修，禁止分宿）'),
       el('div', { class: 'row gap-1', style: 'align-items:center' },
@@ -76,6 +205,8 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
           if (!building) { toast('请填写楼栋', 'warn'); b.focus(); return false; }
           if (!room) { toast('请填写宿舍号', 'warn'); r.focus(); return false; }
           const nextCampus = lockedCampus ? String(existing.campus || '') : cpSel.value;
+          const bedCount = Number(beds.value);
+          const customNames = parseBedNamesInput(bedNamesInp.value);
           const ret = await runAction(event && event.currentTarget, () => api('/api/dorms/save', {
             id: existing ? existing.id : undefined,
             campus: nextCampus,
@@ -83,7 +214,9 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
             floor: Number(f.value),
             room,
             sex: sx.value,
-            beds: Number(beds.value),
+            beds: bedCount,
+            class_id: clsSel.value ? Number(clsSel.value) : null,
+            bed_names: customNames,
             bad: bad.checked,
             note: note.value.trim(),
           }), {
@@ -99,9 +232,12 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
   });
 }
 
-/* ---- 智能新建宿舍（楼号 + 楼层 + 男女 + 智能生成宿舍号 + 标不可用/厕所/跳过） ---- */
-export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', campus = '', onCreated, onSingleCreate } = {}) {
-  const campusItems = await getCampusItems().catch(() => []);
+/* ---- 智能新建宿舍（楼层独立分男女 + 默认床铺模板 + 专属/混合归属 + 标不可用/跳过） ---- */
+export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuilding = '', campus = '', onCreated, onSingleCreate } = {}) {
+  const [campusItems, classItems] = await Promise.all([
+    getCampusItems().catch(() => []),
+    getClassItems().catch(() => []),
+  ]);
   const campusNames = campusItems.map(c => c.name).filter(Boolean);
   if (campus && !campusNames.includes(campus)) campusNames.push(campus);
   const defaultCampus = campus || campusNames[0] || '';
@@ -116,8 +252,8 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
   const numEnd = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '999', value: '12' });
   const prefix = el('input', { class: 'input input-sm', value: '', placeholder: '可选前缀如 A' });
   const defSex = el('select', { class: 'select input-sm' },
-    el('option', { value: '男' }, '男生宿舍'),
-    el('option', { value: '女' }, '女生宿舍')
+    el('option', { value: '男' }, '男生层'),
+    el('option', { value: '女' }, '女生层')
   );
   const defBeds = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '20', value: '4' });
   const paritySel = el('select', { class: 'select input-sm' },
@@ -130,8 +266,25 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
     el('option', { value: 'fl3' }, '楼层+3位（1001..1012）'),
     el('option', { value: 'plain' }, '纯序号（1..12）')
   );
+  const bedTplSel = el('select', { class: 'select input-sm', 'aria-label': '默认床铺命名模板' },
+    el('option', { value: 'default' }, '默认（1号床..N号床）'),
+    el('option', { value: 'bunk' }, '上下铺（1上/1下/2上/2下…）')
+  );
+  const clsSel = el('select', { class: 'select input-sm', 'aria-label': '默认归属班级' });
+  populateClassSelect(clsSel, classItems, defaultCampus, '', '');
 
-  let brush = 'bad'; // bad | sex | skip | beds
+  // 每层楼独立男女映射：floor -> '男' | '女'
+  const floorSexMap = new Map();
+
+  function getFloorSex(fl) {
+    if (floorSexMap.has(fl)) return floorSexMap.get(fl);
+    const info = findFloorSex(floors, dorms, cpSel.value, bCombo.input.value, fl, null);
+    const sx = info && info.sex ? info.sex : defSex.value;
+    floorSexMap.set(fl, sx);
+    return sx;
+  }
+
+  let brush = 'bad'; // bad | skip | beds
   let activeReason = '厕所';
   const customReasonInp = el('input', { class: 'input input-sm', value: '厕所', placeholder: '自定义原因', style: 'width:110px' });
   customReasonInp.addEventListener('input', () => {
@@ -141,7 +294,7 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
 
   const reasonBar = el('div', { class: 'row gap-1', style: 'align-items:center' });
   const colBatchBar = el('div', { class: 'row gap-1', style: 'align-items:center' });
-  const previewWrap = el('div', { class: 'bgen-grid' });
+  const previewWrap = el('div', { class: 'stack-sm' });
   const meta = el('span', { class: 'muted num' }, '');
   let generated = []; // [{ building, floor, idx, room, sex, beds, bad, note, skip }]
 
@@ -161,7 +314,6 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
 
   const brushSeg = segControl([
     { value: 'bad', label: '标为不可用(厕所等)', tone: 'danger' },
-    { value: 'sex', label: '切换男/女' },
     { value: 'skip', label: '跳过不建', tone: 'warn' },
     { value: 'beds', label: '改单间床位' },
   ], brush, (v) => { brush = v; renderReasonChips(); }, 'seg-sm');
@@ -186,21 +338,21 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
     const n1 = Math.max(1, Math.trunc(Number(numStart.value) || 1));
     const n2 = Math.max(n1, Math.min(n1 + 199, Math.trunc(Number(numEnd.value) || n1)));
     const pre = prefix.value.trim();
-    const sx = defSex.value;
     const bd = Math.max(1, Math.min(20, Math.trunc(Number(defBeds.value) || 4)));
     const par = paritySel.value;
     const fmt = fmtSel.value;
     const prevMap = new Map(generated.map(x => [`${x.floor}#${x.idx}`, x]));
     const list = [];
     for (let fl = s; fl <= e; fl++) {
+      const flSex = getFloorSex(fl);
       for (let i = n1; i <= n2; i++) {
         if (par === 'odd' && i % 2 === 0) continue;
         if (par === 'even' && i % 2 === 1) continue;
         if (list.length >= 500) break;
         const old = prevMap.get(`${fl}#${i}`);
         const room = formatRoom(fl, i, pre, fmt, n2);
-        list.push(old ? { ...old, building: b, floor: fl, room } : {
-          building: b, floor: fl, idx: i, room, sex: sx, beds: bd, bad: false, note: '', skip: false,
+        list.push(old ? { ...old, building: b, floor: fl, room, sex: flSex } : {
+          building: b, floor: fl, idx: i, room, sex: flSex, beds: bd, bad: false, note: '', skip: false,
         });
       }
     }
@@ -208,10 +360,18 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
     renderGrid();
   }
 
-  function applyDefaultsToAll() {
+  function applyDefaultSexToAll() {
     const sx = defSex.value;
+    for (const x of generated) {
+      floorSexMap.set(x.floor, sx);
+      x.sex = sx;
+    }
+    renderGrid();
+  }
+
+  function applyDefaultBedsToAll() {
     const bd = Math.max(1, Math.min(20, Math.trunc(Number(defBeds.value) || 4)));
-    generated.forEach(x => { x.sex = sx; x.beds = bd; });
+    generated.forEach(x => { x.beds = bd; });
     renderGrid();
   }
 
@@ -221,11 +381,11 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
     const fN = active.filter(x => !x.bad && x.sex === '女').length;
     const bN = active.filter(x => x.bad).length;
     const skN = generated.length - active.length;
-    meta.textContent = `将创建 ${active.length} 间（男 ${mN} / 女 ${fN} / 不可用 ${bN}${skN ? ` · 跳过 ${skN}` : ''}）· 直接点击下方房间即可标注`;
+    meta.textContent = `将创建 ${active.length} 间（男 ${mN} / 女 ${fN} / 不可用 ${bN}${skN ? ` · 跳过 ${skN}` : ''}）· 楼层独立分男女，点下方房间可标注不可用/跳过/床位`;
 
-    const floors = [...new Set(generated.map(x => x.floor))];
+    const floorNums = [...new Set(generated.map(x => x.floor))].sort((a, b) => a - b);
     const idxs = [...new Set(generated.map(x => x.idx))];
-    if (floors.length > 1 && idxs.length <= 24) {
+    if (floorNums.length > 1 && idxs.length <= 24) {
       colBatchBar.hidden = false;
       colBatchBar.replaceChildren(
         el('span', { class: 'muted-sm' }, `整列全标「${activeReason}」（如每层固定厕所）：`),
@@ -255,48 +415,83 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
       colBatchBar.hidden = true;
     }
 
-    previewWrap.replaceChildren(...generated.map(it => {
-      const cls = it.skip
-        ? 'bgen-cell is-skip'
-        : (it.bad ? 'bgen-cell is-bad' : (it.sex === '男' ? 'bgen-cell is-m' : 'bgen-cell is-f'));
-      const subTxt = it.skip ? '跳过不建' : (it.bad ? `不可用·${it.note || '不可用'}` : `${it.sex}·${it.beds}床`);
-      return el('button', {
-        type: 'button',
-        class: cls,
-        onclick: () => {
-          if (brush === 'bad') {
-            it.skip = false;
-            if (it.bad && it.note === activeReason) { it.bad = false; it.note = ''; }
-            else { it.bad = true; it.note = activeReason; }
-          } else if (brush === 'sex') {
-            it.skip = false;
-            it.bad = false;
-            it.note = '';
-            it.sex = it.sex === '男' ? '女' : '男';
-          } else if (brush === 'skip') {
-            it.skip = !it.skip;
-            if (it.skip) { it.bad = false; it.note = ''; }
-          } else if (brush === 'beds') {
-            const cycle = [2, 4, 6, 8];
-            const next = cycle[(cycle.indexOf(it.beds) + 1) % cycle.length];
-            it.beds = next;
-            it.skip = false;
-            it.bad = false;
-          }
-          renderGrid();
-        },
-      }, el('strong', { class: 'num' }, it.room), el('div', { class: 'fs-xs', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, subTxt));
+    const byFloor = new Map();
+    for (const it of generated) {
+      if (!byFloor.has(it.floor)) byFloor.set(it.floor, []);
+      byFloor.get(it.floor).push(it);
+    }
+
+    previewWrap.replaceChildren(...floorNums.map(fl => {
+      const flSex = getFloorSex(fl);
+      const flItems = byFloor.get(fl) || [];
+      const existFloorInfo = findFloorSex(floors, dorms, cpSel.value, bCombo.input.value, fl, null);
+      const badgeCls = flSex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f';
+      const nextSex = flSex === '男' ? '女' : '男';
+
+      return el('div', { class: 'stack-sm', style: 'gap:6px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius)' },
+        el('div', { class: 'row-between gap-1', style: 'align-items:center' },
+          el('div', { class: 'row gap-1', style: 'align-items:center' },
+            el('strong', { class: 'num', style: 'font-size:var(--text-sm)' }, `${fl} 层`),
+            el('span', { class: badgeCls }, flSex === '男' ? '男生层' : '女生层'),
+            existFloorInfo && existFloorInfo.sex !== flSex
+              ? el('span', { class: 'fs-xs text-warn' }, `已有房间为${existFloorInfo.sex}生层，同层须一致`)
+              : null
+          ),
+          btn(`切换为${nextSex}生层`, {
+            size: 'sm',
+            variant: 'outline',
+            onClick: () => {
+              floorSexMap.set(fl, nextSex);
+              flItems.forEach(x => { x.sex = nextSex; });
+              renderGrid();
+            },
+          })
+        ),
+        el('div', { class: 'bgen-grid' }, ...flItems.map(it => {
+          const cls = it.skip
+            ? 'bgen-cell is-skip'
+            : (it.bad ? 'bgen-cell is-bad' : (it.sex === '男' ? 'bgen-cell is-m' : 'bgen-cell is-f'));
+          const subTxt = it.skip ? '跳过不建' : (it.bad ? `不可用·${it.note || '不可用'}` : `${it.sex}·${it.beds}床`);
+          return el('button', {
+            type: 'button',
+            class: cls,
+            onclick: () => {
+              if (brush === 'bad') {
+                it.skip = false;
+                if (it.bad && it.note === activeReason) { it.bad = false; it.note = ''; }
+                else { it.bad = true; it.note = activeReason; }
+              } else if (brush === 'skip') {
+                it.skip = !it.skip;
+                if (it.skip) { it.bad = false; it.note = ''; }
+              } else if (brush === 'beds') {
+                const cycle = [2, 4, 6, 8];
+                const next = cycle[(cycle.indexOf(it.beds) + 1) % cycle.length];
+                it.beds = next;
+                it.skip = false;
+                it.bad = false;
+              }
+              renderGrid();
+            },
+          }, el('strong', { class: 'num' }, it.room), el('div', { class: 'fs-xs', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, subTxt));
+        }))
+      );
     }));
   }
 
+  cpSel.addEventListener('change', () => {
+    populateClassSelect(clsSel, classItems, cpSel.value, '', '');
+    floorSexMap.clear();
+    rebuild();
+  });
   [bCombo.input, fStart, fEnd, numStart, numEnd, prefix].forEach(x => x.addEventListener('input', rebuild));
   [paritySel, fmtSel].forEach(x => x.addEventListener('change', rebuild));
-  [defSex, defBeds].forEach(x => x.addEventListener('change', applyDefaultsToAll));
+  defSex.addEventListener('change', applyDefaultSexToAll);
+  defBeds.addEventListener('change', applyDefaultBedsToAll);
   rebuild();
 
   openDialog({
-    title: '智能新建宿舍（批量生成 + 标不可用）',
-    description: '填好楼号、楼层、性别后自动生成宿舍号；点选下方房间即可将厕所/水房/维修房标为「不可用」或直接跳过',
+    title: '智能新建宿舍（楼层分男女 + 批量生成）',
+    description: '楼栋不再整体限性别，每层楼可独立设为男生层或女生层；点下方房间可标不可用（厕所/水房等）、跳过或改床位数',
     size: 'lg',
     content: el('div', { class: 'stack-sm' },
       el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;align-items:end' },
@@ -304,7 +499,7 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
         el('div', { class: 'field' }, el('label', {}, '楼号'), bCombo),
         el('div', { class: 'field' }, el('label', {}, '起始楼层'), fStart),
         el('div', { class: 'field' }, el('label', {}, '结束楼层'), fEnd),
-        el('div', { class: 'field' }, el('label', {}, '默认性别'), defSex),
+        el('div', { class: 'field' }, el('label', {}, '默认楼层性别'), defSex),
         el('div', { class: 'field' }, el('label', {}, '默认床位'), defBeds)
       ),
       el('div', { class: 'row gap-1', style: 'align-items:center' },
@@ -321,14 +516,17 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
         el('div', { class: 'field' }, el('label', {}, '编号规则'), paritySel),
         el('div', { class: 'field' }, el('label', {}, '格式样式'), fmtSel)
       ),
+      el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:end' },
+        el('div', { class: 'field' }, el('label', {}, '默认床铺命名模板'), bedTplSel),
+        el('div', { class: 'field' }, el('label', {}, '默认归属班级'), clsSel)
+      ),
       el('div', { class: 'row-between gap-1' },
         brushSeg,
         btn('重置标注', {
           size: 'sm', variant: 'ghost', className: 'btn-reset',
           onClick: () => {
-            const sx = defSex.value;
             const bd = Math.max(1, Math.min(20, Math.trunc(Number(defBeds.value) || 4)));
-            generated.forEach(x => { x.bad = false; x.note = ''; x.skip = false; x.sex = sx; x.beds = bd; });
+            generated.forEach(x => { x.bad = false; x.note = ''; x.skip = false; x.beds = bd; x.sex = getFloorSex(x.floor); });
             renderGrid();
           },
         })
@@ -349,13 +547,33 @@ export async function openSmartDormBuilder({ dorms = [], activeBuilding = '', ca
           const selectedCampus = cpSel.value;
           const building = bCombo.input.value.trim();
           if (!building) { toast('请填写楼号', 'warn'); bCombo.input.focus(); return false; }
-          const toCreate = generated.filter(x => !x.skip).map(({ building: bName, floor, room, sex, beds, bad, note }) => ({
-            campus: selectedCampus, building: bName, floor, room, sex, beds, bad, note,
-          }));
-          if (!toCreate.length) { toast('没有可创建的宿舍（全部被跳过）', 'warn'); return false; }
+          const activeList = generated.filter(x => !x.skip);
+          if (!activeList.length) { toast('没有可创建的宿舍（全部被跳过）', 'warn'); return false; }
+          const tpl = bedTplSel.value;
+          const defClassId = clsSel.value ? Number(clsSel.value) : null;
+          const floorSexes = {};
+          const toCreate = activeList.map(({ building: bName, floor, room, beds, bad, note }) => {
+            const flSex = getFloorSex(floor);
+            floorSexes[String(floor)] = flSex;
+            return {
+              campus: selectedCampus,
+              building: bName,
+              floor,
+              room,
+              sex: flSex,
+              beds,
+              bad,
+              note,
+              class_id: defClassId,
+              bed_names: tpl === 'bunk' ? makeBedNames(beds, 'bunk') : [],
+            };
+          });
           const badN = toCreate.filter(x => x.bad).length;
           const r = await runAction(event && event.currentTarget, () => api('/api/dorms/batch-create', {
-            campus: selectedCampus, rooms: toCreate, skip_existing: true,
+            campus: selectedCampus,
+            floor_sexes: floorSexes,
+            rooms: toCreate,
+            skip_existing: true,
           }), {
             okMsg: (ret) => `已创建 ${ret.created} 间宿舍${badN ? `（含不可用 ${badN} 间）` : ''}${ret.skipped ? `，跳过已存在 ${ret.skipped} 间` : ''}`,
           });

@@ -1,5 +1,5 @@
 // 成绩管理（多科目宽表导入 + 统计条 + 总分视图 + 手动补录）与可视化 3 步学生导入向导
-import { api, state, has, downloadFile, downloadCsvRows, readFileB64, getClasses, getCampuses, navigate, onDataChange } from '../api.js';
+import { api, state, has, downloadFile, downloadCsvRows, readFileB64, getClasses, getCampuses, getHashParams, navigate, onDataChange } from '../api.js';
 import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl, classCombo, runAction } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { celebrate } from '../fx.js';
@@ -34,13 +34,41 @@ function colSelect(headers, autoIdx, allowNone = false) {
   );
 }
 
-/* ---- 学生批量导入：可视化 3 步向导 ---- */
+/* ---- 学生批量导入：可视化 3 步向导（支持整体批量 / 单班锁定双模式 + 无身份证预建档） ---- */
 export async function importStudents(m) {
+  const hp = getHashParams();
+  const lockedCampusInit = hp.get('campus') || '';
+  const lockedClassInit = hp.get('class_name') || '';
+  let singleClassMode = hp.get('lock') === '1' && Boolean(lockedClassInit);
+  let curStep = 1;
+
+  const modeBanner = el('div');
   const stepBar = el('div', { class: 'stepper' });
   const stage = el('section', { class: 'panel stack' });
   let chosen = null; // { name, size, b64, preview }
 
+  function renderModeBanner() {
+    if (!singleClassMode) {
+      modeBanner.replaceChildren();
+      return;
+    }
+    modeBanner.replaceChildren(el('div', { class: 'notice', 'data-tone': 'info' },
+      el('div', { class: 'row-between', style: 'gap:10px;flex-wrap:wrap' },
+        el('strong', {}, `当前正在向「${lockedCampusInit ? lockedCampusInit + ' · ' : ''}${lockedClassInit}」直接导入学员，Excel 无需填班级/校区列`),
+        btn('切换为整体批量导入', {
+          size: 'sm', variant: 'outline',
+          onClick: () => {
+            singleClassMode = false;
+            renderModeBanner();
+            if (curStep === 2 && chosen) showStep2();
+          },
+        })
+      )
+    ));
+  }
+
   function renderStep(n) {
+    curStep = n;
     stepBar.replaceChildren(
       ...['上传表格文件', '列映射与预校验', '导入结果'].map((t, i) =>
         el('div', { class: `step-btn ${i + 1 === n ? 'is-active' : (i + 1 < n ? 'is-done' : '')}` },
@@ -78,13 +106,22 @@ export async function importStudents(m) {
     renderStep(2);
     const { headers, sampleRows, totalRows, autoMap } = chosen.preview;
     const [knownClasses, knownCampuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
-    const sId = colSelect(headers, autoMap.idcard, false);
-    const sName = colSelect(headers, autoMap.name, false);
-    const sPhone = colSelect(headers, autoMap.phone, true);
+    const sId = colSelect(headers, autoMap.idcard ?? -1, true);
+    const sName = colSelect(headers, autoMap.name ?? -1, false);
+    const sSex = colSelect(headers, autoMap.sex ?? -1, true);
+    const sPhone = colSelect(headers, autoMap.phone ?? -1, true);
+    const sContact2Name = colSelect(headers, autoMap.contact2_name ?? -1, true);
+    const sContact2Phone = colSelect(headers, autoMap.contact2_phone ?? -1, true);
+    const sMajor = colSelect(headers, autoMap.major ?? -1, true);
+    const sSignupAt = colSelect(headers, autoMap.signup_at ?? -1, true);
     const sCampus = colSelect(headers, autoMap.campus ?? -1, true);
-    const sCls = colSelect(headers, autoMap.class_name, true);
-    const defCampus = classCombo('', knownCampuses, '可选：统一默认校区（表格未填时生效）', 'input input-sm');
-    const defCls = classCombo('', knownClasses, '可选：统一默认班级（表格未填时生效）', 'input input-sm');
+    const sCls = colSelect(headers, autoMap.class_name ?? -1, true);
+    const defCampus = classCombo(singleClassMode ? lockedCampusInit : '', knownCampuses, '可选：统一默认校区（表格未填时生效）', 'input input-sm');
+    const defCls = classCombo(singleClassMode ? lockedClassInit : '', knownClasses, '可选：统一默认班级（表格未填时生效）', 'input input-sm');
+    if (singleClassMode) {
+      defCampus.input.disabled = true;
+      defCls.input.disabled = true;
+    }
     const dupSel = el('select', { class: 'select select-sm' },
       el('option', { value: 'skip' }, '重复身份证：跳过并提示'),
       el('option', { value: 'update' }, '重复身份证：更新手机、校区和班级')
@@ -92,20 +129,30 @@ export async function importStudents(m) {
     const dryBox = el('div');
 
     const getMap = () => ({
-      idcard: Number(sId.value), name: Number(sName.value),
-      phone: Number(sPhone.value), campus: Number(sCampus.value), class_name: Number(sCls.value),
+      idcard: Number(sId.value), name: Number(sName.value), sex: Number(sSex.value),
+      phone: Number(sPhone.value),
+      contact2_name: Number(sContact2Name.value),
+      contact2_phone: Number(sContact2Phone.value),
+      major: Number(sMajor.value),
+      signup_at: Number(sSignupAt.value),
+      campus: Number(sCampus.value), class_name: Number(sCls.value),
     });
 
     async function run(dryRun, btnEl) {
       const mp = getMap();
-      if (mp.idcard < 0 || mp.name < 0) { toast('请先指定「身份证号」和「姓名」列', 'warn'); return; }
+      if (mp.name < 0 || (mp.idcard < 0 && mp.phone < 0)) {
+        toast('请先指定「姓名」列，且「身份证号」或「手机号」至少映射一列', 'warn');
+        return;
+      }
       dryBox.replaceChildren(el('p', { class: 'muted' }, dryRun ? '正在预校验全部数据行…' : '正在正式写入数据库…'));
-      const r = await runAction(btnEl, () => api('/api/students/import', {
+      const payload = {
         filename: chosen.name, b64: chosen.b64, map: mp,
-        default_campus: defCampus.input.value.trim(),
-        default_class: defCls.input.value.trim(),
+        default_campus: singleClassMode ? lockedCampusInit : defCampus.input.value.trim(),
+        default_class: singleClassMode ? lockedClassInit : defCls.input.value.trim(),
         dup_mode: dupSel.value, dry_run: dryRun,
-      }));
+      };
+      if (singleClassMode) payload.force_class = true;
+      const r = await runAction(btnEl, () => api('/api/students/import', payload));
       if (r === undefined) {
         dryBox.replaceChildren(el('div', { class: 'text-danger' }, '操作失败，请重试'));
         return;
@@ -131,17 +178,23 @@ export async function importStudents(m) {
         el('div', {}, el('strong', {}, `${chosen.name}`), el('span', { class: 'muted num', style: 'margin-left:8px' }, `共 ${totalRows} 行 · ${headers.length} 列`)),
         btn('重选文件', { size: 'sm', variant: 'outline', onClick: showStep1 })
       ),
+      el('div', { class: 'muted-sm' }, '身份证号或手机号至少映射一列；无身份证时需同时有姓名、性别和手机号'),
       el('div', { class: 'grid-3' },
-        el('div', { class: 'field' }, el('label', {}, '身份证号列（必填）'), sId),
         el('div', { class: 'field' }, el('label', {}, '姓名列（必填）'), sName),
-        el('div', { class: 'field' }, el('label', {}, '手机号列（可选）'), sPhone),
+        el('div', { class: 'field' }, el('label', {}, '身份证号列（与手机至少选一）'), sId),
+        el('div', { class: 'field' }, el('label', {}, '手机号列（与身份证至少选一）'), sPhone),
+        el('div', { class: 'field' }, el('label', {}, '性别列（无身份证时必填）'), sSex),
+        el('div', { class: 'field' }, el('label', {}, '第二联系人姓名列（可选）'), sContact2Name),
+        el('div', { class: 'field' }, el('label', {}, '第二联系人电话列（可选）'), sContact2Phone),
+        el('div', { class: 'field' }, el('label', {}, '报考专业列（可选）'), sMajor),
+        el('div', { class: 'field' }, el('label', {}, '报名时间列（可选）'), sSignupAt),
         el('div', { class: 'field' }, el('label', {}, '校区列（可选）'), sCampus),
         el('div', { class: 'field' }, el('label', {}, '班级列（可选）'), sCls),
         el('div', { class: 'field' }, el('label', {}, '重复处理策略'), dupSel)
       ),
       el('div', { class: 'grid-2', style: 'gap:10px;padding:12px;border-radius:var(--radius);background:var(--muted)' },
-        el('div', { class: 'field' }, el('label', {}, '导入时统一分配校区（可选，导入后也可分）'), defCampus),
-        el('div', { class: 'field' }, el('label', {}, '导入时统一分配班级（可选，导入后也可分）'), defCls)
+        el('div', { class: 'field' }, el('label', {}, singleClassMode ? '单班模式已锁定校区' : '导入时统一分配校区（可选，导入后也可分）'), defCampus),
+        el('div', { class: 'field' }, el('label', {}, singleClassMode ? '单班模式已锁定班级' : '导入时统一分配班级（可选，导入后也可分）'), defCls)
       ),
       el('div', {}, el('div', { class: 'muted', style: 'margin-bottom:6px' }, '前 6 行数据预览'), previewTable(headers, sampleRows)),
       el('div', { class: 'row', style: 'gap:8px' },
@@ -215,10 +268,12 @@ export async function importStudents(m) {
 
   const tplBtn = el('a', { href: '/api/students/template', class: 'btn', 'data-variant': 'outline', style: 'text-decoration:none' }, '下载 Excel 模板');
   m.append(
-    pageHeader('学生批量导入', '三步可视化向导：自动识别表头、下拉映射列、导入前预校验、支持更新已有记录与导出错误行', tplBtn),
+    pageHeader('学生批量导入', '三步可视化向导：支持单班锁定与整体批量双模式、无身份证预建档、列映射预校验与导出错误行', tplBtn),
+    modeBanner,
     stepBar,
     stage
   );
+  renderModeBanner();
   showStep1();
 }
 
