@@ -40,7 +40,7 @@ export async function checkin(m) {
     class: 'input scan-input',
     type: 'search',
     value: hp.get('q') || '',
-    placeholder: '刷身份证、或输入报到号 / 院校 / 手机号 / 姓名搜索报到…',
+    placeholder: '刷身份证、或输入报到号 / 水卡号 / 院校 / 手机号 / 姓名搜索报到…',
     'aria-label': '刷身份证或搜索学生',
     autocomplete: 'off',
     maxlength: 60,
@@ -433,6 +433,7 @@ export async function checkin(m) {
       ...(has('dorm.assign') ? [{ key: 'dorm', label: '秒分宿舍', done: () => !!detail.dorm }] : []),
       ...(has(['classroom.assign', 'classroom.view']) ? [{ key: 'seat', label: '教室选座', done: () => Boolean(detail.seat && detail.seat.seat_id) }] : []),
       ...(has('supply.record') ? [{ key: 'supplies', label: '领物资', done: () => (detail.supplies || []).some(x => x.status === '已领') }] : []),
+      ...(has(['watercard.issue', 'watercard.manage']) ? [{ key: 'watercard', label: '登记水卡', done: () => Boolean((detail.water_card && detail.water_card.card_no) || detail.student.water_card_no) }] : []),
       ...(has('book.give') ? [{ key: 'books', label: '发教材', done: () => (detail.books || []).some(x => x.count > 0) }] : []),
       { key: 'sms', label: '通知短信', done: () => smsNotified },
     ];
@@ -525,12 +526,14 @@ export async function checkin(m) {
 
     function refreshHeadBadges() {
       const seatTxt = seatLabel(detail.seat) || seatLabel(detail.student);
+      const wcNo = (detail.water_card && detail.water_card.card_no) || detail.student.water_card_no || '';
       headBadges.replaceChildren(...[
         pill(detail.student.status, statusTone(detail.student.status)),
         detail.student.has_idcard === false ? pill('未采身份证', 'warn') : null,
         pill(detail.fee_ok ? '必缴已齐' : '缴费未齐', detail.fee_ok ? 'ok' : 'warn'),
         detail.dorm ? pill(dormFullLabel(detail.dorm), 'info') : pill('未分宿', 'neutral'),
         seatTxt ? pill(seatTxt, 'info') : pill('未排座', 'neutral'),
+        wcNo ? pill(`水卡 ${wcNo}`, 'ok') : pill('未绑水卡', 'neutral'),
       ].filter(Boolean));
       renderFeeBanner();
     }
@@ -961,10 +964,10 @@ export async function checkin(m) {
             )
           )
         ));
-      } else if (key === 'dorm' || key === 'supplies' || key === 'books') {
+      } else if (key === 'dorm' || key === 'supplies' || key === 'watercard' || key === 'books') {
         const campusItems = await getCampusItems().catch(() => []);
         if (campusItems.length > 0 && !String(stu.campus || '').trim()) {
-          const stepLabel = key === 'dorm' ? '分宿舍' : (key === 'supplies' ? '领物资' : '发教材');
+          const stepLabel = key === 'dorm' ? '分宿舍' : (key === 'supplies' ? '领物资' : (key === 'watercard' ? '登记水卡' : '发教材'));
           const cpSel = el('select', { class: 'select', 'aria-label': '选择所属校区' },
             el('option', { value: '' }, '请选择所属校区…'),
             ...campusItems.map(cp => el('option', { value: cp.name }, cp.name))
@@ -1260,6 +1263,166 @@ export async function checkin(m) {
               )
             )
           ));
+        } else if (key === 'watercard') {
+          const curCard = (detail.water_card && detail.water_card.card_no)
+            ? detail.water_card
+            : (stu.water_card_no ? { id: stu.water_card_id, card_no: stu.water_card_no, status: 'issued' } : null);
+          if (!curCard && isGateLocked('watercard')) {
+            stepBody.replaceChildren(renderFeeGateLock('登记水卡', '登记水卡'));
+            return;
+          }
+          const prevIdx = steps.findIndex(x => x.key === 'watercard') - 1;
+          const canIssueWc = has(['watercard.issue', 'watercard.manage']);
+          if (curCard) {
+            const openReplaceDlg = () => {
+              const newInp = el('input', {
+                class: 'input reader-input num',
+                placeholder: '请将新水卡贴近 ID 读卡器自动刷入，或手输新卡号',
+                maxlength: 40,
+              });
+              const noteInp = el('input', { class: 'input input-sm', placeholder: '备注（如挂失补卡原因，可选）' });
+              const submitReplace = async (targetBtn) => {
+                const nextNo = newInp.value.trim();
+                if (!nextNo) { toast('请刷入或输入新水卡号', 'warn'); newInp.focus(); return false; }
+                const r = await runAction(targetBtn, () => api('/api/watercards/status', {
+                  card_id: curCard.id,
+                  action: 'replace',
+                  new_card_no: nextNo,
+                  note: noteInp.value.trim() || '报到现场挂失补卡',
+                }), {
+                  okMsg: `已补换为水卡 ${nextNo}`,
+                  onDone: async () => {
+                    sfx('ok');
+                    await refreshDetail();
+                    loadList(false, true);
+                    switchStep('watercard');
+                  },
+                });
+                if (r === undefined) return false;
+                return true;
+              };
+              const dlgRef = openDialog({
+                title: `挂失补卡（原卡：${curCard.card_no}）`,
+                description: '保存后原水卡自动标记为挂失并释放，新水卡（未入库将自动建卡）绑定给当前学员',
+                content: el('div', { class: 'stack-sm' },
+                  el('div', { class: 'field' }, el('label', {}, '新水卡号（ID 读卡器直刷）'), newInp),
+                  el('div', { class: 'field' }, el('label', {}, '备注'), noteInp)
+                ),
+                actions: [
+                  { label: '取消', variant: 'outline' },
+                  {
+                    label: '确认补卡', variant: 'primary', iconName: 'check',
+                    onClick: async ({ event }) => submitReplace(event && event.currentTarget),
+                  },
+                ],
+              });
+              newInp.addEventListener('keydown', async (ev) => {
+                if (ev.key === 'Enter') {
+                  ev.preventDefault();
+                  const ok = await submitReplace(null);
+                  if (ok && dlgRef && dlgRef.close) dlgRef.close();
+                }
+              });
+              setTimeout(() => newInp.focus(), 40);
+            };
+            stepBody.replaceChildren(el('div', { class: 'stack' },
+              el('div', { class: 'row-between', style: 'padding:14px 16px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius);flex-wrap:wrap;gap:10px' },
+                el('div', { class: 'row gap-2' },
+                  icon('radio', 18),
+                  el('strong', {}, '已绑定水卡：'),
+                  el('span', { class: 'wc-badge is-issued num' }, curCard.card_no)
+                ),
+                canIssueWc ? el('div', { class: 'row gap-2' },
+                  btn('挂失补卡', { size: 'sm', variant: 'outline', iconName: 'rotate-ccw', onClick: openReplaceDlg }),
+                  btn('退卡回库', {
+                    size: 'sm', variant: 'destructive-outline',
+                    onClick: async (e) => {
+                      const target = e && e.currentTarget;
+                      const ok = await askConfirm('确认退卡回库？', `将 ${stu.name} 的水卡「${curCard.card_no}」解绑并退回空闲水卡库。`, { danger: true, ok: '确认退卡' });
+                      if (!ok) return;
+                      await runAction(target, () => api('/api/watercards/return', {
+                        card_id: curCard.id,
+                        student_id: stu.id,
+                        note: '报到工作台退卡',
+                      }), {
+                        okMsg: '已退卡回库',
+                        onDone: async () => {
+                          await refreshDetail();
+                          loadList(false, true);
+                          switchStep('watercard');
+                        },
+                      });
+                    },
+                  })
+                ) : null
+              ),
+              el('div', { class: 'row-between' },
+                prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
+                nextStepKey() ? btn('下一步', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+              )
+            ));
+            return;
+          }
+          const cardInp = el('input', {
+            class: 'input reader-input num',
+            placeholder: '将水卡贴近 ID 读卡器自动刷入，或手动输入水卡号回车',
+            maxlength: 40,
+            autocomplete: 'off',
+            'aria-label': '水卡号读卡器输入',
+          });
+          const doIssue = (btnEl) => runAction(btnEl, async () => {
+            const cno = cardInp.value.trim();
+            if (!cno) throw new Error('请刷入或输入水卡号');
+            try {
+              return await api('/api/watercards/issue', {
+                student_id: stu.id,
+                card_no: cno,
+                ...overridePayload('watercard'),
+              });
+            } catch (err) {
+              sfx('err');
+              throw err;
+            }
+          }, {
+            onDone: async (r) => {
+              if (!r) return;
+              sfx('ok');
+              toast(`已绑定水卡 ${r.card && r.card.card_no ? r.card.card_no : cardInp.value.trim()}${r.auto_created ? '（已自动入库）' : ''}`, 'ok');
+              await refreshDetail();
+              loadList(false, true);
+              advanceOrFinish();
+            },
+          });
+          const bindBtn = btn('确认绑定水卡', {
+            iconName: 'check',
+            onClick: (e) => doIssue(e.currentTarget),
+          });
+          cardInp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              doIssue(bindBtn);
+            }
+          });
+          stepBody.replaceChildren(...[el('div', { class: 'stack' },
+            stepOverride.watercard ? el('div', { class: 'notice', 'data-tone': 'warn' },
+              el('div', { class: 'row-between' },
+                el('span', {}, `已启用未缴特批放行（原因：${stepOverride.watercard}）`),
+                btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.watercard; switchStep('watercard'); } })
+              )
+            ) : null,
+            el('div', { class: 'stack-sm' },
+              el('div', { class: 'row gap-1 muted-sm' },
+                icon('radio', 15),
+                el('span', {}, 'ID 读卡器已就绪：将水卡贴近读卡器自动刷入，或手动输入卡号后按回车（未入库新卡将自动入库到当前校区）')
+              ),
+              el('div', { class: 'row gap-2' }, cardInp, bindBtn)
+            ),
+            el('div', { class: 'row-between' },
+              prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
+              nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
+            )
+          )].filter(Boolean));
+          setTimeout(() => cardInp.focus(), 30);
         } else if (key === 'books') {
           if (isGateLocked('books')) {
             stepBody.replaceChildren(renderFeeGateLock('领教材', '领取教材'));
@@ -1677,7 +1840,7 @@ export async function checkin(m) {
   });
 
   onKeyHandler = (e) => {
-    if (e.altKey && activeWizard && e.key >= '1' && e.key <= '7') {
+    if (e.altKey && activeWizard && e.key >= '1' && e.key <= '8') {
       e.preventDefault();
       activeWizard.switchByIndex(Number(e.key) - 1);
     } else if (e.key === 'Escape' && !workbench.hidden && !document.querySelector('dialog[open]') && !document.querySelector('.drawer-host.on')) {
@@ -1687,7 +1850,7 @@ export async function checkin(m) {
   document.addEventListener('keydown', onKeyHandler);
 
   m.append(
-    pageHeader('报到接待大厅', '1 屏走完「建档拍照 → 缴费 → 分宿床位 → 教室选座 → 领物资 → 发教材 → 通知短信」，按账号权限自动裁剪', [
+    pageHeader('报到接待大厅', '1 屏走完「建档拍照 → 缴费 → 分宿床位 → 教室选座 → 领物资 → 登记水卡 → 发教材 → 通知短信」，按账号权限自动裁剪', [
       liveBtn,
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),
@@ -1705,7 +1868,7 @@ export async function checkin(m) {
       workbench,
       el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
-          el('div', {}, el('h2', { class: 'panel-title' }, '报到接待列表'), el('p', { class: 'panel-sub' }, '支持 Alt+1~7 切换步骤，支持「姓名 18位身份证」格式直接刷卡')),
+          el('div', {}, el('h2', { class: 'panel-title' }, '报到接待列表'), el('p', { class: 'panel-sub' }, '支持 Alt+1~8 切换步骤，支持「姓名 18位身份证」格式直接刷卡')),
           btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) })
         ),
         listWrap,

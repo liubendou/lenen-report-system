@@ -69,6 +69,7 @@ function buildReceiptNode(detail) {
   const seatCls = (seatObj && seatObj.classroom_name) || s.classroom_name || '';
   const seatNo = (seatObj && seatObj.seat_no) || s.seat_no || '';
   const seatTxt = seatObj || seatNo ? `${seatCls ? seatCls + ' · ' : ''}${seatNo ? `${seatNo}号座` : '已分配'}` : '';
+  const wcNo = (detail.water_card && detail.water_card.card_no) || s.water_card_no || '';
   const supTxt = (detail.supplies || []).filter(x => x.status === '已领').map(x => x.name).join('、') || '暂无';
   const bookTxt = (detail.books || []).filter(x => x.count > 0).map(x => `${x.name}×${x.count}`).join('、') || '暂无';
 
@@ -90,6 +91,7 @@ function buildReceiptNode(detail) {
       row('身份证号', s.idcard_mask || ''),
       row('分配宿舍', dormTxt),
       seatTxt ? row('教室座位', seatTxt) : null,
+      wcNo ? row('水卡编号', wcNo) : null,
       row('缴费状态', `${detail.fee_ok ? '必缴已齐' : '未齐'}（实缴 ${fmtMoney(paidSum)}）`),
       row('报到时间', fmtDT(s.checkin_at) || '未报到'),
       row('经办人', s.checkin_by_name || (state.me && state.me.name) || '—')
@@ -383,7 +385,7 @@ export function printCampRoster(data) {
     heads = [
       '报到号', '座位号', '课型', '姓名', '性别', '民族', '学校', '年级', '专业',
       '报名费', '住宿费', '书费', '学费', '押金', '健康状况', '报到时间',
-      '收据/签到', '学生电话', '家长电话', '教室', '宿舍床位', '离校时间', '公物押金退还',
+      '收据/签到', '学生电话', '家长电话', '教室', '宿舍床位', '水卡号', '离校时间', '公物押金退还',
       '扣款', '退宿经办人/备注',
     ];
     matrix = rows.map(r => {
@@ -415,6 +417,7 @@ export function printCampRoster(data) {
         r.contact2_phone || r.parent_phone || '',
         r.classroom_name || '',
         r.dorm_label || r.dorm_snapshot || '',
+        r.water_card_no || '',
         r.depart_at || '',
         r.refund !== undefined && r.refund !== null && r.refund !== '' ? fmtMoney(r.refund) : '',
         deductVal > 0 ? fmtMoney(deductVal) : '',

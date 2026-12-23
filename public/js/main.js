@@ -17,7 +17,7 @@ import { checkin } from './pages/checkin.js';
 import { fees } from './pages/fees.js';
 import { dorm } from './pages/dorm.js';
 import { classrooms } from './pages/classrooms.js';
-import { supplies, books } from './pages/supplies_books.js';
+import { inventoryHub } from './pages/inventory_office_water.js';
 import { attendance, leaves } from './pages/attendance_leaves.js';
 import { scores, importStudents } from './pages/scores_import.js';
 import { departure } from './pages/departure.js';
@@ -40,8 +40,7 @@ const NAV_GROUPS = [
     items: [
       { key: 'dorm', label: '宿舍楼控', perm: ['dorm.view', 'dorm.assign', 'dorm.manage'], ico: 'bed-double', fn: dorm },
       { key: 'classrooms', label: '教室座位', perm: ['classroom.view', 'classroom.manage', 'classroom.assign'], ico: 'grid', fn: classrooms },
-      { key: 'supplies', label: '宿舍物资', perm: 'student.view', ico: 'package', fn: supplies },
-      { key: 'books', label: '教材发书', perm: 'student.view', ico: 'book-open', fn: books },
+      { key: 'inventory', label: '库管中心', perm: ['student.view', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue'], ico: 'package', fn: inventoryHub },
       { key: 'fees', label: '缴费财务', perm: 'fee.record', ico: 'wallet', fn: fees },
     ],
   },
@@ -241,6 +240,7 @@ function buildQuickActions() {
   if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏考勤打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
   if (has(['dorm.view', 'dorm.assign', 'dorm.manage'])) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
   if (has(['classroom.view', 'classroom.manage', 'classroom.assign'])) list.push({ ico: 'grid', label: '打开教室影院式选座', keywords: 'jiaoshi zuowei classroom seat', hint: '排座选座', run: () => navigate('#classrooms') });
+  if (has(['student.view', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue'])) list.push({ ico: 'package', label: '打开库管中心（办公借还 / 水卡库）', keywords: 'kuguan office watercard shuika wuzi jiaocai', hint: '物资/水卡', run: () => navigate('#inventory') });
   if (has('admin.positions')) list.push({ ico: 'shield-check', label: '管理角色权限与数据范围', keywords: 'juese quanxian role perm position', run: () => navigate('#positions') });
   if (has('report.view')) list.push({ ico: 'receipt', label: '查看收银日结对账', keywords: 'reconcile duizhang fee', run: () => navigate('#reports', { tab: 'reconcile' }) });
   list.push({
@@ -476,8 +476,17 @@ async function route() {
   if (state.me.must_change) { openChangePW(true); return; }
 
   const rawHash = location.hash || '#dash';
-  const k = rawHash.slice(1).split('?')[0] || 'dash';
+  let k = rawHash.slice(1).split('?')[0] || 'dash';
   if (k === 'pw') { openChangePW(false); return; }
+
+  // 兼容历史 #supplies / #books 路由 → 无缝挂载统一库管中心对应页签
+  if (k === 'supplies' || k === 'books') {
+    const qsPart = rawHash.includes('?') ? rawHash.slice(rawHash.indexOf('?') + 1) : '';
+    const sp = new URLSearchParams(qsPart);
+    if (!sp.get('tab')) sp.set('tab', k);
+    history.replaceState(null, '', `#inventory?${sp.toString()}`);
+    k = 'inventory';
+  }
 
   const def = ALL_NAV.find(n => n.key === k);
   if (!def) { navigate('#dash'); return; }

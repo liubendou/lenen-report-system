@@ -1934,6 +1934,85 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   white-space: nowrap;
 }
 
+/* ==================== 11.8 v4.3 统一库管中心 / 办公借还 / 水卡读卡器 ==================== */
+
+/* 统一库管中心顶部页签栏 */
+.inv-hub-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px 14px; flex-wrap: wrap;
+  padding: 12px 16px; border-radius: calc(var(--radius) + 2px);
+  border: 1px solid var(--border); background: var(--card);
+  box-shadow: var(--shadow-xs);
+}
+
+/* 办公物资当前在借清单与卡片 */
+.office-loan-bar {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px; border-radius: var(--radius);
+  border: 1px solid var(--tone-warn-bd); border-left: 3px solid var(--tone-warn);
+  background: var(--tone-warn-bg); color: var(--foreground);
+}
+.office-loan-grid {
+  display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+}
+.office-loan-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 11px 13px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--card); color: var(--foreground);
+  box-shadow: var(--shadow-xs); min-width: 0;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+.office-loan-card:hover { border-color: var(--card-hover-border); box-shadow: var(--shadow-sm); }
+
+/* 水卡库与 ID 读卡器采集框 */
+.reader-input {
+  min-height: 46px; width: 100%; max-width: 440px;
+  padding: 8px 14px; border-radius: var(--radius);
+  border: 1.5px solid var(--input); background-color: var(--card); color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1rem; font-weight: 600; letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+.reader-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--primary), 0 0 14px var(--focus-ring);
+}
+.reader-chip-list {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+}
+.reader-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--tone-info-bd); background: var(--tone-info-bg); color: var(--tone-info);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-xs); font-weight: 600; line-height: 1.35;
+  font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+}
+.reader-chip:hover {
+  border-color: var(--tone-danger-bd); background: var(--tone-danger-bg); color: var(--tone-danger);
+}
+.reader-chip:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+.wc-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: var(--text-xs); font-weight: 500; line-height: 1.35;
+  border: 1px solid transparent; white-space: nowrap; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.wc-badge::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; flex-shrink: 0;
+}
+.wc-badge.is-idle { color: var(--tone-ok); background: var(--tone-ok-bg); border-color: var(--tone-ok-bd); }
+.wc-badge.is-issued { color: var(--tone-info); background: var(--tone-info-bg); border-color: var(--tone-info-bd); font-weight: 600; }
+.wc-badge.is-lost { color: var(--tone-danger); background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); font-weight: 600; }
+.wc-badge.is-damaged { color: var(--tone-warn); background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); font-weight: 600; }
+
 /* ==================== 12. 响应式断点 ==================== */
 @media (max-width: 1024px) {
   .app-sidebar {

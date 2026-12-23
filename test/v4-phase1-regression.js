@@ -159,7 +159,7 @@ async function stopServer(srv) {
     if (!(await waitUp(migBase))) throw new Error('v15->v16 迁移服务启动超时');
     const migAdm = jar(migBase);
     const lres = await migAdm.call('POST', '/api/login', { username: 'admin', password: 'OldV15Pass!' });
-    ok('v15->v16+ 升级后校长自动同步全量权限 (31 项)', lres.status === 200 && lres.j.user.perms.length === 31, JSON.stringify(lres.j && lres.j.user && lres.j.user.perms.length));
+    ok('v15->v16+ 升级后校长自动同步全量权限 (35 项)', lres.status === 200 && lres.j.user.perms.length === 35, JSON.stringify(lres.j && lres.j.user && lres.j.user.perms.length));
     const checkDb = new DatabaseSync(migDbPath, { readOnly: true });
     const uv = checkDb.prepare('PRAGMA user_version').get().user_version;
     const s42 = checkDb.prepare('SELECT id, name, signup_at, arrived_at FROM students WHERE id=42').get();
@@ -191,8 +191,8 @@ async function stopServer(srv) {
     const cpA = (await adm.call('POST', '/api/campuses/save', { name: 'A校区' })).j.id;
     const cpB = (await adm.call('POST', '/api/campuses/save', { name: 'B校区' })).j.id;
     const posRes = await adm.call('GET', '/api/positions');
-    ok('GET /api/positions 返回 31 项 op 标注权限与三维选项',
-      posRes.j.permList.length === 31 && posRes.j.permList.every(p => ['view', 'create', 'edit', 'delete', 'special'].includes(p.op)) &&
+    ok('GET /api/positions 返回 35 项 op 标注权限与三维选项',
+      posRes.j.permList.length === 35 && posRes.j.permList.every(p => ['view', 'create', 'edit', 'delete', 'special'].includes(p.op)) &&
       Array.isArray(posRes.j.campuses) && Array.isArray(posRes.j.classes) && Array.isArray(posRes.j.dorms),
       JSON.stringify({ len: posRes.j.permList.length }));
 

@@ -55,6 +55,7 @@ async function runWithTempServer(label, port, script) {
   run('6/7 v3.0 新功能与边界回归', ['test/v3-regression.js']);
   run('7/8 v4.0 Phase 1 专项回归', ['test/v4-phase1-regression.js']);
   run('8/9 v4.1.0 Phase 2A 专项回归', ['test/v4-phase2a-regression.js']);
-  run('9/9 v4.2.0 Phase 2B 专项回归', ['test/v4-phase2b-regression.js']);
+  run('9/10 v4.2.0 Phase 2B 专项回归', ['test/v4-phase2b-regression.js']);
+  run('10/10 v4.3.0 Phase 3 专项回归', ['test/v4-phase3-regression.js']);
   console.log('\nALL TEST SUITES PASSED ✓');
 })();

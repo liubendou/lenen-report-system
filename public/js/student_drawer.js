@@ -138,6 +138,94 @@ export async function openStudentDrawer(studentId, opts = {}) {
     });
   }
 
+  function openWaterCardDialog(s, curCard) {
+    const canWc = has(['watercard.issue', 'watercard.manage']);
+    if (!canWc) return;
+    const cardInp = el('input', {
+      class: 'input reader-input num',
+      placeholder: '将水卡贴近 ID 读卡器自动刷入，或手动输入水卡号',
+      maxlength: 40,
+      autocomplete: 'off',
+    });
+    const noteInp = el('input', { class: 'input input-sm', placeholder: '备注（可选）' });
+    const doBind = async (btnEl) => {
+      const cno = cardInp.value.trim();
+      if (!cno) { toast('请刷入或输入水卡号', 'warn'); cardInp.focus(); return false; }
+      const r = await runAction(btnEl, () => api('/api/watercards/issue', {
+        student_id: s.id,
+        card_no: cno,
+        note: noteInp.value.trim(),
+      }), {
+        okMsg: `已绑定水卡 ${cno}`,
+        onDone: () => {
+          load();
+          if (opts.onChanged) opts.onChanged();
+        },
+      });
+      if (r === undefined) return false;
+      return true;
+    };
+    const dlgRef = openDialog({
+      title: curCard ? `水卡管理：${s.name}（${curCard.card_no}）` : `刷卡绑定水卡：${s.name}`,
+      description: curCard
+        ? '当前学员已绑定水卡，可办理退卡回库；如需换新卡请前往「库管中心 → 水卡库」办理挂失补卡'
+        : '支持 ID 读卡器直刷自动入库并绑定给该学员',
+      content: curCard
+        ? el('div', { class: 'row gap-2' },
+            el('span', { class: 'muted-sm' }, '当前绑定卡号：'),
+            el('span', { class: 'wc-badge is-issued num' }, curCard.card_no)
+          )
+        : el('div', { class: 'stack-sm' },
+            el('div', { class: 'field' }, el('label', {}, '水卡号（ID 读卡器直刷）'), cardInp),
+            el('div', { class: 'field' }, el('label', {}, '备注'), noteInp)
+          ),
+      actions: curCard
+        ? [
+            { label: '关闭', variant: 'outline' },
+            {
+              label: '退卡回库',
+              variant: 'destructive',
+              onClick: async ({ event }) => {
+                const target = event && event.currentTarget;
+                const ok = await askConfirm('确认退卡回库？', `将 ${s.name} 的水卡「${curCard.card_no}」解绑并退回空闲水卡库。`, { danger: true, ok: '确认退卡' });
+                if (!ok) return false;
+                const r = await runAction(target, () => api('/api/watercards/return', {
+                  card_id: curCard.id,
+                  student_id: s.id,
+                  note: '学员档案退卡',
+                }), {
+                  okMsg: '已退卡回库',
+                  onDone: () => {
+                    load();
+                    if (opts.onChanged) opts.onChanged();
+                  },
+                });
+                if (r === undefined) return false;
+              },
+            },
+          ]
+        : [
+            { label: '取消', variant: 'outline' },
+            {
+              label: '确认绑定',
+              variant: 'primary',
+              iconName: 'check',
+              onClick: async ({ event }) => doBind(event && event.currentTarget),
+            },
+          ],
+    });
+    if (!curCard) {
+      cardInp.addEventListener('keydown', async (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const ok = await doBind(null);
+          if (ok && dlgRef && dlgRef.close) dlgRef.close();
+        }
+      });
+      setTimeout(() => cardInp.focus(), 40);
+    }
+  }
+
   function bedSuffix(d) {
     if (!d) return '';
     if (d.bed_name) return ` · ${d.bed_name}`;
@@ -370,6 +458,22 @@ export async function openStudentDrawer(studentId, opts = {}) {
                     }) : null
                   )
                 ),
+                (() => {
+                  const wc = (j.water_card && j.water_card.card_no)
+                    ? j.water_card
+                    : (s.water_card_no ? { id: s.water_card_id, card_no: s.water_card_no, status: 'issued' } : null);
+                  const canWc = has(['watercard.issue', 'watercard.manage']);
+                  return el('div', {},
+                    el('div', { class: 'muted' }, '水卡编号'),
+                    el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+                      wc ? el('span', { class: 'wc-badge is-issued num' }, wc.card_no) : el('span', { class: 'muted' }, '未绑定'),
+                      canWc ? btn(wc ? '退卡回库' : '刷卡绑定', {
+                        size: 'sm', variant: 'ghost', iconName: 'radio',
+                        onClick: () => openWaterCardDialog(s, wc),
+                      }) : null
+                    )
+                  );
+                })(),
                 el('div', {}, el('div', { class: 'muted' }, '健康状况'), el('div', {}, s.health_status || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '学生诉求'), el('div', {}, s.requests || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '报名时间'), el('div', { class: 'num' }, fmtDT(s.signup_at) || '—')),

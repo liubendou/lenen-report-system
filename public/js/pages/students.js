@@ -26,7 +26,7 @@ export async function students(m) {
   const openSid = Number(hp.get('sid') || safeSessionGet('open_student_id', '') || 0);
   safeSessionRemove('open_student_id');
 
-  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 报到号 / 院校 / 手机 / 身份证 / 专业 / 校区 / 班级…', 'aria-label': '搜索学生' });
+  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 报到号 / 水卡号 / 院校 / 手机 / 身份证 / 专业 / 校区 / 班级…', 'aria-label': '搜索学生' });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
     el('option', { value: '' }, '全部性别'),
     el('option', { value: '男', selected: hp.get('sex') === '男' }, '男'),
@@ -421,6 +421,7 @@ export async function students(m) {
           el('td', {},
             el('div', {},
               el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name),
+              s.water_card_no ? el('span', { class: 'wc-badge is-issued num', style: 'margin-left:6px' }, `水卡 ${s.water_card_no}`) : null,
               subMeta ? el('div', { class: 'muted fs-xs' }, subMeta) : null
             )
           ),
@@ -442,7 +443,8 @@ export async function students(m) {
       el('div', { class: 'm-card-head' }, el('span', {}, s.name, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)), pill(s.status, statusTone(s.status))),
       el('div', { class: 'm-card-grid' },
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
-        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍·座位'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}`))
+        el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍·座位'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}`)),
+        s.water_card_no ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '水卡'), el('span', { class: 'wc-badge is-issued num' }, `水卡 ${s.water_card_no}`)) : null
       )
     )));
     listWrap.replaceChildren(el('div', { class: 'table-wrap dt-desktop is-sticky' }, tbl), cards);

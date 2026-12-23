@@ -28,13 +28,13 @@ const DANGER_PERMS = new Set([
 const ROLE_PRESETS = [
   {
     name: '前台接待',
-    desc: '查学员、到校报到、看教室座位、发报到短信、看考勤与代请假（不含新建学员）',
-    perms: ['student.view', 'student.edit', 'classroom.view', 'sms.send', 'att.view', 'leave.record'],
+    desc: '查学员、到校报到、看教室座位、办水卡、发报到短信、看考勤与代请假（不含新建学员）',
+    perms: ['student.view', 'student.edit', 'classroom.view', 'watercard.issue', 'sms.send', 'att.view', 'leave.record'],
   },
   {
     name: '教务建档员',
-    desc: '新建/编辑/批量导入学员档案、管理教室座位、发报到短信与查看报表',
-    perms: ['student.view', 'student.create', 'student.edit', 'student.import', 'classroom.view', 'classroom.manage', 'classroom.assign', 'sms.send', 'report.view'],
+    desc: '新建/编辑/批量导入学员档案、管理教室座位、借还办公物资、办水卡、发报到短信与查看报表',
+    perms: ['student.view', 'student.create', 'student.edit', 'student.import', 'classroom.view', 'classroom.manage', 'classroom.assign', 'office.loan', 'watercard.issue', 'sms.send', 'report.view'],
   },
   {
     name: '财务出纳',
@@ -43,8 +43,8 @@ const ROLE_PRESETS = [
   },
   {
     name: '宿管后勤',
-    desc: '查看/管理宿舍与分宿、发物资发书、离校核验与报表',
-    perms: ['student.view', 'dorm.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'depart.process', 'report.view'],
+    desc: '查看/管理宿舍与分宿、发物资发书、办公借还与水卡库管理、离校核验与报表',
+    perms: ['student.view', 'dorm.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue', 'depart.process', 'report.view'],
   },
   {
     name: '班主任',
