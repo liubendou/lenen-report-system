@@ -159,8 +159,8 @@ async function stopServer(srv) {
       uv >= 18 && s25 && s25.name === '老生V17' &&
       ['classrooms', 'classroom_seats', 'seat_assign', 'sms_logs'].every(t => tbls.has(t)),
       JSON.stringify({ uv, s25 }));
-    ok('v17->v18+ 校长自动同步全量 35 项权限且老岗位平滑补权',
-      lres.status === 200 && lres.j.user.perms.length === 35 &&
+    ok('v17->v18+ 校长自动同步全量 42 项权限且老岗位平滑补权',
+      lres.status === 200 && lres.j.user.perms.length === 42 &&
       ['classroom.view', 'classroom.manage', 'classroom.assign', 'sms.send'].every(p => oldPos.includes(p)),
       JSON.stringify({ admLen: lres.j && lres.j.user && lres.j.user.perms.length, oldPos }));
   } finally {

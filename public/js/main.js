@@ -20,7 +20,7 @@ import { classrooms } from './pages/classrooms.js';
 import { inventoryHub } from './pages/inventory_office_water.js';
 import { attendance, leaves } from './pages/attendance_leaves.js';
 import { scores, importStudents } from './pages/scores_import.js';
-import { departure } from './pages/departure.js';
+import { postOps } from './pages/post_ops.js';
 import { reports } from './pages/reports.js';
 import { users, positions, audit } from './pages/admin.js';
 import { settings } from './pages/settings.js';
@@ -45,13 +45,12 @@ const NAV_GROUPS = [
     ],
   },
   {
-    group: '教学与日常',
+    group: '后期与教学',
     items: [
-      { key: 'attendance', label: '考勤打卡', perm: 'att.view', ico: 'fingerprint', fn: attendance },
-      { key: 'leaves', label: '请假销假', perm: ['leave.record', 'leave.close'], ico: 'calendar-minus', fn: leaves },
+      { key: 'ops', label: '后期管理', perm: ['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle', 'depart.process'], ico: 'wrench', fn: postOps },
+      { key: 'attendance', label: '考勤请假', perm: ['att.view', 'att.manual', 'att.report', 'leave.record', 'leave.close'], ico: 'fingerprint', fn: attendance },
       { key: 'scores', label: '成绩管理', perm: 'score.view', ico: 'clipboard-list', fn: scores },
       { key: 'import', label: '批量导入', perm: 'student.import', ico: 'file-spreadsheet', fn: importStudents },
-      { key: 'departure', label: '离校办理', perm: 'depart.process', ico: 'door-open', fn: departure },
       { key: 'reports', label: '统计报表', perm: 'report.view', ico: 'bar-chart-3', fn: reports },
     ],
   },
@@ -208,10 +207,13 @@ function renderBadges(b = state.badges) {
       mNode.className = cls ? `mob-badge ${cls}` : 'mob-badge';
     }
   };
+  const opsCount = b.opsTotal !== undefined
+    ? Number(b.opsTotal) || 0
+    : ((Number(b.openRepairs) || 0) + (Number(b.pendingPatrols) || 0) + (Number(b.openIssues) || 0) + (Number(b.departing) || 0));
   setOne('checkin', b.checkin, '');
   setOne('dorm', b.dormReady, 'is-info');
-  setOne('leaves', b.leaves, (b.overdueLeaves || 0) > 0 ? 'is-danger' : '');
-  setOne('departure', b.departing, '');
+  setOne('ops', opsCount, ((Number(b.openRepairs) || 0) + (Number(b.openIssues) || 0)) > 0 ? 'is-danger' : '');
+  setOne('attendance', b.leaves, (b.overdueLeaves || 0) > 0 ? 'is-danger' : '');
   setOne('users', b.pendingUsers, 'is-danger');
 }
 
@@ -237,7 +239,13 @@ function buildQuickActions() {
   if (has('student.view')) list.push({ ico: 'scan-line', label: '打开到校报到工作台', keywords: 'baodao checkin daoxiao', hint: '5步流水线', run: () => navigate('#checkin') });
   if (has('student.view')) list.push({ ico: 'users', label: '打开学员档案', keywords: 'xueyuan xuesheng student dangan', run: () => navigate('#students') });
   if (has('student.view')) list.push({ ico: 'building-2', label: '校区与班级管理 / 分班', keywords: 'xiaoqu banji campus class fenban', run: () => navigate('#classes') });
-  if (has('att.view')) list.push({ ico: 'maximize-2', label: '进入全屏考勤打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
+  if (has(['att.view', 'att.manual'])) list.push({ ico: 'maximize-2', label: '进入全屏考勤打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
+  if (has(['att.report', 'att.view', 'att.manual'])) list.push({ ico: 'clipboard-check', label: '打开学员考勤上报（5秒点名）', keywords: 'kaoqin shangbao dianming att report', hint: '点名上报', run: () => navigate('#attendance', { tab: 'report' }) });
+  if (has(['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle', 'depart.process'])) list.push({ ico: 'wrench', label: '打开后期管理中心', keywords: 'houqi ops weixiu xuncha wenti lixiao', hint: '维修/巡查/问题/离校', run: () => navigate('#ops') });
+  if (has(['repair.report', 'repair.handle'])) list.push({ ico: 'wrench', label: '维修管理 / 维修上报', keywords: 'weixiu repair baoxiu', run: () => navigate('#ops', { tab: 'repairs' }) });
+  if (has(['patrol.assign', 'patrol.record'])) list.push({ ico: 'map-pin', label: '巡查记录 / 现场巡查打卡', keywords: 'xuncha patrol daka', run: () => navigate('#ops', { tab: 'patrols' }) });
+  if (has(['issue.report', 'issue.handle'])) list.push({ ico: 'flag', label: '问题上报与跟进', keywords: 'wenti issue shangbao', run: () => navigate('#ops', { tab: 'issues' }) });
+  if (has('depart.process')) list.push({ ico: 'door-open', label: '办理离校退押金', keywords: 'lixiao departure tuisheng', run: () => navigate('#ops', { tab: 'departure' }) });
   if (has(['dorm.view', 'dorm.assign', 'dorm.manage'])) list.push({ ico: 'grid', label: '打开宿舍可视化房态图', keywords: 'dorm sushe floorplan', run: () => navigate('#dorm', { view: 'grid' }) });
   if (has(['classroom.view', 'classroom.manage', 'classroom.assign'])) list.push({ ico: 'grid', label: '打开教室影院式选座', keywords: 'jiaoshi zuowei classroom seat', hint: '排座选座', run: () => navigate('#classrooms') });
   if (has(['student.view', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue'])) list.push({ ico: 'package', label: '打开库管中心（办公借还 / 水卡库）', keywords: 'kuguan office watercard shuika wuzi jiaocai', hint: '物资/水卡', run: () => navigate('#inventory') });
@@ -405,8 +413,11 @@ function buildLayout() {
     )
   );
 
-  // 移动端底部 4+1 快捷栏
-  const preferredMob = ['dash', 'checkin', 'attendance', 'dorm', 'students', 'fees', 'leaves', 'reports'];
+  // 移动端底部 4+1 快捷栏（外勤/后期角色自适应优先展示后期与考勤）
+  const isFieldRole = has(['repair.handle', 'patrol.record', 'issue.report', 'att.report']) && !has('admin.users');
+  const preferredMob = isFieldRole
+    ? ['ops', 'attendance', 'dorm', 'students', 'dash']
+    : ['dash', 'checkin', 'ops', 'attendance', 'dorm', 'students', 'fees', 'reports'];
   const mobItems = [];
   for (const key of preferredMob) {
     if (mobItems.length >= 4) break;
@@ -479,13 +490,28 @@ async function route() {
   let k = rawHash.slice(1).split('?')[0] || 'dash';
   if (k === 'pw') { openChangePW(false); return; }
 
-  // 兼容历史 #supplies / #books 路由 → 无缝挂载统一库管中心对应页签
+  // 兼容历史别名路由 → 无缝挂载对应聚合中心页签并保留既有查询参数
+  let routeFnOverride = null;
   if (k === 'supplies' || k === 'books') {
     const qsPart = rawHash.includes('?') ? rawHash.slice(rawHash.indexOf('?') + 1) : '';
     const sp = new URLSearchParams(qsPart);
     if (!sp.get('tab')) sp.set('tab', k);
     history.replaceState(null, '', `#inventory?${sp.toString()}`);
     k = 'inventory';
+  } else if (k === 'departure') {
+    const qsPart = rawHash.includes('?') ? rawHash.slice(rawHash.indexOf('?') + 1) : '';
+    const sp = new URLSearchParams(qsPart);
+    if (!sp.get('tab')) sp.set('tab', 'departure');
+    history.replaceState(null, '', `#ops?${sp.toString()}`);
+    k = 'ops';
+    routeFnOverride = (m) => postOps(m, 'departure');
+  } else if (k === 'leaves') {
+    const qsPart = rawHash.includes('?') ? rawHash.slice(rawHash.indexOf('?') + 1) : '';
+    const sp = new URLSearchParams(qsPart);
+    if (!sp.get('tab')) sp.set('tab', 'leaves');
+    history.replaceState(null, '', `#attendance?${sp.toString()}`);
+    k = 'attendance';
+    routeFnOverride = leaves;
   }
 
   const def = ALL_NAV.find(n => n.key === k);
@@ -512,7 +538,7 @@ async function route() {
 
   const my = ++routeSeq;
   try {
-    await def.fn(main);
+    await (routeFnOverride || def.fn)(main);
     if (my === routeSeq) pageEnter(main);
   } catch (e) {
     if (my === routeSeq) {
