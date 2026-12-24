@@ -527,17 +527,29 @@ export function printDepartureReceipt(detail) {
   triggerPrint(sheet, 'a4', 'portrait');
 }
 
-// 5. 横向 A4 教室座位表（支持学生视角 / 老师讲台镜像视角）
-export function printClassroomSeatChart(classroom, seats, perspective = 'student') {
+// 5. 横向 A4 教室座位表（支持学生视角 / 老师讲台镜像视角 + 学校指定列 + 坏座/墙体无座双态）
+export function printClassroomSeatChart(classroom, seats, perspective = 'student', colSchools = null) {
   const room = classroom || {};
   const list = Array.isArray(seats) ? seats : [];
   const rowsCount = Math.max(Number(room.rows) || 0, ...list.map(x => Number(x.r) || 0), 1);
   const colsCount = Math.max(Number(room.cols) || 0, ...list.map(x => Number(x.c) || 0), 1);
   const isTeacher = perspective === 'teacher';
 
+  const resolveColSchool = (c) => {
+    if (colSchools && colSchools[c]) return colSchools[c];
+    if (Array.isArray(room.zones)) {
+      const hit = room.zones.find(z => z && Array.isArray(z.cols) && z.cols.map(Number).includes(Number(c)));
+      if (hit) return { name: hit.name, school: hit.school || hit.name, color: hit.color || 'teal' };
+    }
+    return null;
+  };
+
   const seatMap = new Map();
   let usableCount = 0;
   let usedCount = 0;
+  let brokenCount = 0;
+  let wallCount = 0;
+  let disabledCount = 0;
   for (const st of list) {
     seatMap.set(`${st.r}-${st.c}`, st);
     if (st.status === 'seat') {
@@ -545,6 +557,12 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
       const occ = st.occupant;
       const isUsed = !!(occ || st.student_id || st.student_name);
       if (isUsed) usedCount++;
+    } else if (st.status === 'broken') {
+      brokenCount++;
+    } else if (st.status === 'wall') {
+      wallCount++;
+    } else if (st.status === 'disabled') {
+      disabledCount++;
     }
   }
 
@@ -557,11 +575,41 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
   if (isTeacher) colNums.reverse();
 
   const cells = [];
+  const appendColHeaderRow = () => {
+    for (const c of colNums) {
+      const colSeats = rowNums.map(r => seatMap.get(`${r}-${c}`));
+      const allAisle = colSeats.length > 0 && colSeats.every(st => !st || st.status === 'aisle');
+      const noUsable = colSeats.length > 0 && !colSeats.some(st => st && st.status === 'seat');
+      const cs = (!allAisle && !noUsable) ? resolveColSchool(c) : null;
+      const sch = cs ? (cs.school || cs.name || '') : '';
+      const subLbl = allAisle ? '过道' : (noUsable ? '无座' : (sch || '公共列'));
+      cells.push(el('div', {
+        class: 'pr-seat-cell pr-seat-col-head',
+        style: 'background:#f1f5f9;font-size:8px;line-height:1.15;padding:3px 2px;font-weight:700;color:#0f172a',
+      },
+        el('div', {}, `${c}列`),
+        el('div', { style: 'font-weight:500;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%' }, subLbl)
+      ));
+    }
+  };
+
+  if (!isTeacher) appendColHeaderRow();
+
   for (const r of rowNums) {
     for (const c of colNums) {
       const st = seatMap.get(`${r}-${c}`);
       if (!st || st.status === 'aisle') {
         cells.push(el('div', { class: 'pr-seat-cell is-aisle' }));
+      } else if (st.status === 'broken') {
+        cells.push(el('div', { class: 'pr-seat-cell is-broken' },
+          el('strong', { style: 'font-size:9px;line-height:1.15' }, '坏座'),
+          st.note ? el('div', { style: 'font-size:7.5px;line-height:1.1' }, String(st.note).slice(0, 6)) : null
+        ));
+      } else if (st.status === 'wall') {
+        cells.push(el('div', { class: 'pr-seat-cell is-wall' },
+          el('strong', { style: 'font-size:9px;line-height:1.15' }, '墙体/无座'),
+          st.note ? el('div', { style: 'font-size:7.5px;line-height:1.1' }, String(st.note).slice(0, 6)) : null
+        ));
       } else if (st.status === 'disabled') {
         cells.push(el('div', { class: 'pr-seat-cell is-disabled' }, st.note || '不可用'));
       } else {
@@ -577,11 +625,16 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
     }
   }
 
+  if (isTeacher) appendColHeaderRow();
+
   const metaParts = [
     room.campus || '',
     room.location || '',
     room.class_name ? `绑定班级：${room.class_name}` : '',
-    `已落座 ${usedCount} / 可用 ${usableCount} 座`,
+    `可用 ${usableCount} 座 · 已排 ${usedCount}`,
+    brokenCount ? `坏座 ${brokenCount}` : '',
+    wallCount ? `墙体无座 ${wallCount}` : '',
+    disabledCount ? `旧禁用 ${disabledCount}` : '',
     isTeacher ? '视角：老师讲台视角（讲台在下）' : '视角：学生视角（讲台在上）',
   ].filter(Boolean);
 
@@ -589,6 +642,15 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
     isTeacher ? '讲 台 / 黑 板（当前视角：老师站在讲台面向学生）' : '讲 台 / 黑 板（当前视角：面向讲台）'
   );
   const gridNode = el('div', { class: 'pr-seat-grid', style: `--seat-cols:${colsCount}` }, ...cells);
+
+  const legendNode = el('div', {
+    style: 'display:flex;gap:14px;flex-wrap:wrap;font-size:8.5px;color:#475569;margin-top:6px',
+  },
+    el('span', {}, '□ 正常座（座号 + 姓名）'),
+    el('span', {}, '▨ 坏座（损坏不可用，修好可恢复）'),
+    el('span', {}, '■ 墙体/无座（无此座位，不计座号）'),
+    el('span', {}, '　 过道留白')
+  );
 
   const sheet = el('div', { class: 'pr-seat-sheet' },
     el('div', { class: 'pr-sheet-head' },
@@ -600,7 +662,8 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
     ),
     isTeacher ? gridNode : stageNode,
     isTeacher ? stageNode : gridNode,
-    room.note ? el('div', { class: 'pr-foot', style: 'margin-top:8px' }, `备注：${room.note}`) : null
+    legendNode,
+    room.note ? el('div', { class: 'pr-foot', style: 'margin-top:6px' }, `备注：${room.note}`) : null
   );
 
   triggerPrint(sheet, 'a4', 'landscape');

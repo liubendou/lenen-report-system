@@ -2,6 +2,14 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [4.5.0] - 2026-12-24 · 教室按学校指定列排座与损坏/墙体缺座双态升级
+
+### 新增与升级
+- **按学校指定列排座模型（零迁移复用 `classrooms.zones_json`）**：`parseZones` 扩展每组为 `{ name, color, school, cols }`（去重排序、范围校验、同列重叠保护）；`POST /api/classroom/seats/batch-update` 支持整列自动绑定/移除同步 `seat.zone`，并新增 `'col_tb'`（按列从前到后）重编号模式；`GET /api/classroom/layout` 增量返回 `col_schools`（列→学校映射）、`schools`（各校总数/已排/待排/指定列/空座）与 `stats`（`seat`/`occupied`/`free`/`broken`/`wall`/`aisle`/`disabled`）
+- **损坏不可用（`broken`）与墙体/无此座（`wall`）双态区分**：`SEAT_STATUSES` 扩充至 `seat | aisle | broken | wall | disabled`（100% 兼容旧 `disabled`）；仅 `'seat'` 计入 `capacity`、参与自动重编号与排座；`GET /api/classrooms` 补返 `broken_count`/`wall_count`；`POST /api/seat/assign` 针对不同非可用态返回精准中文拒绝提示；亮/暗双主题与横向 A4 打印表（`printClassroomSeatChart`）同步区分斜纹坏座与建筑墙块
+- **一键按学校指定列自动排座（`POST /api/classroom/auto-seat`，`mode: 'by_school_cols'`）**：严格按报名先后（`signup_at → 四项必缴缴清时间 → created_at`）跳过坏座/墙体/过道从前往后落座；支持 `dry_run` 预览并返回 `by_school` 与 `unmatched_by_school`、`fallback_public`（仅用公共列空座，绝不侵占其他学校专属列）、`only_paid`（计数 `skipped_unpaid`）与 `seat_order: 'front_to_back' | 'col_front_to_back'`；完整保留默认 `zone` 模式并兼容可选 `cols` 过滤
+- **前端排座工作台与报到页升级**：`public/js/pages/classrooms.js` 全面升级为老师统一分配座位文案、5 态编排画笔、`.school-col-bar` 余缺指示条、列头 `.seat-col-head` 一键绑列、双模式自动排座弹窗与跨学校列手动落座二次确认；`public/js/pages/checkin.js` Step 4 升级为「分配教室座位」并实现 3 级智能推荐空座（本校指定列 → 公共列 → 其他兜底）；版本与资源戳升级至 `4.5.0` / `?v=43`；新增 `test/v4-school-seating-regression.js` 并接入 `test/run-all.js`（13 大套件）
+
 ## [4.4.1] - 2026-12-24 · 盲测全量安全、状态机与体验加固
 
 ### 安全与权限隔离

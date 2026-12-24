@@ -431,7 +431,7 @@ export async function checkin(m) {
       { key: 'info', label: '核对/拍照', done: () => !!detail.student.checkin_at },
       ...(has('fee.record') ? [{ key: 'fees', label: '极速缴费', done: () => !!detail.fee_ok }] : []),
       ...(has('dorm.assign') ? [{ key: 'dorm', label: '秒分宿舍', done: () => !!detail.dorm }] : []),
-      ...(has(['classroom.assign', 'classroom.view']) ? [{ key: 'seat', label: '教室选座', done: () => Boolean(detail.seat && detail.seat.seat_id) }] : []),
+      ...(has(['classroom.assign', 'classroom.view']) ? [{ key: 'seat', label: '分配教室座位', done: () => Boolean(detail.seat && detail.seat.seat_id) }] : []),
       ...(has('supply.record') ? [{ key: 'supplies', label: '领物资', done: () => (detail.supplies || []).some(x => x.status === '已领') }] : []),
       ...(has(['watercard.issue', 'watercard.manage']) ? [{ key: 'watercard', label: '登记水卡', done: () => Boolean((detail.water_card && detail.water_card.card_no) || detail.student.water_card_no) }] : []),
       ...(has('book.give') ? [{ key: 'books', label: '发教材', done: () => (detail.books || []).some(x => x.count > 0) }] : []),
@@ -458,7 +458,7 @@ export async function checkin(m) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-paid' },
           el('div', { class: 'row gap-2' },
             icon('check-circle', 16),
-            el('span', {}, '费用已交清，可依次办理：分配宿舍 → 选教室座 → 领物资 → 登记水卡 → 领教材')
+            el('span', {}, '费用已交清，可依次办理：分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 领教材')
           )
         ));
       } else {
@@ -469,7 +469,7 @@ export async function checkin(m) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-unpaid' },
           el('div', { class: 'row gap-2' },
             icon('alert-triangle', 16),
-            el('span', {}, '费用未交清，请先交清费用后再办理：分配宿舍 → 选教室座 → 领物资 → 登记水卡 → 领教材')
+            el('span', {}, '费用未交清，请先交清费用后再办理：分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 领教材')
           ),
           btn('去缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPay })
         ));
@@ -774,7 +774,7 @@ export async function checkin(m) {
           classroom_name: stu.classroom_name,
         } : null);
         if (!curSeat && isGateLocked('seat')) {
-          stepBody.replaceChildren(renderFeeGateLock('教室选座', '分配教室座位'));
+          stepBody.replaceChildren(renderFeeGateLock('seat', '分配教室座位'));
           return;
         }
         stepBody.replaceChildren(skeletonRows(2));
@@ -791,12 +791,45 @@ export async function checkin(m) {
           || rooms.find(r => stu.class_name && r.class_name === stu.class_name)
           || rooms[0]
           || null;
+        const stuSchool = String(stu.school || '').trim();
         let recSeats = [];
+        let onlyOtherCols = false;
         if (matchedRoom && has(['classroom.assign', 'classroom.view'])) {
           try {
             const detailCr = await api(`/api/classroom/layout?classroom_id=${encodeURIComponent(matchedRoom.id)}&all_campus=0`, undefined, 'GET', { silent: true });
             const allSeats = detailCr.seats || [];
-            recSeats = allSeats.filter(st => st.status === 'seat' && !st.occupant).slice(0, 16);
+            const colSchools = detailCr.col_schools || {};
+            const free = allSeats.filter(st => st.status === 'seat' && !st.occupant);
+            const sortFront = (a, b) => (Number(a.r) - Number(b.r)) || (Number(a.c) - Number(b.c));
+            const mine = [];
+            const pub = [];
+            const other = [];
+            for (const st of free) {
+              const cs = colSchools[st.c] || colSchools[String(st.c)] || null;
+              const ownerSchool = String((cs && cs.school) || '').trim();
+              const ownerName = String((cs && cs.name) || st.zone || '').trim();
+              const ownerLabel = ownerSchool || ownerName;
+              const isMine = Boolean(stuSchool && (
+                ownerSchool === stuSchool
+                || ownerName === stuSchool
+                || String(st.zone || '').trim() === stuSchool
+              ));
+              const isOther = !isMine && Boolean(ownerLabel);
+              const wrapped = { st, tier: isMine ? 0 : (isOther ? 2 : 1), ownerLabel };
+              if (wrapped.tier === 0) mine.push(wrapped);
+              else if (wrapped.tier === 1) pub.push(wrapped);
+              else other.push(wrapped);
+            }
+            mine.sort((a, b) => sortFront(a.st, b.st));
+            pub.sort((a, b) => sortFront(a.st, b.st));
+            other.sort((a, b) => sortFront(a.st, b.st));
+            if (mine.length || pub.length) {
+              recSeats = [...mine, ...pub].slice(0, 16);
+              onlyOtherCols = false;
+            } else {
+              recSeats = other.slice(0, 16);
+              onlyOtherCols = other.length > 0;
+            }
           } catch { recSeats = []; }
         }
         const canSeatAssign = has('classroom.assign');
@@ -810,9 +843,9 @@ export async function checkin(m) {
           ) : null,
           el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
             el('div', { class: 'muted-sm' }, matchedRoom
-              ? `当前推荐教室：「${matchedRoom.name}」${matchedRoom.class_name ? `（绑定 ${matchedRoom.class_name}）` : ''}`
+              ? `当前推荐教室：「${matchedRoom.name}」${matchedRoom.class_name ? `（绑定 ${matchedRoom.class_name}）` : ''}${stuSchool ? ` · 学员学校：${stuSchool}` : ''}`
               : `「${stu.campus || '未分校区'}」暂未创建教室`),
-            btn('打开影院式选座大图', {
+            btn('打开教室排座大图', {
               size: 'sm', variant: 'outline', iconName: 'grid',
               onClick: () => navigate('#classrooms', { cid: matchedRoom ? matchedRoom.id : '', sid: stu.id }),
             })
@@ -821,7 +854,7 @@ export async function checkin(m) {
             ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
                 el('div', {},
                   el('strong', { style: 'font-size:1.05rem' }, `已安排座位：${seatLabel(curSeat)}`),
-                  el('div', { class: 'muted-sm' }, '如需调整座位，可点击右上角「打开影院式选座大图」可视化选座或互换')
+                  el('div', { class: 'muted-sm' }, '如需调整座位，可点击右上角「打开教室排座大图」由老师统一调座或互换')
                 ),
                 canSeatAssign ? btn('取消座位', {
                   size: 'sm', variant: 'outline',
@@ -837,10 +870,14 @@ export async function checkin(m) {
               )
             : (matchedRoom && canSeatAssign && recSeats.length
                 ? el('div', { class: 'stack-sm' },
-                    el('div', { class: 'muted-sm' }, '前排推荐空座（点击一键落座）：'),
-                    el('div', { class: 'bed-picker-grid' }, ...recSeats.map(st => el('button', {
+                    el('div', { class: 'muted-sm' }, onlyOtherCols
+                      ? '提示：本校指定列与公共列均已满，以下为其余学校列空座兜底（点击分配）：'
+                      : '推荐空座（优先本校指定列 → 公共列，按前排顺序，点击一键分配）：'),
+                    el('div', { class: 'bed-picker-grid' }, ...recSeats.map(({ st, tier, ownerLabel }) => el('button', {
                       type: 'button',
-                      class: 'bed-pick-chip is-priority',
+                      class: tier === 0
+                        ? 'bed-pick-chip is-priority is-exclusive'
+                        : (tier === 1 ? 'bed-pick-chip is-mixed' : 'bed-pick-chip'),
                       onclick: (e) => runAction(e.currentTarget, () => api('/api/seat/assign', { student_id: stu.id, seat_id: st.id, ...overridePayload('seat') }), {
                         onDone: async (r) => {
                           if (!r) return;
@@ -852,13 +889,15 @@ export async function checkin(m) {
                         },
                       }),
                     },
-                      el('strong', {}, `${st.seat_no || `${st.r}-${st.c}`}号座`),
-                      el('span', { class: 'muted-sm' }, st.zone || `第${st.r}排`)
+                      el('strong', {}, `第${st.c}列 · ${st.r}排 · ${st.seat_no || `${st.r}-${st.c}`}号`),
+                      el('span', { class: 'muted-sm' }, tier === 0
+                        ? `${stuSchool}指定列`
+                        : (tier === 1 ? '公共列' : `其他学校列${ownerLabel ? `（${ownerLabel}）` : ''}`))
                     )))
                   )
                 : el('div', { class: 'notice', 'data-tone': 'info' },
                     matchedRoom
-                      ? (canSeatAssign ? '该教室暂无推荐空座，可点击右上角「打开影院式选座大图」切换其他教室。' : '当前账号为只读查看教室权限，如需排座请联系有「分配座位」权限的老师。')
+                      ? (canSeatAssign ? '该教室暂无推荐空座，可点击右上角「打开教室排座大图」切换其他教室。' : '当前账号为只读查看教室权限，如需排座请联系有「分配座位」权限的老师。')
                       : '当前校区尚未建立教室，可先跳过或前往「教室座位」页新建教室。'
                   )),
           el('div', { class: 'row-between' },
@@ -1023,7 +1062,7 @@ export async function checkin(m) {
         }
         if (key === 'dorm') {
           if (!detail.dorm && isGateLocked('dorm')) {
-            stepBody.replaceChildren(renderFeeGateLock('分宿舍及床铺', '分配宿舍及床铺'));
+            stepBody.replaceChildren(renderFeeGateLock('dorm', '分配宿舍及床铺'));
             return;
           }
           stepBody.replaceChildren(skeletonRows(2));
@@ -1188,7 +1227,7 @@ export async function checkin(m) {
           )].filter(Boolean));
         } else if (key === 'supplies') {
           if (isGateLocked('supplies')) {
-            stepBody.replaceChildren(renderFeeGateLock('领宿舍物资', '领取宿舍物资'));
+            stepBody.replaceChildren(renderFeeGateLock('supplies', '领取宿舍物资'));
             return;
           }
           let sj;
@@ -1278,7 +1317,7 @@ export async function checkin(m) {
             ? detail.water_card
             : (stu.water_card_no ? { id: stu.water_card_id, card_no: stu.water_card_no, status: 'issued' } : null);
           if (!curCard && isGateLocked('watercard')) {
-            stepBody.replaceChildren(renderFeeGateLock('登记水卡', '登记水卡'));
+            stepBody.replaceChildren(renderFeeGateLock('watercard', '登记水卡'));
             return;
           }
           const prevIdx = steps.findIndex(x => x.key === 'watercard') - 1;
@@ -1435,7 +1474,7 @@ export async function checkin(m) {
           setTimeout(() => cardInp.focus(), 30);
         } else if (key === 'books') {
           if (isGateLocked('books')) {
-            stepBody.replaceChildren(renderFeeGateLock('领教材', '领取教材'));
+            stepBody.replaceChildren(renderFeeGateLock('books', '领取教材'));
             return;
           }
           let bj;
@@ -1860,7 +1899,7 @@ export async function checkin(m) {
   document.addEventListener('keydown', onKeyHandler);
 
   m.append(
-    pageHeader('报到接待大厅', '1 屏走完「建档拍照 → 缴费 → 分宿床位 → 教室选座 → 领物资 → 登记水卡 → 发教材 → 通知短信」，按账号权限自动裁剪', [
+    pageHeader('报到接待大厅', '1 屏走完「建档拍照 → 缴费 → 分宿床位 → 分配教室座位 → 领物资 → 登记水卡 → 发教材 → 通知短信」，按账号权限自动裁剪', [
       liveBtn,
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),
