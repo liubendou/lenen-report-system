@@ -1,6 +1,6 @@
-// 离校办理：4 步可视化向导（物资收回 → 钥匙/锁交接 → 8 项查房与收据核验 → 押金核算、手写签字与办结）
+// 学员离校：3 步闭环（1. 物资交回 → 2. 离校检查[宿舍资产/宿舍卫生] → 3. 费用退还与财务结算同步）
 import {
-  api, state, has, downloadFile, fmtDT, fmtMoney, statusTone, getHashParams, onDataChange,
+  api, state, has, downloadFile, fmtDT, fmtMoney, statusTone, getHashParams, onDataChange, navigate,
 } from '../api.js';
 import {
   el, btn, pill, pageHeader, askConfirm, openDialog, toast,
@@ -12,15 +12,23 @@ import { printHandoverChecklist, printCampRoster, printDepartureReceipt } from '
 import { createSignaturePad } from '../signature_pad.js';
 
 const DEFAULT_INSPECT_ITEMS = [
-  { k: 'hygiene', label: '卫生情况' },
-  { k: 'doors', label: '门窗情况' },
-  { k: 'glass', label: '玻璃情况' },
-  { k: 'power', label: '插座电源' },
-  { k: 'furniture', label: '桌椅情况' },
-  { k: 'lights', label: '电灯' },
-  { k: 'ac', label: '空调' },
-  { k: 'key_lock', label: '钥匙/锁' },
+  { k: 'hygiene', label: '卫生情况', group: 'hygiene' },
+  { k: 'doors', label: '门窗情况', group: 'asset' },
+  { k: 'glass', label: '玻璃情况', group: 'asset' },
+  { k: 'power', label: '插座电源', group: 'asset' },
+  { k: 'furniture', label: '桌椅情况', group: 'asset' },
+  { k: 'lights', label: '电灯', group: 'asset' },
+  { k: 'ac', label: '空调', group: 'asset' },
+  { k: 'key_lock', label: '钥匙/锁', group: 'asset' },
 ];
+
+const HYGIENE_CHECK_HINTS = ['地面清扫干净', '垃圾杂物清空', '床铺/桌面清空擦拭', '洗漱台/阳台整洁无异味'];
+
+function roundIntMoney(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.round(n);
+}
 
 const KEY_STATUS_META = {
   idle: { label: '未领取', cls: 'is-idle' },
@@ -60,10 +68,13 @@ function roundMoney(v) {
 export async function departure(m) {
   const canRefund = has('deposit.refund');
   const canProcess = has('depart.process');
+  const canReportRepair = has('repair.report');
   const canExport = has('report.export');
   const hp = getHashParams();
+  const focusStep = String(hp.get('step') || '').trim().toLowerCase(); // supplies | inspect | refund
   const panel = el('div', { hidden: true });
   const kpiWrap = el('div', { class: 'grid-kpi' });
+  const stepNavHost = el('div');
   const qpHost = el('div');
   const truncHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
@@ -73,7 +84,7 @@ export async function departure(m) {
   const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
 
   let allStudents = [];
-  let depQuick = 'all';
+  let depQuick = focusStep === 'supplies' ? 'unret' : (focusStep === 'inspect' ? 'ing' : (focusStep === 'refund' ? 'ready' : 'all'));
   let seq = 0;
 
   function openSheetModal(endpoint, title, printFn, filename) {
@@ -157,10 +168,10 @@ export async function departure(m) {
       },
       { key: 'status', label: '状态', sortable: true, render: s => pill(s.status, statusTone(s.status)) },
       {
-        key: 'unreturned', label: '未还物资 / 水卡', sortable: true,
+        key: 'unreturned', label: '未还物资 / 校园卡', sortable: true,
         render: s => el('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' },
           s.unreturned > 0 ? pill(`待还 ${s.unreturned}`, 'danger') : pill('已清', 'ok'),
-          s.water_card_no ? el('span', { class: 'wc-badge is-issued', title: '在持水卡，办结离校时自动退卡回库' }, `水卡 ${s.water_card_no}`) : null
+          s.water_card_no ? el('span', { class: 'wc-badge is-issued', title: '在持校园卡，办结离校时自动退卡回库' }, `校园卡 ${s.water_card_no}`) : null
         ),
       },
       {
@@ -436,19 +447,26 @@ export async function departure(m) {
       const paidDep = j.deposit && j.deposit.paid ? roundMoney(j.deposit.amount) : 0;
       const dKey = roundMoney(dep.deduct_key);
       const dDmg = roundMoney(dep.deduct_damage);
+      const dHyg = roundIntMoney(dep.deduct_hygiene);
       const dSup = roundMoney(dep.deduct_supply);
       const dormSnap = dep.dorm_snapshot || (j.dorm ? `${j.dorm.building} ${j.dorm.room}${j.dorm.bed_name ? ` · ${j.dorm.bed_name}` : ''}` : '无宿舍');
       const hasValidSign = dep.sign_png && SAFE_SIGN_RE.test(dep.sign_png);
       body.push(
         el('div', { class: 'notice', 'data-tone': 'ok', role: 'status' },
-          el('span', {}, `已完成离校办理 · 时间：${fmtDT(dep.at) || '—'} · 经办：${opText(dep)} · 退宿床位快照：${dormSnap}`)
+          el('span', {}, [
+            '已完成离校办理',
+            `时间：${fmtDT(dep.at) || '—'}`,
+            `经办：${opText(dep) || '—'}`,
+            `退宿床位快照：${dormSnap || '无宿舍'}`,
+          ].filter(Boolean).join(' · '))
         ),
         el('div', { class: 'deduct-summary-card' },
           el('div', { class: 'deduct-row' }, el('span', {}, '实缴公物押金'), el('strong', {}, j.deposit && j.deposit.paid ? fmtMoney(paidDep) : '未缴（¥0.00）')),
-          el('div', { class: 'deduct-row' }, el('span', {}, '钥匙 / 锁丢失扣款'), el('span', {}, `- ${fmtMoney(dKey)}`)),
-          el('div', { class: 'deduct-row' }, el('span', {}, '设施损坏扣款'), el('span', {}, `- ${fmtMoney(dDmg)}`)),
-          el('div', { class: 'deduct-row' }, el('span', {}, '物资遗失扣款'), el('span', {}, `- ${fmtMoney(dSup)}`)),
-          el('div', { class: 'deduct-row is-total' }, el('span', {}, '实际退还押金'), el('span', {}, fmtMoney(dep.refund || 0)))
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 钥匙 / 锁丢失扣款'), el('span', {}, `- ${fmtMoney(dKey)}`)),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 宿舍资产损坏扣款'), el('span', {}, `- ${fmtMoney(dDmg)}`)),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 宿舍卫生 / 保洁扣款'), el('span', {}, `- ${fmtMoney(dHyg)}`)),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 物资遗失扣款'), el('span', {}, `- ${fmtMoney(dSup)}`)),
+          el('div', { class: 'deduct-row is-total' }, el('span', {}, '= 实际退还押金'), el('span', {}, fmtMoney(dep.refund || 0)))
         ),
         el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:10px' },
           el('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
@@ -468,7 +486,7 @@ export async function departure(m) {
       body.push(el('p', { class: 'muted', style: 'margin:0' }, `${s.name} 当前状态为「${s.status}」，暂不能办理离校。`));
     } else if (s.status !== '离校办理中') {
       body.push(
-        el('p', { class: 'muted', style: 'margin:0 0 12px' }, '开始离校后，系统自动结清该生未销假的请假单，进入物资收回、钥匙交接与 8 项查房验收流程。'),
+        el('p', { class: 'muted', style: 'margin:0 0 12px' }, '开始离校后，系统自动结清该生未销假的请假单，进入「1. 物资交回 → 2. 离校检查（资产/卫生） → 3. 费用退还」三步闭环流程。'),
         btn('开始离校办理', {
           iconName: 'door-open',
           onClick: async (ev) => {
@@ -481,37 +499,53 @@ export async function departure(m) {
       const sups = j.supplies || [];
       const blocking = sups.filter(x => x.status === '已领').length;
       const keyBlocking = !!j.key_blocking;
+      const step1Done = blocking === 0 && !keyBlocking;
       const cleanOk = !!dep.clean_ok;
       const keyLostFee = roundMoney(j.key_lost_fee ?? state.settings.key_lost_fee ?? 10);
-      const inspectItems = Array.isArray(j.inspect_items) && j.inspect_items.length ? j.inspect_items : DEFAULT_INSPECT_ITEMS;
+      const inspectItems = (Array.isArray(j.inspect_items) && j.inspect_items.length ? j.inspect_items : DEFAULT_INSPECT_ITEMS)
+        .map(it => ({ ...it, group: it.group || ((it.k || it.key) === 'hygiene' ? 'hygiene' : 'asset') }));
+      const assetItems = inspectItems.filter(it => it.group !== 'hygiene');
+      const hygieneItem = inspectItems.find(it => it.group === 'hygiene') || { k: 'hygiene', label: '卫生情况', group: 'hygiene' };
       const paidDep = j.deposit && j.deposit.paid ? roundMoney(j.deposit.amount) : 0;
 
-      // Stepper
+      const secSuppliesEl = el('div', { class: 'stack-sm' });
+      const secInspectEl = el('div', { class: 'stack-sm' });
+      const secRefundEl = el('div', { class: 'stack-sm' });
+
+      // 3-Step Closed-Loop Stepper
       body.push(
         el('div', { class: 'stepper' },
-          el('div', { class: `step-btn ${blocking === 0 ? 'is-done' : 'is-active'}` },
-            el('span', { class: 'step-num' }, blocking === 0 ? '✓' : '1'),
-            el('span', {}, `物资收回${blocking ? `（剩 ${blocking}）` : ''}`)
+          el('button', {
+            type: 'button',
+            class: `step-btn ${step1Done ? 'is-done' : 'is-active'}`,
+            onclick: () => secSuppliesEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+          },
+            el('span', { class: 'step-num' }, step1Done ? '✓' : '1'),
+            el('span', {}, `物资交回${blocking ? `（剩 ${blocking}）` : (keyBlocking ? '（待交钥匙）' : '')}`)
           ),
-          el('div', { class: `step-btn ${!keyBlocking ? 'is-done' : 'is-active'}` },
-            el('span', { class: 'step-num' }, !keyBlocking ? '✓' : '2'),
-            el('span', {}, keyBlocking ? '钥匙待交' : '钥匙交接')
+          el('button', {
+            type: 'button',
+            class: `step-btn ${cleanOk ? 'is-done' : (step1Done ? 'is-active' : '')}`,
+            onclick: () => secInspectEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+          },
+            el('span', { class: 'step-num' }, cleanOk ? '✓' : '2'),
+            el('span', {}, '离校检查（资产/卫生）')
           ),
-          el('div', { class: `step-btn ${cleanOk ? 'is-done' : (!keyBlocking && blocking === 0 ? 'is-active' : '')}` },
-            el('span', { class: 'step-num' }, cleanOk ? '✓' : '3'),
-            el('span', {}, '8项查房与收据')
-          ),
-          el('div', { class: `step-btn ${blocking === 0 && !keyBlocking && cleanOk ? 'is-active' : ''}` },
-            el('span', { class: 'step-num' }, '4'),
-            el('span', {}, '押金核算与签字')
+          el('button', {
+            type: 'button',
+            class: `step-btn ${step1Done && cleanOk ? 'is-active' : ''}`,
+            onclick: () => secRefundEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+          },
+            el('span', { class: 'step-num' }, '3'),
+            el('span', {}, '费用退还')
           )
         )
       );
 
-      // Step 1: 物资收回
-      body.push(
+      // Step 1: 1. 物资交回（宿舍物资退回 + 校园卡退还 + 钥匙/锁头交接）
+      secSuppliesEl.append(
         el('div', { class: 'row-between' },
-          el('h3', { class: 'panel-title' }, '① 物资收回'),
+          el('h3', { class: 'panel-title' }, '1. 物资交回（宿舍物资 / 校园卡 / 钥匙锁具）'),
           blocking > 0 ? btn(`一键收回全部 (${blocking} 项)`, {
             size: 'sm', iconName: 'check-check',
             onClick: async (ev) => {
@@ -548,44 +582,42 @@ export async function departure(m) {
                 )
               : el('span', { class: 'muted' }, '无需收回')))
           )))
-        )) : el('p', { class: 'muted', style: 'margin:0' }, '无物资领取记录，无需收回'),
-        (() => {
-          const wcNo = (j.water_card && j.water_card.card_no) || j.water_card_no || s.water_card_no || '';
-          if (!wcNo) return null;
-          const canReturnWc = has(['watercard.issue', 'depart.process']);
-          return el('div', { class: 'receipt-check-bar', style: 'margin-top:8px' },
-            el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;flex:1' },
-              el('span', { class: 'wc-badge is-issued' }, `在持水卡 ${wcNo}`),
-              el('span', { class: 'muted', style: 'font-size:12.5px' }, '若未提前退卡，办结退押金时系统也会自动退卡回库')
-            ),
-            canReturnWc ? btn('退水卡回库', {
-              size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
-              onClick: async (ev) => {
-                const target = ev.currentTarget;
-                const ok = await askConfirm('确认退水卡回库？', `将 ${s.name} 在持的水卡「${wcNo}」退回空闲待发库。`);
-                if (!ok) return;
-                const res = await runAction(target, () => api('/api/watercards/return', {
-                  student_id: sid,
-                  note: '离校退卡',
-                }), { okMsg: `水卡 ${wcNo} 已退回库` });
-                if (res !== undefined) { sfx('ok'); show(sid); loadList(true); }
-              },
-            }) : null
-          );
-        })(),
-        el('hr', { class: 'divider' }),
-        el('h3', { class: 'panel-title' }, '② 宿舍钥匙 / 锁交接')
+        )) : el('p', { class: 'muted', style: 'margin:0' }, '无宿舍物资领取记录，无需收回')
       );
 
-      // Step 2: 宿舍钥匙 / 锁交接
+      const wcNo = (j.water_card && j.water_card.card_no) || j.water_card_no || s.water_card_no || '';
+      if (wcNo) {
+        const canReturnWc = has(['watercard.issue', 'depart.process']);
+        secSuppliesEl.append(el('div', { class: 'receipt-check-bar', style: 'margin-top:4px' },
+          el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;flex:1' },
+            el('span', { class: 'wc-badge is-issued' }, `在持校园卡 ${wcNo}`),
+            el('span', { class: 'muted', style: 'font-size:12.5px' }, '请当面收回校园卡；若未提前退卡，办结退费时系统也会自动退卡回库')
+          ),
+          canReturnWc ? btn('退校园卡回库', {
+            size: 'sm', variant: 'outline', iconName: 'rotate-ccw',
+            onClick: async (ev) => {
+              const target = ev.currentTarget;
+              const ok = await askConfirm('确认退校园卡回库？', `将 ${s.name} 在持的校园卡「${wcNo}」退回空闲待发库。`);
+              if (!ok) return;
+              const res = await runAction(target, () => api('/api/watercards/return', {
+                student_id: sid,
+                note: '离校退校园卡',
+              }), { okMsg: `校园卡 ${wcNo} 已退回库` });
+              if (res !== undefined) { sfx('ok'); show(sid); loadList(true); }
+            },
+          }) : null
+        ));
+      }
+
+      // 钥匙 / 锁具交接（归属第 1 步物资交回）
       if (!j.dorm) {
-        body.push(el('p', { class: 'muted', style: 'margin:0' }, '该生当前未分配宿舍，无需交接钥匙/锁。'));
+        secSuppliesEl.append(el('p', { class: 'muted', style: 'margin:4px 0 0' }, '宿舍钥匙/锁：该生当前未分配宿舍，无需交接。'));
       } else {
         const dorm = j.dorm;
         const logs = j.key_logs || [];
-        body.push(
-          el('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
-            el('strong', {}, `${dorm.building} ${dorm.room}${dorm.bed_name ? ` · ${dorm.bed_name}` : ''}`),
+        secSuppliesEl.append(
+          el('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;margin-top:6px' },
+            el('strong', {}, `钥匙/锁交接 · ${dorm.building} ${dorm.room}${dorm.bed_name ? ` · ${dorm.bed_name}` : ''}`),
             keyBadgeNode(dorm.key_status || 'idle', {
               blocking: keyBlocking,
               code: dorm.key_code,
@@ -595,10 +627,10 @@ export async function departure(m) {
           )
         );
         if (keyBlocking) {
-          body.push(
+          secSuppliesEl.append(
             el('div', { class: 'notice', 'data-tone': 'danger', role: 'alert' },
               el('div', { class: 'stack-xs', style: 'width:100%' },
-                el('strong', {}, '该生为本宿舍钥匙保管人，离校前必须办妥以下三选一：'),
+                el('strong', {}, `该生为本宿舍钥匙保管人，离校前必须办妥（丢失扣 ${fmtMoney(keyLostFee)}）：`),
                 el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;margin-top:6px' },
                   btn('归还钥匙给老师', {
                     size: 'sm', variant: 'primary', iconName: 'check',
@@ -618,35 +650,40 @@ export async function departure(m) {
           );
         }
         if (logs.length) {
-          body.push(
+          secSuppliesEl.append(
             el('div', { class: 'key-log-list' },
               ...logs.slice(0, 6).map(lg => {
                 const act = KEY_ACTION_LABEL[lg.action] || lg.action;
                 const names = [lg.from_student_name || lg.from_name, lg.to_student_name || lg.to_name].filter(Boolean).join(' → ');
+                const metaStr = [fmtDT(lg.at), lg.by_name || lg.by].filter(Boolean).join(' ');
                 return el('div', { class: 'key-log-item' },
                   el('strong', {}, act),
                   names ? ` · ${names}` : '',
                   Number(lg.deduct_amount) > 0 ? ` · 扣 ${fmtMoney(lg.deduct_amount)}` : '',
                   lg.note ? `（${lg.note}）` : '',
-                  el('span', { class: 'muted' }, ` · ${fmtDT(lg.at)} ${lg.by_name || lg.by || ''}`)
+                  metaStr ? el('span', { class: 'muted' }, ` · ${metaStr}`) : null
                 );
               })
             )
           );
         }
       }
+      body.push(secSuppliesEl);
 
-      // Step 3: 8 项宿舍交接验收清单 + 押金条签字核验（实时联动 Step 4）
+      // Step 2: 2. 离校检查（双卡片专区：宿舍资产检查 vs 宿舍卫生检查）
       body.push(el('hr', { class: 'divider' }));
       const rawIns = dep.inspect && typeof dep.inspect === 'object' ? dep.inspect : {};
       const draftItems = {};
       for (const it of inspectItems) {
         const itemKey = it.k || it.key;
         const cur = rawIns[itemKey];
+        let initDed = cur && Number(cur.deduct) > 0 ? roundMoney(cur.deduct) : 0;
+        if (itemKey === 'key_lock' && initDed === 0 && roundMoney(dep.deduct_key) > 0) initDed = roundMoney(dep.deduct_key);
+        if (itemKey === 'hygiene') initDed = roundIntMoney(initDed || dep.deduct_hygiene);
         draftItems[itemKey] = {
-          ok: cur && cur.ok !== undefined ? !!cur.ok : true,
+          ok: cur && cur.ok !== undefined ? !!cur.ok : (itemKey === 'hygiene' && initDed > 0 ? false : true),
           note: cur && cur.note ? String(cur.note) : '',
-          deduct: cur && Number(cur.deduct) > 0 ? roundMoney(cur.deduct) : (itemKey === 'key_lock' && roundMoney(dep.deduct_key) > 0 ? roundMoney(dep.deduct_key) : 0),
+          deduct: initDed,
         };
         if (itemKey === 'key_lock' && draftItems[itemKey].deduct > 0 && cur && cur.ok === false) {
           draftItems[itemKey].ok = false;
@@ -675,14 +712,16 @@ export async function departure(m) {
       const cleanNoteInp = el('input', {
         class: 'input input-sm',
         value: dep.clean_note || '',
-        placeholder: '查房综合备注（可选）',
+        placeholder: '离校检查综合备注（可选）',
         style: 'min-width:200px;flex:1',
         disabled: !canProcess,
       });
 
       const dKeyValEl = el('span', {}, fmtMoney(0));
       const dDmgValEl = el('span', {}, fmtMoney(0));
+      const dHygValEl = el('span', {}, fmtMoney(0));
       const dSupValEl = el('span', {}, fmtMoney(0));
+      const assetSubValEl = el('strong', { class: 'num' }, fmtMoney(0));
       const sugValEl = el('span', {}, fmtMoney(paidDep));
       const refInp = el('input', {
         type: 'number', min: '0', max: String(paidDep), step: '0.01',
@@ -697,39 +736,50 @@ export async function departure(m) {
       function getTotals() {
         let dKey = 0;
         let dDmg = 0;
+        let dHyg = 0;
         for (const it of inspectItems) {
           const itemKey = it.k || it.key;
           const st = draftItems[itemKey];
-          const amt = st.ok ? 0 : roundMoney(st.deduct);
-          if (itemKey === 'key_lock') dKey += amt;
-          else dDmg += amt;
+          if (itemKey === 'hygiene') {
+            dHyg = st.ok ? 0 : roundIntMoney(st.deduct);
+          } else if (itemKey === 'key_lock') {
+            dKey += st.ok ? 0 : roundMoney(st.deduct);
+          } else {
+            dDmg += st.ok ? 0 : roundMoney(st.deduct);
+          }
         }
+        dDmg = roundMoney(dDmg);
+        dKey = roundMoney(dKey);
         const dSup = roundMoney(supplyDedInp.value);
-        const totalDed = roundMoney(dKey + dDmg + dSup);
+        const totalDed = roundMoney(dKey + dDmg + dHyg + dSup);
         const suggested = Math.max(0, roundMoney(paidDep - totalDed));
-        return { dKey, dDmg, dSup, totalDed, suggested };
+        return { dKey, dDmg, dHyg, dSup, totalDed, suggested };
       }
 
       function syncSummary() {
-        const { dKey, dDmg, dSup, suggested } = getTotals();
+        const { dKey, dDmg, dHyg, dSup, suggested } = getTotals();
         dKeyValEl.textContent = `- ${fmtMoney(dKey)}`;
         dDmgValEl.textContent = `- ${fmtMoney(dDmg)}`;
+        dHygValEl.textContent = `- ${fmtMoney(dHyg)}`;
         dSupValEl.textContent = `- ${fmtMoney(dSup)}`;
+        assetSubValEl.textContent = fmtMoney(dDmg);
         sugValEl.textContent = fmtMoney(suggested);
         if (!refTouched) {
           refInp.value = String(suggested);
         }
       }
 
-      const gridHost = el('div', { class: 'inspect-grid' });
-      function renderInspectGrid() {
-        const cards = inspectItems.map(it => {
+      const assetListHost = el('div', { class: 'inspect-grid' });
+      const hygienePanelHost = el('div', { class: 'stack-sm' });
+
+      function renderAssetPanel() {
+        const cards = assetItems.map(it => {
           const itemKey = it.k || it.key;
           const st = draftItems[itemKey];
           const noteEl = el('input', {
             class: 'input input-sm',
             value: st.note,
-            placeholder: '异常/损坏说明',
+            placeholder: '损坏/缺失说明',
             disabled: !canProcess,
             oninput: (ev) => { st.note = ev.target.value; },
           });
@@ -744,46 +794,163 @@ export async function departure(m) {
               syncSummary();
             },
           });
+          const toRepairBtn = (!st.ok && canReportRepair && j.dorm) ? btn('转维修单', {
+            size: 'sm', variant: 'outline', iconName: 'wrench',
+            title: '直接为该损坏设施生成校园维修工单',
+            onClick: async (ev) => {
+              const target = ev.currentTarget;
+              const desc = `离校查房损坏：${it.label}${st.note ? `（${st.note}）` : ''}（学员：${s.name}）`;
+              await runAction(target, () => api('/api/repairs/report', {
+                dorm_id: j.dorm.id,
+                location_type: 'dorm',
+                description: desc,
+              }), { okMsg: `已为「${it.label}」生成维修工单` });
+            },
+          }) : null;
           return el('div', { class: `inspect-item${st.ok ? '' : ' is-bad'}` },
             el('div', { class: 'inspect-head' },
               el('span', {}, it.label),
               el('div', { class: 'row', style: 'gap:4px' },
-                btn('正常', {
+                btn('完好', {
                   size: 'sm',
                   variant: st.ok ? 'primary' : 'outline',
                   disabled: !canProcess,
                   onClick: () => {
                     st.ok = true;
                     st.deduct = 0;
-                    renderInspectGrid();
+                    renderAssetPanel();
                     syncSummary();
                   },
                 }),
-                btn('异常', {
+                btn('损坏', {
                   size: 'sm',
                   variant: !st.ok ? 'destructive' : 'outline',
                   disabled: !canProcess,
                   onClick: () => {
                     st.ok = false;
                     if (itemKey === 'key_lock' && !st.deduct) st.deduct = keyLostFee;
-                    renderInspectGrid();
+                    renderAssetPanel();
                     syncSummary();
                   },
                 })
               )
             ),
             !st.ok ? noteEl : null,
-            !st.ok ? el('div', { class: 'row', style: 'gap:6px' },
-              el('span', { class: 'muted', style: 'font-size:12px;white-space:nowrap' }, '扣款'),
-              dedEl
+            !st.ok ? el('div', { class: 'row-between', style: 'gap:6px;flex-wrap:wrap' },
+              el('div', { class: 'row', style: 'gap:6px;flex:1' },
+                el('span', { class: 'muted', style: 'font-size:12px;white-space:nowrap' }, '扣款'),
+                dedEl
+              ),
+              toRepairBtn
             ) : null
           );
         });
-        gridHost.replaceChildren(...cards);
+        assetListHost.replaceChildren(...cards);
+      }
+
+      function renderHygienePanel() {
+        const hKey = hygieneItem.k || hygieneItem.key || 'hygiene';
+        const st = draftItems[hKey];
+        const hygNoteInp = el('input', {
+          class: 'input input-sm',
+          value: st.note,
+          placeholder: '卫生检查说明（如地面未扫/垃圾未清/需保洁）',
+          disabled: !canProcess,
+          oninput: (ev) => { st.note = ev.target.value; },
+        });
+        const hygDedInp = el('input', {
+          type: 'number', min: '0', max: '9999', step: '1',
+          class: 'input input-sm num',
+          value: st.deduct > 0 ? String(roundIntMoney(st.deduct)) : '',
+          placeholder: '整数元，如 20',
+          style: 'width:120px',
+          disabled: !canProcess || st.ok,
+          oninput: (ev) => {
+            st.deduct = roundIntMoney(ev.target.value);
+            syncSummary();
+          },
+        });
+        hygienePanelHost.replaceChildren(...[
+          el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
+            el('div', { class: 'row gap-1', style: 'align-items:center' },
+              el('strong', {}, '🧹 宿舍卫生检查'),
+              pill(st.ok ? '卫生达标' : '待整改/扣保洁费', st.ok ? 'ok' : 'danger')
+            ),
+            el('div', { class: 'row', style: 'gap:6px' },
+              btn('达标', {
+                size: 'sm',
+                variant: st.ok ? 'primary' : 'outline',
+                disabled: !canProcess,
+                onClick: () => {
+                  st.ok = true;
+                  st.deduct = 0;
+                  renderHygienePanel();
+                  syncSummary();
+                },
+              }),
+              btn('不达标', {
+                size: 'sm',
+                variant: !st.ok ? 'destructive' : 'outline',
+                disabled: !canProcess,
+                onClick: () => {
+                  st.ok = false;
+                  renderHygienePanel();
+                  syncSummary();
+                },
+              })
+            )
+          ),
+          el('div', { class: 'stack-xs' },
+            el('div', { class: 'muted-sm' }, '卫生核验细项（点击快捷标注异常项）：'),
+            el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+              ...HYGIENE_CHECK_HINTS.map(h => el('button', {
+                type: 'button',
+                class: 'qp-btn',
+                disabled: !canProcess,
+                onclick: () => {
+                  st.ok = false;
+                  st.note = st.note ? (st.note.includes(h) ? st.note : `${st.note}；${h}未达标`) : `${h}未达标`;
+                  renderHygienePanel();
+                  syncSummary();
+                },
+              }, h))
+            )
+          ),
+          el('div', { class: 'field' },
+            el('label', {}, '卫生检查说明'),
+            hygNoteInp
+          ),
+          el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' },
+            el('label', { class: 'muted nowrap' }, '宿舍卫生/保洁扣款（元，整数）：'),
+            hygDedInp
+          ),
+          canProcess ? el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;margin-top:4px' },
+            btn('卫生验收达标并保存', {
+              size: 'sm', variant: 'primary', iconName: 'check',
+              onClick: async (ev) => {
+                st.ok = true;
+                st.deduct = 0;
+                renderHygienePanel();
+                syncSummary();
+                await saveInspect(ev.currentTarget, true);
+              },
+            }),
+            btn('打回重扫（暂存待整改）', {
+              size: 'sm', variant: 'destructive-outline',
+              onClick: async (ev) => {
+                st.ok = false;
+                renderHygienePanel();
+                syncSummary();
+                await saveInspect(ev.currentTarget, false);
+              },
+            })
+          ) : null,
+        ].filter(Boolean));
       }
 
       supplyDedInp.addEventListener('input', syncSummary);
-      renderInspectGrid();
+      renderAssetPanel();
+      renderHygienePanel();
       syncSummary();
 
       async function saveInspect(btnEl, forcePass = true) {
@@ -794,9 +961,10 @@ export async function departure(m) {
           itemsPayload[itemKey] = {
             ok: !!st.ok,
             note: String(st.note || '').trim(),
-            deduct: st.ok ? 0 : roundMoney(st.deduct),
+            deduct: st.ok ? 0 : (itemKey === 'hygiene' ? roundIntMoney(st.deduct) : roundMoney(st.deduct)),
           };
         }
+        const { dKey, dDmg, dHyg, dSup } = getTotals();
         const res = await runAction(btnEl, () => api('/api/depart/inspect', {
           student_id: sid,
           items: itemsPayload,
@@ -804,11 +972,14 @@ export async function departure(m) {
           note: cleanNoteInp.value.trim(),
           receipt_signed: receiptChk.checked ? 1 : 0,
           receipt_note: receiptNoteInp.value.trim(),
-          deduct_supply: roundMoney(supplyDedInp.value),
+          deduct_key: dKey,
+          deduct_damage: dDmg,
+          deduct_hygiene: dHyg,
+          deduct_supply: dSup,
         }), {
           okMsg: r => forcePass
-            ? `查房验收已保存（总扣款 ${fmtMoney(r.total_deduct)}，建议应退 ${fmtMoney(r.suggested_refund)}）`
-            : '已保存为待整改',
+            ? `离校检查已保存（总扣款 ${fmtMoney(r.total_deduct)}，建议应退 ${fmtMoney(r.suggested_refund)}）`
+            : '已打回暂存为待整改',
         });
         if (res !== undefined) {
           if (forcePass) sfx('ok');
@@ -817,10 +988,10 @@ export async function departure(m) {
         }
       }
 
-      body.push(
+      secInspectEl.append(
         el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
           el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-            el('h3', { class: 'panel-title' }, '③ 8 项宿舍交接验收与收据核验'),
+            el('h3', { class: 'panel-title' }, '2. 离校检查（宿舍资产检查 / 宿舍卫生检查）'),
             cleanOk ? pill('已验收通过', 'ok') : pill('待保存验收', 'warn')
           ),
           canProcess ? el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
@@ -833,18 +1004,28 @@ export async function departure(m) {
                   draftItems[itemKey].note = '';
                   draftItems[itemKey].deduct = 0;
                 }
-                renderInspectGrid();
+                renderAssetPanel();
+                renderHygienePanel();
                 syncSummary();
                 await saveInspect(ev.currentTarget, true);
               },
             }),
-            btn('保存查房验收', {
+            btn('保存离校检查', {
               size: 'sm', variant: 'primary', iconName: 'check',
               onClick: (ev) => saveInspect(ev.currentTarget, true),
             })
           ) : null
         ),
-        gridHost,
+        el('div', { class: 'inspect-split-grid' },
+          el('div', { class: 'inspect-panel-asset stack-sm' },
+            el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:6px' },
+              el('strong', {}, '📦 宿舍资产检查（7 项设施）'),
+              el('span', { class: 'muted-sm' }, '资产损坏扣款：', assetSubValEl)
+            ),
+            assetListHost
+          ),
+          el('div', { class: 'inspect-panel-hygiene' }, hygienePanelHost)
+        ),
         el('div', { class: 'receipt-check-bar' },
           el('label', { class: 'row', style: 'gap:6px;cursor:pointer;font-weight:500' },
             receiptChk,
@@ -862,12 +1043,12 @@ export async function departure(m) {
             size: 'sm', variant: 'destructive-outline',
             onClick: (ev) => saveInspect(ev.currentTarget, false),
           }) : null
-        ),
-        el('hr', { class: 'divider' }),
-        el('h3', { class: 'panel-title' }, '④ 公物押金精准核算、手写签字与办结')
+        )
       );
+      body.push(secInspectEl);
+      body.push(el('hr', { class: 'divider' }));
 
-      // Step 4: 扣款汇总 + 电子手写签字 + 办结
+      // Step 3: 3. 费用退还（扣款汇总 + 电子手写签字 + 办结 / 财务同步状态卡）
       const refNote = el('input', {
         class: 'input input-sm',
         value: dep.refund_note || '',
@@ -886,24 +1067,32 @@ export async function departure(m) {
       const paperSignedChk = el('input', { type: 'checkbox' });
 
       const missingReasons = [];
-      if (blocking > 0) missingReasons.push(`① 仍有 ${blocking} 项物资未收回`);
-      if (keyBlocking) missingReasons.push('② 宿舍钥匙待交接');
-      if (!cleanOk) missingReasons.push('③ 8 项查房尚未验收通过');
+      if (blocking > 0) missingReasons.push(`1. 仍有 ${blocking} 项物资未收回`);
+      if (keyBlocking) missingReasons.push('1. 宿舍钥匙待交接');
+      if (!cleanOk) missingReasons.push('2. 离校检查尚未验收通过');
 
-      body.push(
-        el('div', { class: 'deduct-summary-card' },
-          el('div', { class: 'deduct-row' }, el('span', {}, '实缴公物押金'), el('strong', {}, j.deposit && j.deposit.paid ? fmtMoney(paidDep) : '未缴（¥0.00）')),
-          el('div', { class: 'deduct-row' }, el('span', {}, '− 钥匙 / 锁丢失扣款'), dKeyValEl),
-          el('div', { class: 'deduct-row' }, el('span', {}, '− 设施损坏扣款'), dDmgValEl),
-          el('div', { class: 'deduct-row' }, el('span', {}, '− 物资遗失扣款'), dSupValEl),
-          el('div', { class: 'deduct-row is-total' }, el('span', {}, '= 建议应退金额'), sugValEl)
+      secRefundEl.append(...[
+        el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
+          el('h3', { class: 'panel-title' }, '3. 费用退还（押金核算与财务结算）'),
+          has(['deposit.refund', 'fee.record', 'fee.edit']) ? btn('前往财务管理 → 离校退费', {
+            size: 'sm', variant: 'outline', iconName: 'wallet',
+            onClick: () => navigate('#fees', { tab: 'refund' }),
+          }) : null
         ),
-        el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+        el('div', { class: 'deduct-summary-card' },
+          el('div', { class: 'deduct-row' }, el('span', {}, '可退押金上限（实缴公物押金）'), el('strong', {}, j.deposit && j.deposit.paid ? fmtMoney(paidDep) : '未缴（¥0.00）')),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 钥匙 / 锁丢失扣款'), dKeyValEl),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 宿舍资产损坏扣款'), dDmgValEl),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 宿舍卫生 / 保洁扣款'), dHygValEl),
+          el('div', { class: 'deduct-row' }, el('span', {}, '− 物资遗失扣款'), dSupValEl),
+          el('div', { class: 'deduct-row is-total' }, el('span', {}, '= 应退净额'), sugValEl)
+        ),
+        canRefund ? el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
           el('label', { class: 'muted nowrap' }, '实退金额（元）：'),
           refInp,
           el('span', { class: 'muted', style: 'font-size:12px' }, `上限 ${fmtMoney(paidDep)}`),
           refNote
-        ),
+        ) : null,
         sigPad ? el('div', { class: 'stack-xs' },
           el('div', { class: 'row-between', style: 'gap:8px;flex-wrap:wrap;align-items:center' },
             el('span', { class: 'muted', style: 'font-size:13px;font-weight:500' }, '电子手写签字确认（支持鼠标与触屏）：'),
@@ -912,7 +1101,12 @@ export async function departure(m) {
           sigPad.el
         ) : null,
         missingReasons.length ? el('div', { class: 'notice', 'data-tone': 'warn', role: 'status' },
-          el('span', {}, `完成退押金前还需完成：${missingReasons.join('；')}`)
+          el('span', {}, `完成费用退还前还需完成：${missingReasons.join('；')}`)
+        ) : null,
+        !canRefund ? el('div', { class: 'notice', 'data-tone': missingReasons.length ? 'info' : 'ok', role: 'status' },
+          el('span', {}, missingReasons.length
+            ? '完成「物资交回」与「离校检查」保存后，将自动同步至【财务管理 → 离校退费】等待财务结算。'
+            : '✅ 已同步至【财务管理 → 离校退费】待财务结算（当前账号无退费权限，由财务老师核对签字后完结）。')
         ) : null,
         el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
           canRefund ? btn(
@@ -924,8 +1118,9 @@ export async function departure(m) {
               onClick: async (ev) => {
                 const btnEl = ev.currentTarget;
                 const val = refInp.value === '' ? 0 : roundMoney(refInp.value);
-                if (val > paidDep) {
-                  toast(`实退金额不能超过实缴押金 ${fmtMoney(paidDep)}`, 'warn');
+                const { dKey, dDmg, dHyg, dSup, totalDed, suggested } = getTotals();
+                if (val > suggested) {
+                  toast(`实退金额不能超过应退净额上限 ${fmtMoney(suggested)}`, 'warn');
                   refInp.focus();
                   return;
                 }
@@ -933,8 +1128,7 @@ export async function departure(m) {
                   toast('请先在上方手写签字，或勾选「已纸质签字存档」后再办结', 'warn');
                   return;
                 }
-                const { dKey, dDmg, dSup } = getTotals();
-                if (!(await askConfirm('确认退押金并完成离校？', `实退 ${fmtMoney(val)}（扣款合计 ${fmtMoney(dKey + dDmg + dSup)}），操作后自动释放床位且不可撤销。`, { danger: true, ok: '确认退押金' }))) return;
+                if (!(await askConfirm('确认退押金并完成离校？', `实退 ${fmtMoney(val)}（扣款合计 ${fmtMoney(totalDed)}，含卫生扣款 ${fmtMoney(dHyg)}），操作后自动释放床位且不可撤销。`, { danger: true, ok: '确认退押金' }))) return;
                 const res = await runAction(btnEl, () => api('/api/depart/refund', {
                   student_id: sid,
                   refund: val,
@@ -944,6 +1138,7 @@ export async function departure(m) {
                   receipt_note: receiptNoteInp.value.trim(),
                   deduct_key: dKey,
                   deduct_damage: dDmg,
+                  deduct_hygiene: dHyg,
                   deduct_supply: dSup,
                 }), {
                   okMsg: `${s.name} 已完成离校`,
@@ -956,8 +1151,8 @@ export async function departure(m) {
                 }
               },
             }
-          ) : el('span', { class: 'text-warn' }, '缺少「退还押金」权限，请交由财务/校长完成'),
-          btn('撤销离校办理', {
+          ) : el('span', { class: 'muted-sm' }, '如需财务立刻结算，请提醒财务在【财务管理 → 离校退费】办理'),
+          canProcess ? btn('撤销离校办理', {
             size: 'sm', variant: 'ghost', iconName: 'undo-2',
             onClick: async (ev) => {
               const btnEl = ev.currentTarget;
@@ -968,9 +1163,16 @@ export async function departure(m) {
                 loadList(true);
               }
             },
-          })
-        )
-      );
+          }) : null
+        ),
+      ].filter(Boolean));
+      body.push(secRefundEl);
+
+      if (focusStep === 'inspect') {
+        setTimeout(() => secInspectEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
+      } else if (focusStep === 'refund') {
+        setTimeout(() => secRefundEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60);
+      }
     }
 
     const card = el('section', { class: 'panel stack-sm', style: 'border-color:var(--primary)' },
@@ -1021,9 +1223,26 @@ export async function departure(m) {
     })
   );
 
+  const stageSteps = [
+    { key: 'supplies', label: '1. 物资交回', desc: '宿舍物资 / 校园卡 / 钥匙锁', quick: 'unret' },
+    { key: 'inspect', label: '2. 离校检查', desc: '宿舍资产检查 / 宿舍卫生检查', quick: 'ing' },
+    { key: 'refund', label: '3. 费用退还', desc: '押金扣款核算 / 财务退费结算', quick: 'ready' },
+  ];
+  stepNavHost.replaceChildren(el('div', { class: 'stepper', style: 'margin-bottom:0' },
+    ...stageSteps.map((st, idx) => el('button', {
+      type: 'button',
+      class: `step-btn${focusStep === st.key ? ' is-active' : ''}`,
+      onclick: () => navigate('#departure', { step: st.key }),
+    },
+      el('span', { class: 'step-num' }, String(idx + 1)),
+      el('span', {}, `${st.label} · ${st.desc}`)
+    ))
+  ));
+
   m.append(
-    pageHeader('离校办理', '四步可视化流程：物资收回 → 钥匙/锁交接门禁 → 8 项查房与收据核验 → 押金核算与电子手写签字', headRight),
+    pageHeader('学员离校', '三步闭环：1. 物资交回（物资/校园卡/钥匙） → 2. 离校检查（宿舍资产 / 宿舍卫生） → 3. 费用退还（同步财务结算）', headRight),
     el('div', { class: 'stack' },
+      stepNavHost,
       kpiWrap,
       panel,
       el('section', { class: 'panel' },

@@ -1,4 +1,4 @@
-// 极速费用中心：欠费待办专区看板 + 走读免住宿费 + 一键收清学费/住宿费 + 收费方案模板 + 财务流水抽屉
+// 财务管理：双主业页签（学员缴费 + 离校退费结算）· 欠费待办专区 · 走读免住宿费 · 一键收清 · 财务退费台账
 import {
   api, state, has, fmtDT, fmtMoney, statusTone, downloadFile,
   getFeePresets, getHashParams, onDataChange, navigate,
@@ -11,6 +11,7 @@ import {
 import { createDataTable, densityButton } from '../table.js';
 import { FEE_ITEMS, mountFeeEditor } from '../fee_editor.js';
 import { openFeePresetManager } from '../fee_presets.js';
+import { createSignaturePad } from '../signature_pad.js';
 import { pageEnter, sfx } from '../fx.js';
 
 const PAY_METHODS = ['微信', '支付宝', '银行卡/转账', '现金'];
@@ -54,7 +55,22 @@ export async function fees(m) {
   safeSessionRemove('fee_sid');
   const canEditPaid = has('fee.edit');
   const canExport = has('report.export');
+  const canRefund = has('deposit.refund');
+  const canSeeTuition = has(['fee.record', 'fee.edit', 'fee.override', 'report.view']);
+  const canSeeRefund = has(['deposit.refund', 'depart.process', 'fee.record', 'fee.edit']);
 
+  const reqTab = hp.get('tab') || '';
+  let activeTab = reqTab === 'refund'
+    ? 'refund'
+    : (reqTab === 'tuition' ? 'tuition' : (!canSeeTuition && canSeeRefund ? 'refund' : 'tuition'));
+
+  const tabBar = el('div', { class: 'stu-view-tabs', role: 'tablist', 'aria-label': '财务管理模块切换' });
+  const tuitionView = el('div', { class: 'stack' });
+  const refundView = el('div', { class: 'stack', hidden: true });
+
+  /* =====================================================================
+   * Tab 1：学员缴费（完整保留欠费专区、一键收清、收费方案与流水）
+   * ===================================================================== */
   const editor = el('div', { hidden: true });
   const arrearsBannerHost = el('div');
   const truncHost = el('div');
@@ -350,7 +366,7 @@ export async function fees(m) {
         el('div', { class: 'row', style: 'gap:6px' },
           btn('财务流水 / 档案', { size: 'sm', variant: 'outline', iconName: 'history', onClick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { tab: 'fees', listIds: dt.getIds() }) }),
           has('dorm.assign') && !j.dorm && !isWalkin(s) && !['离校办理中', '已离校'].includes(s.status)
-            ? btn('去房态图', { size: 'sm', variant: 'outline', iconName: 'bed-double', onClick: () => navigate('#dorm', { assign: s.id }) })
+            ? btn('去分宿舍', { size: 'sm', variant: 'outline', iconName: 'bed-double', onClick: () => navigate('#checkin', { station: 'dorm', sid: s.id }) })
             : null,
           btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => { editorSeq += 1; editor.replaceChildren(); editor.hidden = true; } })
         )
@@ -363,7 +379,6 @@ export async function fees(m) {
     if (scroll) editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
-  /* ---- 收费方案模板管理弹窗（共享模块） ---- */
   function openPresetManager() {
     openFeePresetManager(async () => {
       presets = await getFeePresets(true).catch(() => presets);
@@ -372,6 +387,7 @@ export async function fees(m) {
 
   let didInitialDefault = false;
   async function loadList(silent = false) {
+    if (!canSeeTuition) return;
     const my = ++loadSeq;
     try {
       const [j, prs] = await Promise.all([
@@ -401,37 +417,446 @@ export async function fees(m) {
   kwInput.addEventListener('input', () => renderTable(true));
   [stSel, sexSel, clsSel].forEach(s => s.addEventListener('change', () => renderTable(true)));
 
-  const unsub = onDataChange(['fees', 'students'], () => { if (editor.hidden) loadList(true); });
+  tuitionView.append(
+    arrearsBannerHost,
+    editor,
+    el('section', { class: 'panel stack-sm' },
+      truncHost,
+      qpHost,
+      el('div', { class: 'filter-bar' },
+        kwInput, stSel, sexSel, clsSel,
+        btn('重置', { size: 'sm', variant: 'ghost', className: 'btn-reset', onClick: () => { kwInput.value = ''; stSel.value = ''; sexSel.value = ''; clsSel.value = ''; feeQuick = 'all'; renderArrearsBanner(); renderPills(); renderTable(true); } }),
+        densityButton(),
+        btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: (e) => runAction(e.currentTarget, () => loadList(false)) }),
+        countMeta
+      ),
+      dt.el
+    )
+  );
+
+  /* =====================================================================
+   * Tab 2：离校退费（财务离校押金/费用退还结算工作台）
+   * ===================================================================== */
+  const refundBannerHost = el('div');
+  const refundTruncHost = el('div');
+  const refundQpHost = el('div');
+  const refundMeta = el('span', { class: 'filter-meta num' }, '');
+  const refundKw = el('input', { type: 'search', class: 'input input-sm filter-kw', placeholder: '搜索报到号、姓名、校区、班级、宿舍、经办人…', 'aria-label': '搜索离校退费学员' });
+  const refundClsSel = el('select', { class: 'select select-sm', 'aria-label': '按班级筛选退费学员' }, el('option', { value: '' }, '全部班级'));
+
+  let refundRows = [];
+  let refundSummary = { pending_refund_count: 0, refunded_count: 0 };
+  let refundState = hp.get('refund_state') || 'pending';
+  let refundSeq = 0;
+
+  function openRefundSettlementModal(s) {
+    const cap = s.deposit_paid ? Math.max(0, Number(s.deposit_amount) || 0) : 0;
+    const origKey = Number(s.deduct_key) || 0;
+    const origDmg = Number(s.deduct_damage) || 0;
+    const origHyg = Math.round(Number(s.deduct_hygiene) || 0);
+    const origSup = Number(s.deduct_supply) || 0;
+
+    const blockers = [];
+    if (s.status !== '离校办理中') blockers.push(`当前状态为「${s.status}」，尚未进入「离校办理中」`);
+    if (Number(s.unreturned) > 0) blockers.push(`宿管还有 ${s.unreturned} 项已领物资未收回`);
+    if (s.key_blocking) blockers.push('该生仍保管宿舍钥匙未归还或未登记丢失');
+    if (!s.clean_ok) blockers.push('宿管尚未完成离校查房与宿舍卫生检查');
+
+    const dkInp = el('input', { type: 'number', min: 0, step: '0.01', class: 'input num', value: String(origKey) });
+    const ddInp = el('input', { type: 'number', min: 0, step: '0.01', class: 'input num', value: String(origDmg) });
+    const dhInp = el('input', { type: 'number', min: 0, step: '1', class: 'input num', value: String(origHyg) });
+    const dsInp = el('input', { type: 'number', min: 0, step: '0.01', class: 'input num', value: String(origSup) });
+    const initDeduct = Math.round((origKey + origDmg + origHyg + origSup) * 100) / 100;
+    const initMax = Math.max(0, Math.round((cap - initDeduct) * 100) / 100);
+    const refundInp = el('input', { type: 'number', min: 0, step: '0.01', class: 'input num', value: String(initMax) });
+    const noteInp = el('input', { class: 'input', value: s.refund_note || '', placeholder: '退款备注（若调减宿管已登记扣款则必填说明原因）' });
+    const summaryText = el('div', { class: 'notice', 'data-tone': 'info' }, '');
+    let refundTouched = false;
+    refundInp.addEventListener('input', () => { refundTouched = true; });
+
+    const calcNumbers = () => {
+      const dk = Math.max(0, Number(dkInp.value) || 0);
+      const dd = Math.max(0, Number(ddInp.value) || 0);
+      const dh = Math.max(0, Math.trunc(Number(dhInp.value) || 0));
+      const ds = Math.max(0, Number(dsInp.value) || 0);
+      const totalD = Math.round((dk + dd + dh + ds) * 100) / 100;
+      const maxR = Math.max(0, Math.round((cap - totalD) * 100) / 100);
+      return { dk, dd, dh, ds, totalD, maxR };
+    };
+
+    const syncCalc = () => {
+      const { totalD, maxR } = calcNumbers();
+      if (!refundTouched) refundInp.value = String(maxR);
+      summaryText.textContent = `已缴押金上限 ${fmtMoney(cap)} − 扣款合计 ${fmtMoney(totalD)} = 建议实退净额 ${fmtMoney(maxR)}`;
+    };
+    [dkInp, ddInp, dhInp, dsInp].forEach(inp => inp.addEventListener('input', syncCalc));
+    syncCalc();
+
+    const sigPad = createSignaturePad({ width: 420, height: 120, label: '可选：学员或代领人手写签字确认' });
+
+    openDialog({
+      title: `离校退费结算：${s.name}`,
+      description: `${s.report_no ? s.report_no + ' · ' : ''}${s.campus || '未分校区'} · ${s.class_name || '未分班'} · ${s.dorm_snapshot || s.dorm_label || '未住校'}`,
+      size: 'lg',
+      content: el('div', { class: 'stack-sm' },
+        blockers.length ? el('div', { class: 'notice', 'data-tone': 'warn' },
+          el('div', { style: 'font-weight:600;margin-bottom:4px' }, '宿管前置离校步骤尚未全部完成，暂不可结算退费：'),
+          el('div', { class: 'fs-sm' }, blockers.join('；')),
+          has('depart.process') ? el('div', { class: 'mt-1' },
+            btn('前往离校管理补齐前置检查 →', {
+              size: 'sm', variant: 'outline', iconName: 'door-open',
+              onClick: () => navigate('#departure', { step: s.unreturned > 0 || s.key_blocking ? 'supplies' : 'inspect', sid: s.id }),
+            })
+          ) : null
+        ) : null,
+        summaryText,
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '钥匙 / 锁具扣款（元）'), dkInp),
+          el('div', { class: 'field' }, el('label', {}, '宿舍资产损坏扣款（元）'), ddInp),
+          el('div', { class: 'field' }, el('label', {}, '宿舍卫生扣款（元，整数）'), dhInp),
+          el('div', { class: 'field' }, el('label', {}, '物资缺损扣款（元）'), dsInp)
+        ),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '本次实退金额（元）*'), refundInp),
+          el('div', { class: 'field' }, el('label', {}, '退费备注 / 扣款调整说明'), noteInp)
+        ),
+        el('div', { class: 'field' }, el('label', {}, '电子签字确认（可选）'), sigPad.el)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '确认完成退费结算',
+          variant: 'primary',
+          iconName: 'check',
+          disabled: blockers.length > 0,
+          onClick: async ({ event }) => {
+            if (blockers.length) {
+              toast('请先由宿管完成物资交回与离校查房检查', 'warn');
+              return false;
+            }
+            const { dk, dd, dh, ds, maxR } = calcNumbers();
+            const rawDh = Number(dhInp.value || 0);
+            if (!Number.isInteger(rawDh) || rawDh < 0) {
+              toast('宿舍卫生扣款必须为非负整数', 'warn');
+              dhInp.focus();
+              return false;
+            }
+            const refVal = refundInp.value.trim() === '' ? 0 : Number(refundInp.value);
+            if (!Number.isFinite(refVal) || refVal < 0) {
+              toast('请输入有效的实退金额', 'warn');
+              refundInp.focus();
+              return false;
+            }
+            if (refVal > maxR) {
+              toast(`实退金额不能超过押金减扣款上限 ${fmtMoney(maxR)}`, 'warn');
+              refundInp.focus();
+              return false;
+            }
+            const reduced = dk < origKey || dd < origDmg || dh < origHyg || ds < origSup;
+            const noteVal = noteInp.value.trim();
+            if (reduced && !noteVal) {
+              toast('调减宿管已登记的扣款必须填写说明原因', 'warn');
+              noteInp.focus();
+              return false;
+            }
+            const payload = {
+              student_id: s.id,
+              refund: refVal,
+              refund_note: noteVal,
+              override_deduct_reason: reduced ? noteVal : '',
+              deduct_key: dk,
+              deduct_damage: dd,
+              deduct_hygiene: dh,
+              deduct_supply: ds,
+              sign_png: sigPad.isEmpty() ? '' : sigPad.toDataUrl(),
+            };
+            const r = await runAction(event && event.currentTarget, () => api('/api/depart/refund', payload), {
+              okMsg: `已完成 ${s.name} 离校退费结算（实退 ${fmtMoney(refVal)}）`,
+            });
+            if (r === undefined) return false;
+            sfx('ok');
+            loadRefundList(true);
+            loadList(true);
+          },
+        },
+      ],
+    });
+  }
+
+  const refundDt = createDataTable({
+    columns: [
+      {
+        key: 'name', label: '报到号 / 姓名', sortable: true,
+        render: s => el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+          s.report_no ? el('span', { class: 'num muted fs-xs' }, s.report_no) : null,
+          el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { tab: 'fees' }) }, s.name),
+          pill(s.status, statusTone(s.status))
+        ),
+      },
+      {
+        key: 'class_name', label: '校区 · 班级 · 宿舍', sortable: true,
+        render: s => el('div', {},
+          el('div', {}, [s.campus || '未分校区', s.class_name || '未分班'].join(' · ')),
+          el('div', { class: 'muted fs-xs' }, s.dorm_snapshot || s.dorm_label || '未住校')
+        ),
+      },
+      {
+        key: 'unreturned', label: '物资交回', class: 'nowrap',
+        render: s => {
+          const items = [];
+          if (Number(s.unreturned) > 0) items.push(pill(`未还 ${s.unreturned} 项`, 'warn'));
+          if (s.key_blocking) items.push(pill('钥匙未还', 'danger'));
+          if (s.water_card_no) items.push(pill(`校园卡 ${s.water_card_no} 未退`, 'warn'));
+          if (!items.length) items.push(pill('物资已清', 'ok'));
+          return el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' }, ...items);
+        },
+      },
+      {
+        key: 'clean_ok', label: '离校检查（资产/卫生）', class: 'nowrap',
+        render: s => el('div', { class: 'stack-sm', style: 'gap:2px' },
+          s.clean_ok ? pill('查房/卫生通过', 'ok') : pill('待宿管检查', 'warn'),
+          (Number(s.deduct_damage) > 0 || Number(s.deduct_hygiene) > 0)
+            ? el('span', { class: 'muted fs-xs num' }, `资产¥${Number(s.deduct_damage) || 0} / 卫生¥${Number(s.deduct_hygiene) || 0}`)
+            : null
+        ),
+      },
+      {
+        key: 'deposit_amount', label: '已缴可退上限', sortable: true, align: 'right', class: 'num nowrap',
+        sortVal: s => (s.deposit_paid ? (Number(s.deposit_amount) || 0) : 0),
+        render: s => s.deposit_paid ? el('span', {}, fmtMoney(s.deposit_amount)) : el('span', { class: 'muted' }, '未缴 ¥0'),
+      },
+      {
+        key: 'deduct_total', label: '分项扣款明细', sortable: true, class: 'num nowrap',
+        sortVal: s => Number(s.deduct_total) || 0,
+        render: s => {
+          const dk = Number(s.deduct_key) || 0;
+          const dd = Number(s.deduct_damage) || 0;
+          const dh = Number(s.deduct_hygiene) || 0;
+          const ds = Number(s.deduct_supply) || 0;
+          const tot = Number(s.deduct_total) || (dk + dd + dh + ds);
+          if (tot <= 0) return el('span', { class: 'muted' }, '无扣款');
+          const parts = [
+            dk > 0 ? `钥匙¥${dk}` : '',
+            dd > 0 ? `资产¥${dd}` : '',
+            dh > 0 ? `卫生¥${dh}` : '',
+            ds > 0 ? `物资¥${ds}` : '',
+          ].filter(Boolean).join(' · ');
+          return el('div', {},
+            el('div', { class: 'text-danger', style: 'font-weight:600' }, `-${fmtMoney(tot)}`),
+            el('div', { class: 'muted fs-xs' }, parts)
+          );
+        },
+      },
+      {
+        key: 'net_refund', label: '应退 / 实退净额', sortable: true, align: 'right', class: 'num nowrap',
+        sortVal: s => {
+          if (s.refund_ok) return Number(s.refund) || 0;
+          const cap = s.deposit_paid ? Math.max(0, Number(s.deposit_amount) || 0) : 0;
+          return Math.max(0, cap - (Number(s.deduct_total) || 0));
+        },
+        render: s => {
+          if (s.refund_ok) {
+            return el('div', {},
+              el('strong', { class: 'fee-cell is-paid' }, `已退 ${fmtMoney(s.refund)}`),
+              s.depart_at ? el('div', { class: 'muted fs-xs' }, `${fmtDT(s.depart_at).slice(5)}${s.by_name ? ' · ' + s.by_name : ''}`) : null
+            );
+          }
+          const cap = s.deposit_paid ? Math.max(0, Number(s.deposit_amount) || 0) : 0;
+          const net = Math.max(0, Math.round((cap - (Number(s.deduct_total) || 0)) * 100) / 100);
+          return el('strong', {}, fmtMoney(net));
+        },
+      },
+      {
+        key: 'ops', label: '操作', class: 'nowrap', cardHide: false,
+        render: s => {
+          const ready = s.status === '离校办理中' && Number(s.unreturned) === 0 && !s.key_blocking && Boolean(s.clean_ok);
+          return el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+            !s.refund_ok && canRefund ? btn(ready ? '办理退费结算' : '查看前置/结算', {
+              size: 'sm',
+              variant: ready ? 'primary' : 'outline',
+              iconName: 'receipt',
+              onClick: () => openRefundSettlementModal(s),
+            }) : null,
+            s.refund_ok ? pill('已退费结清', 'ok') : null,
+            !s.refund_ok && has('depart.process') ? btn('离校查房', {
+              size: 'sm', variant: 'ghost',
+              onClick: () => navigate('#departure', { step: s.unreturned > 0 || s.key_blocking ? 'supplies' : 'inspect', sid: s.id }),
+            }) : null
+          );
+        },
+      },
+    ],
+    emptyIcon: 'receipt',
+    emptyTitle: '当前没有符合条件的离校退费记录',
+    emptyDesc: '宿管发起离校并完成查房后，待退费学员将自动同步至此结算',
+  });
+
+  function renderRefundBanner() {
+    const card = (label, num, sub, stateKey, tone) => el('button', {
+      type: 'button',
+      class: refundState === stateKey ? 'arrears-stat-card is-active' : 'arrears-stat-card',
+      'data-tone': tone,
+      onclick: () => {
+        refundState = stateKey;
+        loadRefundList(false);
+      },
+    },
+      el('div', { class: 'muted-sm' }, label),
+      el('div', { class: 'num', style: 'font-size:1.4rem;font-weight:700;margin:2px 0' }, `${num} 人`),
+      el('div', { class: 'fs-xs muted' }, sub)
+    );
+    refundBannerHost.replaceChildren(
+      el('section', { class: 'arrears-banner' },
+        el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px;margin-bottom:10px' },
+          el('div', { class: 'row gap-2' },
+            el('strong', {}, '离校退费财务结算台'),
+            pill(`待退费 ${refundSummary.pending_refund_count || 0} 人`, refundSummary.pending_refund_count > 0 ? 'warn' : 'ok')
+          ),
+          el('span', { class: 'muted-sm' }, '核对宿舍资产/卫生/钥匙/物资扣款后，在此完成最终押金与费用退还结算')
+        ),
+        el('div', { class: 'arrears-stat-grid' },
+          card('待退费结算', refundSummary.pending_refund_count || 0, '已发起离校，等待财务退费', 'pending', 'warn'),
+          card('已完成退费', refundSummary.refunded_count || 0, '已结算并完成离校闭环', 'done', 'info')
+        )
+      )
+    );
+  }
+
+  function renderRefundPills() {
+    refundQpHost.replaceChildren(quickPillsBar([
+      { key: 'pending', label: '待退费', tone: 'warn', count: refundSummary.pending_refund_count || 0 },
+      { key: 'done', label: '已退费', tone: 'ok', count: refundSummary.refunded_count || 0 },
+      { key: 'all', label: '全部离校/在读' },
+    ], refundState, (k) => {
+      refundState = k;
+      loadRefundList(false);
+    }));
+  }
+
+  function renderRefundTable(resetPage = false) {
+    const kw = refundKw.value;
+    const cl = refundClsSel.value;
+    const filtered = refundRows.filter(s => {
+      if (cl === '__none__' && s.class_name) return false;
+      if (cl && cl !== '__none__' && s.class_name !== cl) return false;
+      return matchKw(kw, s.report_no, s.name, s.phone, s.campus, s.class_name, s.dorm_label, s.dorm_snapshot, s.by_name, s.refund_note);
+    });
+    const totalRefunded = filtered.filter(x => x.refund_ok).reduce((a, b) => a + (Number(b.refund) || 0), 0);
+    refundMeta.textContent = `显示 ${filtered.length} 条${totalRefunded > 0 ? ` · 已退合计 ${fmtMoney(totalRefunded)}` : ''}`;
+    refundDt.setRows(filtered, { resetPage });
+  }
+
+  async function loadRefundList(silent = false) {
+    if (!canSeeRefund) return;
+    const my = ++refundSeq;
+    const qs = new URLSearchParams();
+    if (refundState === 'pending' || refundState === 'done') qs.set('refund_state', refundState);
+    try {
+      const j = await api('/api/depart/list' + (qs.toString() ? `?${qs.toString()}` : ''), undefined, 'GET', { silent });
+      if (my !== refundSeq) return;
+      refundRows = j.students || [];
+      refundSummary = j.summary || { pending_refund_count: 0, refunded_count: 0 };
+      refundTruncHost.replaceChildren(...[truncatedNotice(j)].filter(Boolean));
+      fillSelect(refundClsSel, '全部班级', j.classes || [], [['__none__', '未分班']]);
+      renderRefundBanner();
+      renderRefundPills();
+      renderRefundTable(false);
+    } catch (e) {
+      if (my !== refundSeq) return;
+      toast(e.message, 'err');
+    }
+  }
+
+  refundKw.addEventListener('input', () => renderRefundTable(true));
+  refundClsSel.addEventListener('change', () => renderRefundTable(true));
+
+  refundView.append(
+    refundBannerHost,
+    el('section', { class: 'panel stack-sm' },
+      refundTruncHost,
+      refundQpHost,
+      el('div', { class: 'filter-bar' },
+        refundKw, refundClsSel,
+        btn('重置', { size: 'sm', variant: 'ghost', className: 'btn-reset', onClick: () => { refundKw.value = ''; refundClsSel.value = ''; renderRefundTable(true); } }),
+        densityButton(),
+        btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: (e) => runAction(e.currentTarget, () => loadRefundList(false)) }),
+        refundMeta
+      ),
+      refundDt.el
+    )
+  );
+
+  /* =====================================================================
+   * 顶部双主业页签切换与初始化
+   * ===================================================================== */
+  function syncTabs(pushUrl = false) {
+    if (activeTab === 'tuition' && !canSeeTuition && canSeeRefund) activeTab = 'refund';
+    if (activeTab === 'refund' && !canSeeRefund && canSeeTuition) activeTab = 'tuition';
+
+    const tabs = [
+      canSeeTuition ? { key: 'tuition', label: '学员缴费', ico: 'wallet' } : null,
+      canSeeRefund ? { key: 'refund', label: '离校退费', ico: 'receipt', badge: refundSummary.pending_refund_count || 0 } : null,
+    ].filter(Boolean);
+
+    tabBar.replaceChildren(...tabs.map(t => el('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': activeTab === t.key ? 'true' : 'false',
+      class: activeTab === t.key ? 'ctx-subtab is-active' : 'ctx-subtab',
+      onclick: () => {
+        if (activeTab === t.key) return;
+        activeTab = t.key;
+        syncTabs(true);
+        if (activeTab === 'refund') loadRefundList(false);
+        else loadList(false);
+      },
+    },
+      el('span', {}, t.label),
+      t.badge > 0 ? pill(String(t.badge), 'warn') : null
+    )));
+
+    tuitionView.hidden = activeTab !== 'tuition';
+    refundView.hidden = activeTab !== 'refund';
+
+    if (pushUrl) {
+      const next = new URLSearchParams(getHashParams());
+      next.set('tab', activeTab);
+      history.replaceState(null, '', `#fees?${next.toString()}`);
+    }
+  }
+
+  const unsub = onDataChange(['fees', 'students', 'dorms'], () => {
+    if (activeTab === 'tuition' && editor.hidden) loadList(true);
+    if (activeTab === 'refund') loadRefundList(true);
+  });
   state.cleanup = () => unsub();
 
   const headerActions = [
     canEditPaid ? btn('管理收费方案', { variant: 'outline', iconName: 'tag', onClick: openPresetManager }) : null,
     has('report.view') ? btn('日终收银对账', { variant: 'outline', iconName: 'receipt', onClick: () => navigate('#reports', { tab: 'reconcile' }) }) : null,
-    canExport ? btn('导出 Excel', {
+    canExport && canSeeTuition ? btn('导出缴费 Excel', {
       variant: 'outline', iconName: 'download',
       onClick: (e) => runAction(e.currentTarget, () => downloadFile('/api/fees/list?format=xlsx', '学生缴费明细.xlsx')),
     }) : null,
   ].filter(Boolean);
 
   m.append(
-    pageHeader('缴费财务', '欠费待缴专区一目了然：支持一键收清学费/住宿费、走读生自动免住宿费、收费方案套用与日终对账', headerActions),
-    el('div', { class: 'stack' },
-      arrearsBannerHost,
-      editor,
-      el('section', { class: 'panel stack-sm' },
-        truncHost,
-        qpHost,
-        el('div', { class: 'filter-bar' },
-          kwInput, stSel, sexSel, clsSel,
-          btn('重置', { size: 'sm', variant: 'ghost', className: 'btn-reset', onClick: () => { kwInput.value = ''; stSel.value = ''; sexSel.value = ''; clsSel.value = ''; feeQuick = 'all'; renderArrearsBanner(); renderPills(); renderTable(true); } }),
-          densityButton(),
-          btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: (e) => runAction(e.currentTarget, () => loadList(false)) }),
-          countMeta
-        ),
-        dt.el
-      )
-    )
+    pageHeader('财务管理', '覆盖学员学费/住宿费欠费追缴、一键收清与离校押金扣款退费结算全流程', headerActions),
+    tabBar,
+    tuitionView,
+    refundView
   );
-  await loadList(false);
-  if (preId) openEditor(preId, true);
+
+  syncTabs(false);
+  if (activeTab === 'refund') {
+    await loadRefundList(false);
+    syncTabs(false);
+  } else {
+    await Promise.all([
+      loadList(false),
+      canSeeRefund ? loadRefundList(true) : Promise.resolve(),
+    ]);
+    syncTabs(false);
+    if (preId) openEditor(preId, true);
+  }
 }

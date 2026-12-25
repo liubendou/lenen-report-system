@@ -3,14 +3,14 @@ import { state, fmtDT, fmtMoney } from './api.js';
 import { el, openDialog, segControl } from './ui.js';
 
 const DEFAULT_INSPECT_ITEMS = [
-  { k: 'hygiene', label: '卫生情况' },
-  { k: 'doors', label: '门窗情况' },
-  { k: 'glass', label: '玻璃情况' },
-  { k: 'power', label: '插座电源' },
-  { k: 'furniture', label: '桌椅情况' },
-  { k: 'lights', label: '电灯' },
-  { k: 'ac', label: '空调' },
-  { k: 'key_lock', label: '钥匙/锁' },
+  { k: 'hygiene', label: '卫生情况', group: 'hygiene' },
+  { k: 'doors', label: '门窗情况', group: 'asset' },
+  { k: 'glass', label: '玻璃情况', group: 'asset' },
+  { k: 'power', label: '插座电源', group: 'asset' },
+  { k: 'furniture', label: '桌椅情况', group: 'asset' },
+  { k: 'lights', label: '电灯', group: 'asset' },
+  { k: 'ac', label: '空调', group: 'asset' },
+  { k: 'key_lock', label: '钥匙/锁', group: 'asset' },
 ];
 
 const KEY_STATUS_TEXT = {
@@ -99,16 +99,28 @@ function buildReceiptNode(detail) {
   const bookList = (detail.books || []).filter(x => x.count > 0);
   const bookTxt = bookList.map(x => `${x.name}×${x.count}`).join('、') || '暂无';
 
+  let rcs = s.receipts;
+  if (!rcs && s.receipts_json) {
+    try { rcs = typeof s.receipts_json === 'string' ? JSON.parse(s.receipts_json) : s.receipts_json; } catch { rcs = {}; }
+  }
+  rcs = rcs && typeof rcs === 'object' ? rcs : {};
+  const promiseTxt = rcs.signed ? '已签' : '待签';
+  const ticketParts = [
+    rcs.deposit_receipt ? '押金票据已领' : '押金票据待领',
+    isWalkin ? '走读免住宿票据' : (rcs.dorm_receipt ? '住宿票据已领' : '住宿票据待领'),
+  ];
+  const ticketTxt = ticketParts.join(' / ');
+
   const row = (k, v) => el('div', { class: 'pr-row' }, el('span', { class: 'pr-k' }, k), el('strong', { class: 'pr-v' }, v));
 
   const stamps = [
-    { label: '1. 报到采集', status: s.checkin_at ? '✓ 已核对' : '□ 待核对' },
+    { label: '1. 学员报到', status: s.checkin_at ? '✓ 已报到' : '□ 待报到' },
     { label: '2. 财务核验', status: tuitionPaid && lodgingPaid ? '✓ 已核验' : '□ 待交费' },
-    { label: '3. 分宿宿管', status: isWalkin ? '— 走读免' : (detail.dorm ? '✓ 已分宿' : '□ 待分宿') },
-    { label: '4. 教室排座', status: (seatObj || seatNo) ? '✓ 已排座' : '□ 待排座' },
-    { label: '5. 宿舍物资', status: supList.length > 0 ? '✓ 已领取' : '□ 待领取' },
-    { label: '6. 水卡办理', status: wcNo ? `✓ ${wcNo}` : '□ 待办理' },
-    { label: '7. 教材发放', status: bookList.length > 0 ? '✓ 已领书' : '□ 待领书' },
+    { label: '3. 分配宿舍', status: isWalkin ? '— 走读免' : (detail.dorm ? '✓ 已分宿' : '□ 待分宿') },
+    { label: '4. 领取物资', status: supList.length > 0 ? '✓ 已领取' : '□ 待领取' },
+    { label: '5. 领取教材', status: bookList.length > 0 ? '✓ 已领书' : '□ 待领书' },
+    { label: '6. 校园卡办理', status: wcNo ? `✓ ${wcNo}` : '□ 待办理' },
+    { label: '7. 承诺书/票据', status: rcs.signed ? '✓ 已签领' : '□ 待签领' },
     { label: '8. 入营确认', status: s.status === '在训' ? '✓ 已完成' : '□ 签章确认' },
   ];
 
@@ -130,8 +142,10 @@ function buildReceiptNode(detail) {
       row('手机号', s.phone || '未填'),
       row('身份证号', s.idcard_mask || '未采集'),
       row('分配宿舍', dormTxt),
-      row('教室座位', seatTxt),
-      wcNo ? row('水卡编号', wcNo) : null,
+      row('已排教室座位', seatTxt),
+      row('校园卡号', wcNo || '暂未办理'),
+      row('纸质承诺书', promiseTxt),
+      row('票据领取状态', ticketTxt),
       row('费用核验', `${feeVerifyTxt}（实缴 ${fmtMoney(paidSum)}）`),
       row('报到时间', fmtDT(s.checkin_at) || '未报到'),
       row('经办人', s.checkin_by_name || (state.me && state.me.name) || '—')
@@ -442,7 +456,7 @@ export function printCampRoster(data) {
     heads = [
       '报到号', '座位号', '课型', '姓名', '性别', '民族', '学校', '年级', '专业',
       '报名费', '住宿费', '书费', '学费', '押金', '健康状况', '报到时间',
-      '收据/签到', '学生电话', '家长电话', '教室', '宿舍床位', '水卡号', '离校时间', '公物押金退还',
+      '收据/签到', '学生电话', '家长电话', '教室', '宿舍床位', '校园卡号', '离校时间', '公物押金退还',
       '扣款', '退宿经办人/备注',
     ];
     matrix = rows.map(r => {
@@ -450,7 +464,7 @@ export function printCampRoster(data) {
       const receiptTxt = r.receipts_label || r.receipt_summary || (r.receipt_signed ? '押金条已签' : '');
       const deductVal = r.deduct_total !== undefined && r.deduct_total !== ''
         ? Number(r.deduct_total) || 0
-        : (Number(r.deduct_key) || 0) + (Number(r.deduct_damage) || 0) + (Number(r.deduct_supply) || 0);
+        : (Number(r.deduct_key) || 0) + (Number(r.deduct_damage) || 0) + (Number(r.deduct_hygiene) || 0) + (Number(r.deduct_supply) || 0);
       const moneyCell = (v) => (v !== undefined && v !== null && v !== '' && Number(v) > 0 ? String(Number(v)) : (v === 0 ? '' : String(v ?? '')));
       return [
         r.report_no || '',
@@ -501,17 +515,21 @@ export function printCampRoster(data) {
   triggerPrint(sheet, 'a4', 'landscape');
 }
 
-// 4. 单人离校退宿/退费确认凭证（含 8 项查房结果、扣款明细与电子手写签名图）
+// 4. 单人离校退宿/退费确认凭证（拆分展示宿舍资产检查与宿舍卫生检查、含卫生扣款与电子手写签名图）
 export function printDepartureReceipt(detail) {
   const s = detail.student || {};
   const dep = detail.departure || {};
-  const inspectItems = detail.inspect_items || DEFAULT_INSPECT_ITEMS;
+  const inspectItems = (detail.inspect_items && detail.inspect_items.length ? detail.inspect_items : DEFAULT_INSPECT_ITEMS)
+    .map(it => ({ ...it, group: it.group || ((it.k || it.key) === 'hygiene' ? 'hygiene' : 'asset') }));
+  const assetItems = inspectItems.filter(it => it.group !== 'hygiene');
+  const hygieneItems = inspectItems.filter(it => it.group === 'hygiene');
   const inspect = dep.inspect || {};
   const paidDep = detail.deposit && detail.deposit.paid ? (Number(detail.deposit.amount) || 0) : 0;
   const dKey = Number(dep.deduct_key) || 0;
   const dDmg = Number(dep.deduct_damage) || 0;
+  const dHyg = Number(dep.deduct_hygiene) || 0;
   const dSup = Number(dep.deduct_supply) || 0;
-  const dTotal = dKey + dDmg + dSup;
+  const dTotal = dKey + dDmg + dHyg + dSup;
   const refundAmt = dep.refund !== undefined && dep.refund !== null ? (Number(dep.refund) || 0) : Math.max(0, paidDep - dTotal);
   const dormTxt = dep.dorm_snapshot || (detail.dorm
     ? `${detail.dorm.building} ${detail.dorm.room}${detail.dorm.bed_name ? ` · ${detail.dorm.bed_name}` : ''}`
@@ -519,13 +537,29 @@ export function printDepartureReceipt(detail) {
   const keyTxt = detail.dorm
     ? `${KEY_STATUS_TEXT[detail.dorm.key_status] || detail.dorm.key_status || '未登记'}${detail.dorm.key_code ? `（#${detail.dorm.key_code}）` : ''}`
     : '无需交接';
+  const cardNo = (detail.water_card && detail.water_card.card_no) || detail.water_card_no || s.water_card_no || '';
   const signOk = dep.sign_png && SAFE_SIGN_RE.test(dep.sign_png);
   const row = (k, v) => el('div', { class: 'pr-row' }, el('span', { class: 'pr-k' }, k), el('strong', { class: 'pr-v' }, v));
+
+  const renderInspectRows = (list) => list.map(it => {
+    const itemKey = it.k || it.key;
+    const v = inspect[itemKey];
+    const ok = v === undefined ? (dep.clean_ok ? true : null) : !!v.ok;
+    const itemDed = itemKey === 'hygiene'
+      ? Math.max(dHyg, Number(v && v.deduct) || 0)
+      : (Number(v && v.deduct) || 0);
+    return el('tr', {},
+      el('td', {}, it.label),
+      el('td', { style: ok === false ? 'color:#b91c1c;font-weight:700' : '' }, ok === true ? '✓ 正常' : (ok === false ? '✗ 异常' : '—')),
+      el('td', {}, v && v.note ? v.note : ''),
+      el('td', {}, itemDed > 0 ? fmtMoney(itemDed) : '—')
+    );
+  });
 
   const sheet = el('article', { class: 'pr-receipt' },
     el('div', { class: 'pr-head' },
       el('div', { class: 'pr-org' }, getOrgLabel()),
-      el('div', { class: 'pr-title' }, '离校退宿与押金退还凭证')
+      el('div', { class: 'pr-title' }, '离校交接与押金退还凭证')
     ),
     el('div', { class: 'pr-grid' },
       row('姓名', `${s.name || ''}${s.sex ? `（${s.sex}）` : ''}`),
@@ -533,37 +567,40 @@ export function printDepartureReceipt(detail) {
       row('校区 / 班级', `${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'}`),
       row('退宿床位', dormTxt),
       row('钥匙/锁状态', keyTxt),
+      cardNo ? row('校园卡号', `${cardNo}（离校退回）`) : null,
       row('收据/押金条核验', dep.receipt_signed ? `已签字核验${dep.receipt_note ? `（${dep.receipt_note}）` : ''}` : `未勾选${dep.receipt_note ? `（${dep.receipt_note}）` : ''}`),
       row('离校办理时间', fmtDT(dep.at) || fmtDT(new Date().toISOString())),
       row('经办老师', dep.by_name || dep.by || (state.me && state.me.name) || '—')
     ),
-    el('table', { class: 'pr-tbl', style: 'margin:10px 0' },
+    el('div', { class: 'pr-line', style: 'font-weight:700;margin-top:8px' }, '一、宿舍资产检查'),
+    el('table', { class: 'pr-tbl', style: 'margin:4px 0 8px' },
       el('thead', {},
         el('tr', {},
-          el('th', { style: 'width:22%' }, '查房验收项目'),
+          el('th', { style: 'width:22%' }, '资产检查项目'),
           el('th', { style: 'width:14%' }, '结果'),
-          el('th', {}, '说明备注'),
+          el('th', {}, '损坏/异常说明'),
           el('th', { style: 'width:18%' }, '损坏/丢失扣款')
         )
       ),
-      el('tbody', {},
-        ...inspectItems.map(it => {
-          const itemKey = it.k || it.key;
-          const v = inspect[itemKey];
-          const ok = v === undefined ? (dep.clean_ok ? true : null) : !!v.ok;
-          return el('tr', {},
-            el('td', {}, it.label),
-            el('td', { style: ok === false ? 'color:#b91c1c;font-weight:700' : '' }, ok === true ? '✓ 正常' : (ok === false ? '✗ 异常' : '—')),
-            el('td', {}, v && v.note ? v.note : ''),
-            el('td', {}, v && Number(v.deduct) > 0 ? fmtMoney(v.deduct) : '—')
-          );
-        })
-      )
+      el('tbody', {}, ...renderInspectRows(assetItems))
+    ),
+    el('div', { class: 'pr-line', style: 'font-weight:700;margin-top:6px' }, '二、宿舍卫生检查'),
+    el('table', { class: 'pr-tbl', style: 'margin:4px 0 10px' },
+      el('thead', {},
+        el('tr', {},
+          el('th', { style: 'width:22%' }, '卫生检查项目'),
+          el('th', { style: 'width:14%' }, '结果'),
+          el('th', {}, '卫生验收说明'),
+          el('th', { style: 'width:18%' }, '卫生扣款')
+        )
+      ),
+      el('tbody', {}, ...renderInspectRows(hygieneItems))
     ),
     el('div', { class: 'pr-grid', style: 'margin-top:8px' },
       row('实缴公物押金', detail.deposit && detail.deposit.paid ? fmtMoney(paidDep) : '未缴（¥0.00）'),
       row('钥匙/锁丢失扣款', fmtMoney(dKey)),
-      row('设施损坏扣款', fmtMoney(dDmg)),
+      row('宿舍资产损坏扣款', fmtMoney(dDmg)),
+      row('宿舍卫生扣款', fmtMoney(dHyg)),
       row('物资遗失扣款', fmtMoney(dSup)),
       row('扣款合计', fmtMoney(dTotal)),
       row('实际退还押金', fmtMoney(refundAmt))

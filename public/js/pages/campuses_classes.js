@@ -16,6 +16,190 @@ function parseNames(raw) {
   return [...new Set(String(raw || '').split(/[\n\r,，、;；]+/).map(x => x.trim()).filter(Boolean))];
 }
 
+/* ---- 独立导出弹窗：新建 / 编辑校区（供 campus_hub.js 复用） ---- */
+export function openCampusDialog({ existing = null, onSaved = null } = {}) {
+  const nameInp = existing
+    ? el('input', { class: 'input', value: existing.name || '', maxlength: 40, placeholder: '如 石家庄总校' })
+    : el('textarea', {
+        class: 'textarea input',
+        rows: 3,
+        style: 'min-height:80px;width:100%;resize:vertical',
+        placeholder: '输入校区名称；支持一次建多个（逗号/顿号/换行分隔）\n如：石家庄总校, 保定分校',
+      });
+  const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（地址或负责人）' });
+  const sortInp = el('input', { class: 'input num', type: 'number', value: existing ? String(existing.sort_order || 0) : '0', style: 'width:110px' });
+
+  openDialog({
+    title: existing ? `编辑校区：${existing.name}` : '新建校区',
+    description: existing ? '修改名称会自动同步更新所有关联学生的校区字段' : '支持单建或一次批量创建多个校区',
+    content: el('div', { class: 'stack-sm' },
+      el('div', { class: 'field' }, el('label', {}, existing ? '校区名称' : '校区名称（支持批量）'), nameInp),
+      el('div', { class: 'field' }, el('label', {}, '备注（可选）'), noteInp),
+      el('div', { class: 'field' }, el('label', {}, '排序权重（数值越小越靠前）'), sortInp)
+    ),
+    actions: [
+      { label: '取消', variant: 'outline' },
+      {
+        label: existing ? '保存修改' : '确认创建',
+        variant: 'primary',
+        iconName: 'check',
+        onClick: async ({ event }) => {
+          const target = event && event.currentTarget;
+          const note = noteInp.value.trim();
+          const sortOrder = Number(sortInp.value) || 0;
+          let savedName = '';
+          if (existing) {
+            const name = nameInp.value.trim();
+            if (!name) { toast('请填写校区名称', 'warn'); nameInp.focus(); return false; }
+            const r = await runAction(target, () => api('/api/campuses/save', { id: existing.id, name, note, sort_order: sortOrder }), {
+              okMsg: '校区已更新',
+            });
+            if (r === undefined) return false;
+            savedName = name;
+          } else {
+            const names = parseNames(nameInp.value);
+            if (!names.length) { toast('请填写至少一个校区名称', 'warn'); nameInp.focus(); return false; }
+            const r = await runAction(target, async () => {
+              let ok = 0;
+              const errs = [];
+              for (const nm of names) {
+                try {
+                  await api('/api/campuses/save', { name: nm.slice(0, 40), note, sort_order: sortOrder });
+                  ok += 1;
+                  if (!savedName) savedName = nm.slice(0, 40);
+                } catch (e) {
+                  errs.push(`${nm}：${e.message}`);
+                }
+              }
+              if (!ok && errs.length) throw new Error(errs[0]);
+              return { ok, errs };
+            });
+            if (r === undefined) return false;
+            if (r.errs.length) {
+              toast(`已创建 ${r.ok} 个校区，${r.errs.length} 个跳过（${r.errs[0]}）`, 'warn', { duration: 4200 });
+            } else {
+              toast(`已创建 ${r.ok} 个校区`, 'ok');
+            }
+          }
+          invalidateMetaCache('campuses');
+          invalidateMetaCache('classes');
+          if (typeof onSaved === 'function') await onSaved({ name: savedName, existing });
+        },
+      },
+    ],
+  });
+  setTimeout(() => nameInp.focus(), 30);
+}
+
+/* ---- 独立导出弹窗：新建 / 编辑班级（供 class_hub.js 复用） ---- */
+export function openClassDialog({ existing = null, defaultCampusId = null, campusItems = [], teacherItems = [], onSaved = null } = {}) {
+  const nameInp = existing
+    ? el('input', { class: 'input', value: existing.name || '', maxlength: 40, placeholder: '如 理26-1班' })
+    : el('textarea', {
+        class: 'textarea input',
+        rows: 3,
+        style: 'min-height:80px;width:100%;resize:vertical',
+        placeholder: '输入班级名称；支持一次建多个（逗号/顿号/换行分隔）\n如：理26-1班, 理26-2班',
+      });
+  const initCid = existing ? (existing.campus_id ? String(existing.campus_id) : '') : (defaultCampusId ? String(defaultCampusId) : '');
+  const cpSel = el('select', { class: 'select', 'aria-label': '所属校区' },
+    el('option', { value: '', selected: initCid === '' }, '暂不绑定校区'),
+    ...campusItems.map(cp => el('option', { value: String(cp.id), selected: initCid === String(cp.id) }, cp.name))
+  );
+  const initTid = existing && existing.head_teacher_id ? String(existing.head_teacher_id) : '';
+  const htSel = el('select', { class: 'select', 'aria-label': '班主任' },
+    el('option', { value: '', selected: initTid === '' }, '暂不指定班主任'),
+    ...teacherItems.map(t => el('option', { value: String(t.id), selected: initTid === String(t.id) }, `${t.name}${t.position ? `（${t.position}）` : ''}`))
+  );
+  const classCodeInp = el('input', {
+    class: 'input num',
+    value: existing ? (existing.class_code || '') : '',
+    maxlength: 20,
+    placeholder: '如 01 或 LC01（可选）',
+    'aria-label': '班级编号',
+  });
+  const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（教室等）' });
+  const sortInp = el('input', { class: 'input num', type: 'number', value: existing ? String(existing.sort_order || 0) : '0', style: 'width:110px' });
+
+  openDialog({
+    title: existing ? `编辑班级：${existing.name}` : '新建班级',
+    description: existing ? '修改名称会自动同步更新关联学生与收费方案的班级字段' : '支持选择所属校区、班主任、班级编号，并可一次批量创建多个班级',
+    content: el('div', { class: 'stack-sm' },
+      el('div', { class: 'field' }, el('label', {}, '所属校区（可选）'), cpSel),
+      el('div', { class: 'field' }, el('label', {}, existing ? '班级名称' : '班级名称（支持批量）'), nameInp),
+      el('div', { class: 'field' },
+        el('label', {}, '班级编号（可选）'),
+        classCodeInp,
+        el('span', { class: 'field-hint' }, '如 01 或 LC01，用于报到确认时自动生成报到号「班级编号+序号+姓氏」（批量建多班时请逐班编辑编号）')
+      ),
+      el('div', { class: 'field' }, el('label', {}, '班主任（可选）'), htSel),
+      el('div', { class: 'field' }, el('label', {}, '备注（可选）'), noteInp),
+      el('div', { class: 'field' }, el('label', {}, '排序权重（数值越小越靠前）'), sortInp)
+    ),
+    actions: [
+      { label: '取消', variant: 'outline' },
+      {
+        label: existing ? '保存修改' : '确认创建',
+        variant: 'primary',
+        iconName: 'check',
+        onClick: async ({ event }) => {
+          const target = event && event.currentTarget;
+          const campusId = cpSel.value ? Number(cpSel.value) : null;
+          const headTeacherId = htSel.value ? Number(htSel.value) : null;
+          const classCode = classCodeInp.value.trim().slice(0, 20);
+          const note = noteInp.value.trim();
+          const sortOrder = Number(sortInp.value) || 0;
+          let savedName = '';
+          if (existing) {
+            const name = nameInp.value.trim();
+            if (!name) { toast('请填写班级名称', 'warn'); nameInp.focus(); return false; }
+            const r = await runAction(target, () => api('/api/classes/save', {
+              id: existing.id, name, campus_id: campusId, head_teacher_id: headTeacherId, class_code: classCode, note, sort_order: sortOrder,
+            }), { okMsg: '班级已更新' });
+            if (r === undefined) return false;
+            savedName = name;
+          } else {
+            const names = parseNames(nameInp.value);
+            if (!names.length) { toast('请填写至少一个班级名称', 'warn'); nameInp.focus(); return false; }
+            const r = await runAction(target, async () => {
+              let ok = 0;
+              const errs = [];
+              for (const nm of names) {
+                try {
+                  await api('/api/classes/save', {
+                    name: nm.slice(0, 40),
+                    campus_id: campusId,
+                    head_teacher_id: headTeacherId,
+                    class_code: names.length === 1 ? classCode : '',
+                    note,
+                    sort_order: sortOrder,
+                  });
+                  ok += 1;
+                  if (!savedName) savedName = nm.slice(0, 40);
+                } catch (e) {
+                  errs.push(`${nm}：${e.message}`);
+                }
+              }
+              if (!ok && errs.length) throw new Error(errs[0]);
+              return { ok, errs };
+            });
+            if (r === undefined) return false;
+            if (r.errs.length) {
+              toast(`已创建 ${r.ok} 个班级，${r.errs.length} 个跳过（${r.errs[0]}）`, 'warn', { duration: 4200 });
+            } else {
+              toast(`已创建 ${r.ok} 个班级`, 'ok');
+            }
+          }
+          invalidateMetaCache('classes');
+          invalidateMetaCache('campuses');
+          if (typeof onSaved === 'function') await onSaved({ name: savedName, existing });
+        },
+      },
+    ],
+  });
+  setTimeout(() => nameInp.focus(), 30);
+}
+
 export async function campusesClasses(m) {
   const hp = getHashParams();
   const canEdit = has('student.edit');
@@ -128,182 +312,27 @@ export async function campusesClasses(m) {
 
   /* ---- 弹窗：新建 / 编辑校区 ---- */
   function openCampusModal(existing = null) {
-    const nameInp = existing
-      ? el('input', { class: 'input', value: existing.name || '', maxlength: 40, placeholder: '如 石家庄总校' })
-      : el('textarea', {
-          class: 'textarea input',
-          rows: 3,
-          style: 'min-height:80px;width:100%;resize:vertical',
-          placeholder: '输入校区名称；支持一次建多个（逗号/顿号/换行分隔）\n如：石家庄总校, 保定分校',
-        });
-    const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（地址或负责人）' });
-    const sortInp = el('input', { class: 'input num', type: 'number', value: existing ? String(existing.sort_order || 0) : '0', style: 'width:110px' });
-
-    openDialog({
-      title: existing ? `编辑校区：${existing.name}` : '新建校区',
-      description: existing ? '修改名称会自动同步更新所有关联学生的校区字段' : '支持单建或一次批量创建多个校区',
-      content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'field' }, el('label', {}, existing ? '校区名称' : '校区名称（支持批量）'), nameInp),
-        el('div', { class: 'field' }, el('label', {}, '备注（可选）'), noteInp),
-        el('div', { class: 'field' }, el('label', {}, '排序权重（数值越小越靠前）'), sortInp)
-      ),
-      actions: [
-        { label: '取消', variant: 'outline' },
-        {
-          label: existing ? '保存修改' : '确认创建',
-          variant: 'primary',
-          iconName: 'check',
-          onClick: async ({ event }) => {
-            const target = event && event.currentTarget;
-            const note = noteInp.value.trim();
-            const sortOrder = Number(sortInp.value) || 0;
-            if (existing) {
-              const name = nameInp.value.trim();
-              if (!name) { toast('请填写校区名称', 'warn'); nameInp.focus(); return false; }
-              const r = await runAction(target, () => api('/api/campuses/save', { id: existing.id, name, note, sort_order: sortOrder }), {
-                okMsg: '校区已更新',
-              });
-              if (r === undefined) return false;
-            } else {
-              const names = parseNames(nameInp.value);
-              if (!names.length) { toast('请填写至少一个校区名称', 'warn'); nameInp.focus(); return false; }
-              const r = await runAction(target, async () => {
-                let ok = 0;
-                const errs = [];
-                for (const nm of names) {
-                  try {
-                    await api('/api/campuses/save', { name: nm.slice(0, 40), note, sort_order: sortOrder });
-                    ok += 1;
-                  } catch (e) {
-                    errs.push(`${nm}：${e.message}`);
-                  }
-                }
-                if (!ok && errs.length) throw new Error(errs[0]);
-                return { ok, errs };
-              });
-              if (r === undefined) return false;
-              if (r.errs.length) {
-                toast(`已创建 ${r.ok} 个校区，${r.errs.length} 个跳过（${r.errs[0]}）`, 'warn', { duration: 4200 });
-              } else {
-                toast(`已创建 ${r.ok} 个校区`, 'ok');
-              }
-            }
-            invalidateMetaCache('campuses');
-            invalidateMetaCache('classes');
-            await loadMeta(true);
-            if (activeTab === 'assign') loadStudents(false, true);
-          },
-        },
-      ],
+    openCampusDialog({
+      existing,
+      onSaved: async () => {
+        await loadMeta(true);
+        if (activeTab === 'assign') loadStudents(false, true);
+      },
     });
-    setTimeout(() => nameInp.focus(), 30);
   }
 
   /* ---- 弹窗：新建 / 编辑班级 ---- */
   function openClassModal(existing = null, defaultCampusId = null) {
-    const nameInp = existing
-      ? el('input', { class: 'input', value: existing.name || '', maxlength: 40, placeholder: '如 理26-1班' })
-      : el('textarea', {
-          class: 'textarea input',
-          rows: 3,
-          style: 'min-height:80px;width:100%;resize:vertical',
-          placeholder: '输入班级名称；支持一次建多个（逗号/顿号/换行分隔）\n如：理26-1班, 理26-2班',
-        });
-    const initCid = existing ? (existing.campus_id ? String(existing.campus_id) : '') : (defaultCampusId ? String(defaultCampusId) : '');
-    const cpSel = el('select', { class: 'select', 'aria-label': '所属校区' },
-      el('option', { value: '', selected: initCid === '' }, '暂不绑定校区'),
-      ...campusItems.map(cp => el('option', { value: String(cp.id), selected: initCid === String(cp.id) }, cp.name))
-    );
-    const initTid = existing && existing.head_teacher_id ? String(existing.head_teacher_id) : '';
-    const htSel = el('select', { class: 'select', 'aria-label': '班主任' },
-      el('option', { value: '', selected: initTid === '' }, '暂不指定班主任'),
-      ...teacherItems.map(t => el('option', { value: String(t.id), selected: initTid === String(t.id) }, `${t.name}${t.position ? `（${t.position}）` : ''}`))
-    );
-    const classCodeInp = el('input', {
-      class: 'input num',
-      value: existing ? (existing.class_code || '') : '',
-      maxlength: 20,
-      placeholder: '如 01 或 LC01（可选）',
-      'aria-label': '班级编号',
+    openClassDialog({
+      existing,
+      defaultCampusId,
+      campusItems,
+      teacherItems,
+      onSaved: async () => {
+        await loadMeta(true);
+        if (activeTab === 'assign') loadStudents(false, true);
+      },
     });
-    const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（教室等）' });
-    const sortInp = el('input', { class: 'input num', type: 'number', value: existing ? String(existing.sort_order || 0) : '0', style: 'width:110px' });
-
-    openDialog({
-      title: existing ? `编辑班级：${existing.name}` : '新建班级',
-      description: existing ? '修改名称会自动同步更新关联学生与收费方案的班级字段' : '支持选择所属校区、班主任、班级编号，并可一次批量创建多个班级',
-      content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'field' }, el('label', {}, '所属校区（可选）'), cpSel),
-        el('div', { class: 'field' }, el('label', {}, existing ? '班级名称' : '班级名称（支持批量）'), nameInp),
-        el('div', { class: 'field' },
-          el('label', {}, '班级编号（可选）'),
-          classCodeInp,
-          el('span', { class: 'field-hint' }, '如 01 或 LC01，用于报到确认时自动生成报到号「班级编号+序号+姓氏」（批量建多班时请逐班编辑编号）')
-        ),
-        el('div', { class: 'field' }, el('label', {}, '班主任（可选）'), htSel),
-        el('div', { class: 'field' }, el('label', {}, '备注（可选）'), noteInp),
-        el('div', { class: 'field' }, el('label', {}, '排序权重（数值越小越靠前）'), sortInp)
-      ),
-      actions: [
-        { label: '取消', variant: 'outline' },
-        {
-          label: existing ? '保存修改' : '确认创建',
-          variant: 'primary',
-          iconName: 'check',
-          onClick: async ({ event }) => {
-            const target = event && event.currentTarget;
-            const campusId = cpSel.value ? Number(cpSel.value) : null;
-            const headTeacherId = htSel.value ? Number(htSel.value) : null;
-            const classCode = classCodeInp.value.trim().slice(0, 20);
-            const note = noteInp.value.trim();
-            const sortOrder = Number(sortInp.value) || 0;
-            if (existing) {
-              const name = nameInp.value.trim();
-              if (!name) { toast('请填写班级名称', 'warn'); nameInp.focus(); return false; }
-              const r = await runAction(target, () => api('/api/classes/save', {
-                id: existing.id, name, campus_id: campusId, head_teacher_id: headTeacherId, class_code: classCode, note, sort_order: sortOrder,
-              }), { okMsg: '班级已更新' });
-              if (r === undefined) return false;
-            } else {
-              const names = parseNames(nameInp.value);
-              if (!names.length) { toast('请填写至少一个班级名称', 'warn'); nameInp.focus(); return false; }
-              const r = await runAction(target, async () => {
-                let ok = 0;
-                const errs = [];
-                for (const nm of names) {
-                  try {
-                    await api('/api/classes/save', {
-                      name: nm.slice(0, 40),
-                      campus_id: campusId,
-                      head_teacher_id: headTeacherId,
-                      class_code: names.length === 1 ? classCode : '',
-                      note,
-                      sort_order: sortOrder,
-                    });
-                    ok += 1;
-                  } catch (e) {
-                    errs.push(`${nm}：${e.message}`);
-                  }
-                }
-                if (!ok && errs.length) throw new Error(errs[0]);
-                return { ok, errs };
-              });
-              if (r === undefined) return false;
-              if (r.errs.length) {
-                toast(`已创建 ${r.ok} 个班级，${r.errs.length} 个跳过（${r.errs[0]}）`, 'warn', { duration: 4200 });
-              } else {
-                toast(`已创建 ${r.ok} 个班级`, 'ok');
-              }
-            }
-            invalidateMetaCache('classes');
-            invalidateMetaCache('campuses');
-            await loadMeta(true);
-            if (activeTab === 'assign') loadStudents(false, true);
-          },
-        },
-      ],
-    });
-    setTimeout(() => nameInp.focus(), 30);
   }
 
   async function openAssignDormsModal(cl) {

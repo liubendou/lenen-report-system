@@ -1,4 +1,4 @@
-// 一站式报到接待大厅：全局刷卡监听 + 一人一岗专岗工作台 + 双层费用门禁 + 动态采集 + 实时列表
+// 学员到校：5 站工作台（学员报到 / 分配宿舍 / 领取物资 / 领取教材 / 校园卡办理）+ 一人一岗专岗模式 + 双层费用硬门禁
 import {
   api, state, has, fmtDT, statusTone, photoUrl, bumpPhoto,
   getClasses, getCampuses, getCampusItems, getFeePresets, invalidateMetaCache,
@@ -23,17 +23,25 @@ const PAGE_SIZE = 50;
 const STATION_LOCK_KEY = 'lenen-station-lock';
 const DEFAULT_ROOM_TYPES = ['4人间', '6人间', '8人间', '独卫4人间', '独卫6人间'];
 
-// 严格对齐 lib/perm.js 真实权限键：8 步流水线与一人一岗专岗映射
+// 严格对齐 lib/perm.js 真实权限键：导图 5 大到校站点（不含现场排座，座位已在「班级管理 → 指排座位」预排）
 const STATION_DEFS = [
-  { key: 'info',      label: '核对采集',     stationName: '报到采集专岗', actionLabel: '核对采集', perms: ['student.edit', 'student.create'], iconName: 'clipboard-check' },
-  { key: 'fees',      label: '收费确认',     stationName: '财务收费专岗', actionLabel: '办理收费', perms: ['fee.record', 'fee.edit'],         iconName: 'wallet' },
-  { key: 'dorm',      label: '分配宿舍',     stationName: '分宿宿管专岗', actionLabel: '办理分宿', perms: ['dorm.assign', 'dorm.manage'],     iconName: 'bed-double' },
-  { key: 'seat',      label: '分配教室座位', stationName: '教室排座专岗', actionLabel: '分配座位', perms: ['classroom.assign', 'classroom.manage'], iconName: 'grid' },
-  { key: 'supplies',  label: '领物资',       stationName: '物资发放专岗', actionLabel: '发放物资', perms: ['supply.record'],                  iconName: 'package' },
-  { key: 'watercard', label: '登记水卡',     stationName: '水卡办理专岗', actionLabel: '登记水卡', perms: ['watercard.issue', 'watercard.manage'], iconName: 'radio' },
-  { key: 'books',     label: '发教材',       stationName: '教材发放专岗', actionLabel: '发放教材', perms: ['book.give'],                      iconName: 'book-open' },
-  { key: 'sms',       label: '通知短信',     stationName: '短信通知专岗', actionLabel: '发送短信', perms: ['sms.send'],                       iconName: 'phone' },
+  { key: 'register', label: '学员报到',   stationName: '学员报到专岗', actionLabel: '办理报到',   perms: ['student.edit', 'student.create'],      iconName: 'clipboard-check' },
+  { key: 'dorm',     label: '分配宿舍',   stationName: '分配宿舍专岗', actionLabel: '分配宿舍',   perms: ['dorm.assign', 'dorm.manage'],          iconName: 'bed-double' },
+  { key: 'supplies', label: '领取物资',   stationName: '领取物资专岗', actionLabel: '领取物资',   perms: ['supply.record'],                       iconName: 'package' },
+  { key: 'books',    label: '领取教材',   stationName: '领取教材专岗', actionLabel: '领取教材',   perms: ['book.give'],                           iconName: 'book-open' },
+  { key: 'card',     label: '校园卡办理', stationName: '校园卡专岗',   actionLabel: '校园卡办理', perms: ['watercard.issue', 'watercard.manage'], iconName: 'radio' },
 ];
+const FINANCE_STATION_DEF = { key: 'fees', label: '财务快捷收款', stationName: '财务收费专岗', actionLabel: '快捷收款', perms: ['fee.record', 'fee.edit'], iconName: 'wallet' };
+const SMS_STATION_DEF = { key: 'sms', label: '通知短信', stationName: '短信通知专岗', actionLabel: '发送短信', perms: ['sms.send'], iconName: 'phone' };
+
+function normalizeStationKey(raw) {
+  const k = String(raw || '').trim().toLowerCase();
+  if (!k) return '';
+  if (k === 'info' || k === 'register') return 'register';
+  if (k === 'watercard' || k === 'card') return 'card';
+  if (k === 'dorm' || k === 'supplies' || k === 'books' || k === 'fees' || k === 'sms') return k;
+  return '';
+}
 
 const CN_ROOM_NUM = { '二': '2', '四': '4', '六': '6', '八': '8' };
 function normRoomTypeFE(s) {
@@ -115,7 +123,7 @@ export async function checkin(m) {
     class: 'input scan-input',
     type: 'search',
     value: hp.get('q') || '',
-    placeholder: '刷身份证、或输入报到号 / 水卡号 / 院校 / 手机号 / 姓名搜索报到…',
+    placeholder: '刷身份证、或输入报到号 / 校园卡号 / 院校 / 手机号 / 姓名搜索报到…',
     'aria-label': '刷身份证或搜索学生',
     autocomplete: 'off',
     maxlength: 60,
@@ -161,21 +169,29 @@ export async function checkin(m) {
   let onKeyHandler = null;
   let activeWizard = null; // { switchByIndex, onStationModeChanged }
 
-  // 计算当前账号可操作工位（严格按 lib/perm.js 真实权限键）
-  const myStations = STATION_DEFS.filter(d => has(d.perms));
+  // 计算当前账号可操作工位（严格对齐 5 大到校站点；单岗财务自动进入财务快捷收款引导）
+  const myCoreStations = STATION_DEFS.filter(d => has(d.perms));
+  const hasFinancePerm = has(FINANCE_STATION_DEF.perms);
+  const pureFinanceStation = myCoreStations.length === 0 && hasFinancePerm;
+  const myStations = pureFinanceStation
+    ? [FINANCE_STATION_DEF]
+    : [...myCoreStations, ...(has(SMS_STATION_DEF.perms) ? [SMS_STATION_DEF] : [])];
   const effectiveStations = myStations.length ? myStations : [STATION_DEFS[0]];
-  const autoSingleStation = myStations.length === 1;
-  const savedLock = safeGet(STATION_LOCK_KEY, '');
+  const autoSingleStation = myCoreStations.length === 1 || pureFinanceStation;
+  const urlStation = normalizeStationKey(hp.get('station') || hp.get('step'));
+  const savedLock = normalizeStationKey(safeGet(STATION_LOCK_KEY, ''));
   let lockedStationKey = autoSingleStation
-    ? myStations[0].key
-    : (effectiveStations.some(d => d.key === savedLock) ? savedLock : '');
+    ? (pureFinanceStation ? 'fees' : myCoreStations[0].key)
+    : (urlStation && effectiveStations.some(d => d.key === urlStation)
+        ? urlStation
+        : (savedLock && effectiveStations.some(d => d.key === savedLock) ? savedLock : ''));
 
   function isSingleStationMode() {
     return autoSingleStation || Boolean(lockedStationKey);
   }
 
   function getActiveStationDef() {
-    const k = autoSingleStation ? myStations[0].key : lockedStationKey;
+    const k = autoSingleStation ? (pureFinanceStation ? 'fees' : myCoreStations[0].key) : lockedStationKey;
     return effectiveStations.find(d => d.key === k) || null;
   }
 
@@ -184,10 +200,7 @@ export async function checkin(m) {
     if (stDef) return stDef.key;
     const hasKey = (k) => effectiveStations.some(d => d.key === k);
     if (stu) {
-      if (['已导入', '报到中'].includes(stu.status) && hasKey('info')) return 'info';
-      const fl = resolveFeeFlags(stu);
-      if (!fl.tuition_paid && hasKey('fees')) return 'fees';
-      if (!stu.fee_ok && hasKey('fees')) return 'fees';
+      if (['已导入', '报到中'].includes(stu.status) && hasKey('register')) return 'register';
       if (stu.lodging !== '走读' && !stu.dorm_label && hasKey('dorm')) return 'dorm';
     }
     return effectiveStations[0].key;
@@ -195,8 +208,15 @@ export async function checkin(m) {
 
   function setLockedStation(nextKey) {
     if (autoSingleStation) return;
-    lockedStationKey = effectiveStations.some(d => d.key === nextKey) ? nextKey : '';
+    const nk = normalizeStationKey(nextKey);
+    lockedStationKey = effectiveStations.some(d => d.key === nk) ? nk : '';
     safeSet(STATION_LOCK_KEY, lockedStationKey);
+    setHashParams({
+      station: lockedStationKey,
+      queue: queueKey === 'all' ? '' : queueKey,
+      q: input.value.trim(),
+      sort: sortVal === 'checkin' ? '' : sortVal,
+    });
     renderStationBar();
     if (activeWizard && activeWizard.onStationModeChanged) {
       activeWizard.onStationModeChanged();
@@ -206,6 +226,16 @@ export async function checkin(m) {
 
   function renderStationBar() {
     const stDef = getActiveStationDef();
+    if (pureFinanceStation) {
+      stationBarHost.replaceChildren(el('div', { class: 'station-mode-bar' },
+        el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+          el('span', { class: 'station-badge' }, icon('wallet', 14), el('span', {}, '当前工位：财务收费专岗')),
+          el('span', { class: 'muted-sm' }, '点击任意学员可直接快捷收款，或前往「财务管理 → 学员缴费」处理欠费队列')
+        ),
+        btn('前往财务管理 → 学员缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: () => navigate('#fees', { tab: 'tuition' }) })
+      ));
+      return;
+    }
     if (autoSingleStation && stDef) {
       stationBarHost.replaceChildren(el('div', { class: 'station-mode-bar' },
         el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
@@ -220,19 +250,19 @@ export async function checkin(m) {
       return;
     }
     const lockSel = el('select', { class: 'select select-sm', 'aria-label': '锁定当前单工位' },
-      el('option', { value: '', selected: !lockedStationKey }, `全部步骤（${effectiveStations.length} 个工位）`),
-      ...effectiveStations.map(d => el('option', { value: d.key, selected: lockedStationKey === d.key }, `锁定专岗：${d.stationName}`))
+      el('option', { value: '', selected: !lockedStationKey }, `全部到校站点（${effectiveStations.length} 站）`),
+      ...effectiveStations.map(d => el('option', { value: d.key, selected: lockedStationKey === d.key }, `专注专岗：${d.stationName}`))
     );
     lockSel.addEventListener('change', () => setLockedStation(lockSel.value));
     stationBarHost.replaceChildren(el('div', { class: 'station-mode-bar' },
       el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
         stDef
           ? el('span', { class: 'station-badge' }, icon(stDef.iconName, 14), el('span', {}, `当前工位：${stDef.stationName}（专注锁定）`))
-          : el('span', { class: 'muted-sm' }, `全流程接待台（已授权 ${effectiveStations.length} 个工位，可按需锁定单工位专注办理）`)
+          : el('span', { class: 'muted-sm' }, `学员到校 5 站工作台（已授权 ${effectiveStations.length} 站，可一键专注单工位）`)
       ),
       el('div', { class: 'row gap-2', style: 'align-items:center' },
         lockSel,
-        stDef ? btn('退出单工位', { size: 'sm', variant: 'ghost', onClick: () => setLockedStation('') }) : null
+        stDef ? btn('切换为全流程', { size: 'sm', variant: 'ghost', onClick: () => setLockedStation('') }) : null
       )
     ));
   }
@@ -635,11 +665,11 @@ export async function checkin(m) {
         el('div', { class: 'field' }, el('label', {}, '其它说明 / 学生诉求'), reqs),
         ...customNewFields.map(cf => el('div', { class: 'field' }, fieldLabelNode(cf.def.label, cf.def.rule === 'required'), cf.ctrl))
       ),
-      el('div', { class: 'receipt-check-bar' },
-        el('strong', { class: 'muted-sm' }, '领取凭证与签到：'),
-        el('label', { class: 'check-label' }, rcDep, '定金收据已核验'),
-        el('label', { class: 'check-label' }, rcDorm, '住宿收据已核验'),
-        el('label', { class: 'check-label' }, rcSign, '学员本人已签到')
+      el('div', { class: 'checkin-promise-card' },
+        el('strong', { class: 'muted-sm' }, '📋 承诺书与票据核验：'),
+        el('label', { class: 'promise-check-item' }, rcSign, el('span', {}, '已签纸质承诺书')),
+        el('label', { class: 'promise-check-item' }, rcDep, el('span', {}, '已领押金票据')),
+        el('label', { class: 'promise-check-item' }, rcDorm, el('span', {}, '已领住宿票据'))
       ),
       camArea,
       el('div', { class: 'row' }, submit)
@@ -680,13 +710,12 @@ export async function checkin(m) {
     let justCheckedIn = false;
 
     const doneMap = {
-      info: () => Boolean(detail.student.checkin_at),
+      register: () => Boolean(detail.student.checkin_at),
       fees: () => Boolean(detail.fee_ok),
       dorm: () => Boolean(detail.dorm) || detail.student.lodging === '走读',
-      seat: () => Boolean((detail.seat && detail.seat.seat_id) || detail.student.seat_no),
       supplies: () => (detail.supplies || []).some(x => x.status === '已领'),
-      watercard: () => Boolean((detail.water_card && detail.water_card.card_no) || detail.student.water_card_no),
       books: () => (detail.books || []).some(x => x.count > 0),
+      card: () => Boolean((detail.water_card && detail.water_card.card_no) || detail.student.water_card_no),
       sms: () => smsNotified,
     };
 
@@ -697,7 +726,7 @@ export async function checkin(m) {
     };
 
     let steps = getVisibleSteps();
-    const initialWanted = startStep || defaultStartStepFor(s);
+    const initialWanted = normalizeStationKey(startStep) || defaultStartStepFor(s);
     let curStep = steps.some(x => x.key === initialWanted) ? initialWanted : steps[0].key;
     const stepBar = el('div', { class: 'stepper' });
     const wizardStationHost = el('div');
@@ -705,7 +734,7 @@ export async function checkin(m) {
     const stepBody = el('div');
     const headTitle = el('h2', { class: 'panel-title', style: 'font-size:1.1rem' }, '');
     const headBadges = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' });
-    const stepOverride = {}; // { info: reason, dorm: reason, seat: reason, supplies: reason, watercard: reason, books: reason }
+    const stepOverride = {}; // { register: reason, dorm: reason, supplies: reason, books: reason, card: reason }
 
     function isGateLocked(stepKey) {
       if (stepKey === 'dorm') {
@@ -722,12 +751,10 @@ export async function checkin(m) {
     }
 
     function goPayFee() {
-      if (effectiveStations.some(x => x.key === 'fees') && !isSingleStationMode()) {
-        switchStep('fees');
-      } else if (steps.some(x => x.key === 'fees')) {
+      if (pureFinanceStation || steps.some(x => x.key === 'fees')) {
         switchStep('fees');
       } else {
-        navigate('#fees', { sid: detail.student.id });
+        navigate('#fees', { tab: 'tuition', sid: detail.student.id });
       }
     }
 
@@ -754,8 +781,8 @@ export async function checkin(m) {
           el('div', { class: 'row gap-2' },
             icon('check-circle', 16),
             el('span', {}, fl.isWalkin
-              ? '学费已交清（走读生免住宿费），可办理排座 / 物资 / 水卡 / 教材'
-              : '费用已交清，可依次办理：分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 领教材')
+              ? '学费已交清（走读生免住宿费），可依次办理：领取物资 → 领取教材 → 校园卡办理'
+              : '费用已交清，可依次办理：分配宿舍 → 领取物资 → 领取教材 → 校园卡办理')
           )
         ));
       } else {
@@ -842,8 +869,8 @@ export async function checkin(m) {
         stu.has_idcard === false ? pill('未采身份证', 'warn') : null,
         fl.tuition_paid && fl.lodging_paid && detail.fee_ok ? pill('必缴已齐', 'ok') : null,
         fl.isWalkin ? null : (detail.dorm ? pill(dormFullLabel(detail.dorm), 'info') : pill('未分宿', 'neutral')),
-        seatTxt ? pill(seatTxt, 'info') : pill('未排座', 'neutral'),
-        wcNo ? pill(`水卡 ${wcNo}`, 'ok') : pill('未绑水卡', 'neutral'),
+        seatTxt ? pill(`座位 ${seatTxt}`, 'info') : pill('未排座', 'neutral'),
+        wcNo ? pill(`校园卡 ${wcNo}`, 'ok') : pill('未办校园卡', 'neutral'),
       ].filter(Boolean));
       renderFeeBanner();
     }
@@ -926,17 +953,19 @@ export async function checkin(m) {
       if (autoNext) closeWorkbench(true);
     }
 
-    async function switchStep(key) {
+    async function switchStep(rawKey) {
+      const key = normalizeStationKey(rawKey) || rawKey;
       releaseCamOnly();
       curStep = key;
       renderStepBar();
       const stu = detail.student;
 
-      if (key === 'info') {
+      if (key === 'register') {
         const flags = resolveFeeFlags(detail);
         const canConfirm = has('student.edit') && ['已导入', '报到中'].includes(stu.status);
+        const canEditPromise = has('student.edit');
         const tuitionGateOn = state.settings.tuition_gate_checkin !== '0' && state.settings.fee_gate_strict !== '0';
-        const tuitionBlocked = canConfirm && tuitionGateOn && !flags.tuition_paid && !stepOverride.info;
+        const tuitionBlocked = canConfirm && tuitionGateOn && !flags.tuition_paid && !stepOverride.register;
         const missingId = !stu.has_idcard;
         const idFieldDef = getFieldDef('idcard');
         const idClosed = idFieldDef && idFieldDef.rule === 'closed';
@@ -1028,9 +1057,9 @@ export async function checkin(m) {
         const maj = el('input', { class: 'input', value: stu.major || '', placeholder: '报考专业', disabled: !canConfirm });
         const arrInp = el('input', { class: 'input num', type: 'datetime-local', value: toDatetimeLocal(stu.arrived_at || stu.checkin_at || ''), disabled: !canConfirm });
         const rcs = parseReceipts(stu);
-        const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt, disabled: !canConfirm });
-        const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt, disabled: !canConfirm });
-        const rcSign = el('input', { type: 'checkbox', checked: rcs.signed, disabled: !canConfirm });
+        const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt, disabled: !canEditPromise });
+        const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt, disabled: !canEditPromise });
+        const rcSign = el('input', { type: 'checkbox', checked: rcs.signed, disabled: !canEditPromise });
         const camArea = el('div');
         const canUndo = has('student.edit') && stu.status === '报到中' && !detail.fees.length && !detail.dorm && !detail.supplies.length && !detail.books.length && !detail.att.length && !detail.leaves.length;
 
@@ -1086,7 +1115,7 @@ export async function checkin(m) {
               class_name: cl.input.value.trim(),
               extra: nextExtra,
               photo_b64: photoB64,
-              ...overridePayload('info'),
+              ...overridePayload('register'),
             };
             if (missingId && idInp.value.trim()) payload.idcard = idInp.value.trim().toUpperCase();
             try {
@@ -1106,11 +1135,12 @@ export async function checkin(m) {
               sfx('ok');
               if (r.fee_ok) celebrate();
               const rNo = (r.student && r.student.report_no) || '';
-              toast(`${r.student.name} 报到已确认${rNo ? ` · 报到号 ${rNo}` : ''}`, 'ok');
+              const sSeat = seatLabel(detail.seat) || seatLabel(r.student);
+              toast(`${r.student.name} 报到已确认${rNo ? ` · 报到号 ${rNo}` : ''}${sSeat ? ` · 座位 ${sSeat}` : ''}`, 'ok');
               await refreshDetail();
               loadQueueCounts();
               loadList(false, true);
-              await switchStep('info');
+              await switchStep('register');
             },
           }),
         }) : null;
@@ -1120,6 +1150,20 @@ export async function checkin(m) {
           }));
         }
 
+        // 预排教室与座位展示（座位已在「班级管理 → 指排座位」预排）
+        const curSeatTxt = seatLabel(detail.seat) || seatLabel(stu);
+        const preSeatBar = el('div', { class: 'row-between', style: 'padding:10px 14px;border:1px solid var(--border);border-radius:var(--radius);background:var(--muted);flex-wrap:wrap;gap:8px' },
+          el('div', { class: 'row gap-2', style: 'align-items:center;flex-wrap:wrap' },
+            icon('grid', 15),
+            el('span', { class: 'muted-sm' }, '预排教室座位：'),
+            curSeatTxt ? pill(curSeatTxt, 'info') : pill('暂未排座', 'neutral')
+          ),
+          !curSeatTxt && has('classroom.assign') ? btn('去班级管理指排座位', {
+            size: 'sm', variant: 'outline', iconName: 'grid',
+            onClick: () => navigate('#class-hub', { tab: 'seats', class_name: stu.class_name || '', campus: stu.campus || '' }),
+          }) : null
+        );
+
         // 报到号英雄展示卡（刚报到成功或已生成报到号时展示）
         const nkAfterInfo = nextStepKey();
         const nkDef = nkAfterInfo ? steps.find(x => x.key === nkAfterInfo) : null;
@@ -1128,7 +1172,7 @@ export async function checkin(m) {
             el('div', { class: 'report-no-lbl' }, justCheckedIn ? '报到确认成功 · 系统已生成报到号' : '学员报到号'),
             el('div', { class: 'report-no-val num' }, stu.report_no || '已确认报到'),
             el('div', { class: 'report-no-meta' },
-              `${stu.campus || '未分校区'} · ${stu.class_name || '未分班'} · ${flags.isWalkin ? '走读生（免住宿）' : `${stu.lodging || '住宿'}${stu.room_type ? ` · ${stu.room_type}` : ''}`}`
+              `${stu.campus || '未分校区'} · ${stu.class_name || '未分班'} · ${flags.isWalkin ? '走读生（免住宿）' : `${stu.lodging || '住宿'}${stu.room_type ? ` · ${stu.room_type}` : ''}`}${curSeatTxt ? ` · 教室座位 ${curSeatTxt}` : ''}`
             )
           ),
           el('div', { class: 'row gap-2', style: 'flex-wrap:wrap' },
@@ -1138,22 +1182,47 @@ export async function checkin(m) {
           )
         ) : null;
 
+        // 报到后补充更新「承诺书与票据核验」按钮
+        const savePromiseOnlyBtn = (!canConfirm && canEditPromise) ? btn('保存承诺书与票据核验', {
+          size: 'sm', variant: 'outline', iconName: 'check',
+          onClick: (e) => runAction(e.currentTarget, () => api('/api/student/edit', {
+            id: stu.id,
+            name: stu.name,
+            phone: stu.phone || '',
+            campus: stu.campus || '',
+            class_name: stu.class_name || '',
+            receipts: {
+              signed: rcSign.checked,
+              deposit_receipt: rcDep.checked,
+              dorm_receipt: rcDorm.checked,
+            },
+          }), {
+            okMsg: '承诺书与票据核验已更新',
+            onDone: async () => {
+              sfx('ok');
+              await refreshDetail();
+              loadList(false, true);
+            },
+          }),
+        }) : null;
+
         stepBody.replaceChildren(el('div', { class: 'stack' },
           tuitionBlocked ? renderHardStopGate({
             title: '学费未交清，请提示学生先去财务交费（不能办理报到）',
             desc: '系统已启用报到前学费核验硬门禁，财务交清学费后自动解锁；仅校长或具备「未缴特批放行」权限的人员可填写原因紧急特批放行。',
             payLabel: '去财务交费',
             overrideBtnLabel: '校长紧急特批放行',
-            stepKey: 'info',
+            stepKey: 'register',
           }) : null,
-          stepOverride.info ? el('div', { class: 'notice', 'data-tone': 'warn' },
+          stepOverride.register ? el('div', { class: 'notice', 'data-tone': 'warn' },
             el('div', { class: 'row-between' },
-              el('span', {}, `已启用学费未缴紧急特批放行（原因：${stepOverride.info}）`),
-              btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.info; switchStep('info'); } })
+              el('span', {}, `已启用学费未缴紧急特批放行（原因：${stepOverride.register}）`),
+              btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.register; switchStep('register'); } })
             )
           ) : null,
           reportHero,
-          !canConfirm ? el('div', { class: 'notice', 'data-tone': 'info' }, `该生当前状态为「${stu.status}」，可直接打印报到票据或切换其他工位继续办理。`) : null,
+          preSeatBar,
+          !canConfirm ? el('div', { class: 'notice', 'data-tone': 'info' }, `该生当前状态为「${stu.status}」，可直接打印报到票据、补勾承诺书与票据核验，或切换其他到校站点办理。`) : null,
           el('div', { class: 'grid-2' },
             !idClosed ? el('div', { class: 'field' }, fieldLabelNode((idFieldDef && idFieldDef.label) || '身份证号', idRequired), idInp, idHint) : null,
             el('div', { class: 'field' }, fieldLabelNode('姓名', true), nm),
@@ -1185,13 +1254,16 @@ export async function checkin(m) {
               el('div', { class: 'field' }, el('label', {}, '到校时间'), arrInp)
             )
           ),
-          el('div', { class: 'receipt-check-bar' },
-            el('strong', { class: 'muted-sm' }, '领取凭证与签到：'),
-            el('label', { class: 'check-label' }, rcDep, '定金收据已核验'),
-            el('label', { class: 'check-label' }, rcDorm, '住宿收据已核验'),
-            el('label', { class: 'check-label' }, rcSign, '学员本人已签到')
-          ),
           camArea,
+          el('div', { class: 'checkin-promise-card' },
+            el('div', { class: 'row-between', style: 'width:100%;flex-wrap:wrap;gap:8px' },
+              el('strong', {}, '📋 承诺书与票据核验'),
+              savePromiseOnlyBtn
+            ),
+            el('label', { class: 'promise-check-item' }, rcSign, el('span', {}, '已签纸质承诺书')),
+            el('label', { class: 'promise-check-item' }, rcDep, el('span', {}, '已领押金票据')),
+            el('label', { class: 'promise-check-item' }, rcDorm, el('span', {}, flags.isWalkin ? '已领住宿票据（走读可不勾）' : '已领住宿票据'))
+          ),
           el('div', { class: 'row-between' },
             el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
               confirmBtn,
@@ -1243,145 +1315,6 @@ export async function checkin(m) {
             nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { size: 'sm', iconName: 'check', onClick: () => closeWorkbench(true) })
           )
         ));
-      } else if (key === 'seat') {
-        const curSeat = detail.seat && detail.seat.seat_id ? detail.seat : (stu.seat_no ? {
-          seat_id: stu.seat_id,
-          seat_no: stu.seat_no,
-          classroom_id: stu.classroom_id,
-          classroom_name: stu.classroom_name,
-        } : null);
-        if (!curSeat && isGateLocked('seat')) {
-          stepBody.replaceChildren(renderFeeGateLock('seat', '分配教室座位'));
-          return;
-        }
-        stepBody.replaceChildren(skeletonRows(2));
-        let crResp;
-        try {
-          const qs = stu.campus ? `?campus=${encodeURIComponent(stu.campus)}` : '';
-          crResp = await api('/api/classrooms' + qs, undefined, 'GET', { silent: true });
-        } catch (e) {
-          stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载教室列表失败'));
-          return;
-        }
-        const rooms = crResp.classrooms || crResp.items || [];
-        const matchedRoom = (detail.seat && rooms.find(r => Number(r.id) === Number(detail.seat.classroom_id)))
-          || rooms.find(r => stu.class_name && r.class_name === stu.class_name)
-          || rooms[0]
-          || null;
-        const stuSchool = String(stu.school || '').trim();
-        let recSeats = [];
-        let onlyOtherCols = false;
-        if (matchedRoom && has(['classroom.assign', 'classroom.view'])) {
-          try {
-            const detailCr = await api(`/api/classroom/layout?classroom_id=${encodeURIComponent(matchedRoom.id)}&all_campus=0`, undefined, 'GET', { silent: true });
-            const allSeats = detailCr.seats || [];
-            const colSchools = detailCr.col_schools || {};
-            const free = allSeats.filter(st => st.status === 'seat' && !st.occupant);
-            const sortFront = (a, b) => (Number(a.r) - Number(b.r)) || (Number(a.c) - Number(b.c));
-            const mine = [];
-            const pub = [];
-            const other = [];
-            for (const st of free) {
-              const cs = colSchools[st.c] || colSchools[String(st.c)] || null;
-              const ownerSchool = String((cs && cs.school) || '').trim();
-              const ownerName = String((cs && cs.name) || st.zone || '').trim();
-              const ownerLabel = ownerSchool || ownerName;
-              const isMine = Boolean(stuSchool && (
-                ownerSchool === stuSchool
-                || ownerName === stuSchool
-                || String(st.zone || '').trim() === stuSchool
-              ));
-              const isOther = !isMine && Boolean(ownerLabel);
-              const wrapped = { st, tier: isMine ? 0 : (isOther ? 2 : 1), ownerLabel };
-              if (wrapped.tier === 0) mine.push(wrapped);
-              else if (wrapped.tier === 1) pub.push(wrapped);
-              else other.push(wrapped);
-            }
-            mine.sort((a, b) => sortFront(a.st, b.st));
-            pub.sort((a, b) => sortFront(a.st, b.st));
-            other.sort((a, b) => sortFront(a.st, b.st));
-            if (mine.length || pub.length) {
-              recSeats = [...mine, ...pub].slice(0, 16);
-              onlyOtherCols = false;
-            } else {
-              recSeats = other.slice(0, 16);
-              onlyOtherCols = other.length > 0;
-            }
-          } catch { recSeats = []; }
-        }
-        const canSeatAssign = has('classroom.assign');
-        const prevIdx = steps.findIndex(x => x.key === 'seat') - 1;
-        stepBody.replaceChildren(...[el('div', { class: 'stack' },
-          stepOverride.seat ? el('div', { class: 'notice', 'data-tone': 'warn' },
-            el('div', { class: 'row-between' },
-              el('span', {}, `已启用未缴特批放行（原因：${stepOverride.seat}）`),
-              btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.seat; switchStep('seat'); } })
-            )
-          ) : null,
-          el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
-            el('div', { class: 'muted-sm' }, matchedRoom
-              ? `当前推荐教室：「${matchedRoom.name}」${matchedRoom.class_name ? `（绑定 ${matchedRoom.class_name}）` : ''}${stuSchool ? ` · 学员学校：${stuSchool}` : ''}`
-              : `「${stu.campus || '未分校区'}」暂未创建教室`),
-            btn('打开教室排座大图', {
-              size: 'sm', variant: 'outline', iconName: 'grid',
-              onClick: () => navigate('#classrooms', { cid: matchedRoom ? matchedRoom.id : '', sid: stu.id }),
-            })
-          ),
-          curSeat
-            ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
-                el('div', {},
-                  el('strong', { style: 'font-size:1.05rem' }, `已安排座位：${seatLabel(curSeat)}`),
-                  el('div', { class: 'muted-sm' }, '如需调整座位，可点击右上角「打开教室排座大图」由老师统一调座或互换')
-                ),
-                canSeatAssign ? btn('取消座位', {
-                  size: 'sm', variant: 'outline',
-                  onClick: (e) => runAction(e.currentTarget, () => api('/api/seat/unassign', { student_id: stu.id }), {
-                    okMsg: '已取消教室座位',
-                    onDone: async () => {
-                      await refreshDetail();
-                      loadList(false, true);
-                      switchStep('seat');
-                    },
-                  }),
-                }) : null
-              )
-            : (matchedRoom && canSeatAssign && recSeats.length
-                ? el('div', { class: 'stack-sm' },
-                    el('div', { class: 'muted-sm' }, onlyOtherCols
-                      ? '提示：本校指定列与公共列均已满，以下为其余学校列空座兜底（点击分配）：'
-                      : '推荐空座（优先本校指定列 → 公共列，按前排顺序，点击一键分配）：'),
-                    el('div', { class: 'bed-picker-grid' }, ...recSeats.map(({ st, tier, ownerLabel }) => el('button', {
-                      type: 'button',
-                      class: tier === 0
-                        ? 'bed-pick-chip is-priority is-exclusive'
-                        : (tier === 1 ? 'bed-pick-chip is-mixed' : 'bed-pick-chip'),
-                      onclick: (e) => runAction(e.currentTarget, () => api('/api/seat/assign', { student_id: stu.id, seat_id: st.id, ...overridePayload('seat') }), {
-                        onDone: async (r) => {
-                          if (!r) return;
-                          sfx('ok');
-                          toast(`已排座：${r.classroom_name || matchedRoom.name} · ${r.seat_no}号座`, 'ok');
-                          await refreshDetail();
-                          loadList(false, true);
-                          advanceOrFinish();
-                        },
-                      }),
-                    },
-                      el('strong', {}, `第${st.c}列 · ${st.r}排 · ${st.seat_no || `${st.r}-${st.c}`}号`),
-                      el('span', { class: 'muted-sm' }, tier === 0
-                        ? `${stuSchool}指定列`
-                        : (tier === 1 ? '公共列' : `其他学校列${ownerLabel ? `（${ownerLabel}）` : ''}`))
-                    )))
-                  )
-                : el('div', { class: 'notice', 'data-tone': 'info' },
-                    matchedRoom
-                      ? (canSeatAssign ? '该教室暂无推荐空座，可点击右上角「打开教室排座大图」切换其他教室。' : '当前账号为只读查看教室权限，如需排座请联系有「分配座位」权限的老师。')
-                      : '当前校区尚未建立教室，可先跳过或前往「教室座位」页新建教室。'
-                  )),
-          el('div', { class: 'row-between' },
-            prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
-            nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
-          )
-        )].filter(Boolean));
       } else if (key === 'sms') {
         stepBody.replaceChildren(skeletonRows(2));
         let pv;
@@ -1391,6 +1324,7 @@ export async function checkin(m) {
           stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message || '加载短信预览失败'));
           return;
         }
+        const smsSeatTxt = seatLabel(detail.seat) || seatLabel(stu);
         const msgBox = el('textarea', {
           class: 'textarea input',
           rows: 4,
@@ -1420,9 +1354,10 @@ export async function checkin(m) {
         stepBody.replaceChildren(el('div', { class: 'stack' },
           el('div', { class: 'sms-preview-box' },
             el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px;margin-bottom:8px' },
-              el('div', { class: 'row gap-2' },
+              el('div', { class: 'row gap-2', style: 'flex-wrap:wrap' },
                 el('strong', {}, '报到完成通知短信'),
-                pill(pv.configured ? `已启用 ${pv.provider}` : '未配置网关（可一键复制）', pv.configured ? 'ok' : 'warn')
+                pill(pv.configured ? `已启用 ${pv.provider}` : '未配置网关（可一键复制）', pv.configured ? 'ok' : 'warn'),
+                smsSeatTxt ? pill(`已排座位 ${smsSeatTxt}`, 'info') : null
               ),
               el('span', { class: 'num muted-sm' }, phoneVal ? `接收手机：${phoneVal}` : '未填写手机号')
             ),
@@ -1494,15 +1429,15 @@ export async function checkin(m) {
           el('div', { class: 'row-between' },
             prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
             el('div', { class: 'row', style: 'gap:8px' },
-              btn('打印入住回执', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
+              btn('打印报到票据', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
               btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
             )
           )
         ));
-      } else if (key === 'dorm' || key === 'supplies' || key === 'watercard' || key === 'books') {
+      } else if (key === 'dorm' || key === 'supplies' || key === 'card' || key === 'books') {
         const campusItems = await getCampusItems().catch(() => []);
         if (campusItems.length > 0 && !String(stu.campus || '').trim()) {
-          const stepLabel = key === 'dorm' ? '分宿舍' : (key === 'supplies' ? '领物资' : (key === 'watercard' ? '登记水卡' : '发教材'));
+          const stepLabel = key === 'dorm' ? '分配宿舍' : (key === 'supplies' ? '领取物资' : (key === 'card' ? '校园卡办理' : '领取教材'));
           const cpSel = el('select', { class: 'select', 'aria-label': '选择所属校区' },
             el('option', { value: '' }, '请选择所属校区…'),
             ...campusItems.map(cp => el('option', { value: cp.name }, cp.name))
@@ -1872,49 +1807,48 @@ export async function checkin(m) {
               )
             )
           ));
-        } else if (key === 'watercard') {
+        } else if (key === 'card') {
           const curCard = (detail.water_card && detail.water_card.card_no)
             ? detail.water_card
             : (stu.water_card_no ? { id: stu.water_card_id, card_no: stu.water_card_no, status: 'issued' } : null);
-          if (!curCard && isGateLocked('watercard')) {
-            stepBody.replaceChildren(renderFeeGateLock('watercard', '登记水卡'));
+          if (!curCard && isGateLocked('card')) {
+            stepBody.replaceChildren(renderFeeGateLock('card', '校园卡办理'));
             return;
           }
-          const prevIdx = steps.findIndex(x => x.key === 'watercard') - 1;
           const canIssueWc = has(['watercard.issue', 'watercard.manage']);
           if (curCard) {
             const openReplaceDlg = () => {
               const newInp = el('input', {
                 class: 'input reader-input num',
-                placeholder: '请将新水卡贴近 ID 读卡器自动刷入，或手输新卡号',
+                placeholder: '请将新校园卡贴近 ID 读卡器自动刷入，或手输新卡号',
                 maxlength: 40,
               });
               const noteInp = el('input', { class: 'input input-sm', placeholder: '备注（如挂失补卡原因，可选）' });
               const submitReplace = async (targetBtn) => {
                 const nextNo = newInp.value.trim();
-                if (!nextNo) { toast('请刷入或输入新水卡号', 'warn'); newInp.focus(); return false; }
+                if (!nextNo) { toast('请刷入或输入新校园卡号', 'warn'); newInp.focus(); return false; }
                 const r = await runAction(targetBtn, () => api('/api/watercards/status', {
                   card_id: curCard.id,
                   action: 'replace',
                   new_card_no: nextNo,
                   note: noteInp.value.trim() || '报到现场挂失补卡',
                 }), {
-                  okMsg: `已补换为水卡 ${nextNo}`,
+                  okMsg: `已补换为校园卡 ${nextNo}`,
                   onDone: async () => {
                     sfx('ok');
                     await refreshDetail();
                     loadList(false, true);
-                    switchStep('watercard');
+                    switchStep('card');
                   },
                 });
                 if (r === undefined) return false;
                 return true;
               };
               const dlgRef = openDialog({
-                title: `挂失补卡（原卡：${curCard.card_no}）`,
-                description: '保存后原水卡自动标记为挂失并释放，新水卡（未入库将自动建卡）绑定给当前学员',
+                title: `校园卡挂失补卡（原卡：${curCard.card_no}）`,
+                description: '保存后原校园卡自动标记为挂失并释放，新校园卡（未入库将自动建卡）绑定给当前学员',
                 content: el('div', { class: 'stack-sm' },
-                  el('div', { class: 'field' }, el('label', {}, '新水卡号（ID 读卡器直刷）'), newInp),
+                  el('div', { class: 'field' }, el('label', {}, '新校园卡号（ID 读卡器直刷）'), newInp),
                   el('div', { class: 'field' }, el('label', {}, '备注'), noteInp)
                 ),
                 actions: [
@@ -1938,27 +1872,27 @@ export async function checkin(m) {
               el('div', { class: 'row-between', style: 'padding:14px 16px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius);flex-wrap:wrap;gap:10px' },
                 el('div', { class: 'row gap-2' },
                   icon('radio', 18),
-                  el('strong', {}, '已绑定水卡：'),
+                  el('strong', {}, '已办理校园卡（卡号）：'),
                   el('span', { class: 'wc-badge is-issued num' }, curCard.card_no)
                 ),
                 canIssueWc ? el('div', { class: 'row gap-2' },
                   btn('挂失补卡', { size: 'sm', variant: 'outline', iconName: 'rotate-ccw', onClick: openReplaceDlg }),
-                  btn('退卡回库', {
+                  btn('退校园卡回库', {
                     size: 'sm', variant: 'destructive-outline',
                     onClick: async (e) => {
                       const target = e && e.currentTarget;
-                      const ok = await askConfirm('确认退卡回库？', `将 ${stu.name} 的水卡「${curCard.card_no}」解绑并退回空闲水卡库。`, { danger: true, ok: '确认退卡' });
+                      const ok = await askConfirm('确认退校园卡回库？', `将 ${stu.name} 的校园卡「${curCard.card_no}」解绑并退回空闲校园卡库。`, { danger: true, ok: '确认退卡' });
                       if (!ok) return;
                       await runAction(target, () => api('/api/watercards/return', {
                         card_id: curCard.id,
                         student_id: stu.id,
-                        note: '报到工作台退卡',
+                        note: '到校工作台退校园卡',
                       }), {
-                        okMsg: '已退卡回库',
+                        okMsg: '已退校园卡回库',
                         onDone: async () => {
                           await refreshDetail();
                           loadList(false, true);
-                          switchStep('watercard');
+                          switchStep('card');
                         },
                       });
                     },
@@ -1966,27 +1900,27 @@ export async function checkin(m) {
                 ) : null
               ),
               el('div', { class: 'row-between' },
-                prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
-                nextStepKey() ? btn('下一步', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+                renderPrevBtn(),
+                nextStepKey() ? btn('下一步', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { iconName: 'check', onClick: () => closeWorkbench(true) })
               )
             ));
             return;
           }
           const cardInp = el('input', {
             class: 'input reader-input num',
-            placeholder: '将水卡贴近 ID 读卡器自动刷入，或手动输入水卡号回车',
+            placeholder: '将校园卡贴近 ID 读卡器自动刷入，或手动输入校园卡号回车',
             maxlength: 40,
             autocomplete: 'off',
-            'aria-label': '水卡号读卡器输入',
+            'aria-label': '校园卡号读卡器输入',
           });
           const doIssue = (btnEl) => runAction(btnEl, async () => {
             const cno = cardInp.value.trim();
-            if (!cno) throw new Error('请刷入或输入水卡号');
+            if (!cno) throw new Error('请刷入或输入校园卡号');
             try {
               return await api('/api/watercards/issue', {
                 student_id: stu.id,
                 card_no: cno,
-                ...overridePayload('watercard'),
+                ...overridePayload('card'),
               });
             } catch (err) {
               sfx('err');
@@ -1996,13 +1930,13 @@ export async function checkin(m) {
             onDone: async (r) => {
               if (!r) return;
               sfx('ok');
-              toast(`已绑定水卡 ${r.card && r.card.card_no ? r.card.card_no : cardInp.value.trim()}${r.auto_created ? '（已自动入库）' : ''}`, 'ok');
+              toast(`已办理校园卡 ${r.card && r.card.card_no ? r.card.card_no : cardInp.value.trim()}${r.auto_created ? '（已自动入库）' : ''}`, 'ok');
               await refreshDetail();
               loadList(false, true);
               advanceOrFinish();
             },
           });
-          const bindBtn = btn('确认绑定水卡', {
+          const bindBtn = btn('记录校园卡号', {
             iconName: 'check',
             onClick: (e) => doIssue(e.currentTarget),
           });
@@ -2013,21 +1947,21 @@ export async function checkin(m) {
             }
           });
           stepBody.replaceChildren(...[el('div', { class: 'stack' },
-            stepOverride.watercard ? el('div', { class: 'notice', 'data-tone': 'warn' },
+            stepOverride.card ? el('div', { class: 'notice', 'data-tone': 'warn' },
               el('div', { class: 'row-between' },
-                el('span', {}, `已启用未缴特批放行（原因：${stepOverride.watercard}）`),
-                btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.watercard; switchStep('watercard'); } })
+                el('span', {}, `已启用未缴特批放行（原因：${stepOverride.card}）`),
+                btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.card; switchStep('card'); } })
               )
             ) : null,
             el('div', { class: 'stack-sm' },
               el('div', { class: 'row gap-1 muted-sm' },
                 icon('radio', 15),
-                el('span', {}, 'ID 读卡器已就绪：将水卡贴近读卡器自动刷入，或手动输入卡号后按回车（未入库新卡将自动入库到当前校区）')
+                el('span', {}, '校园卡办理（记录校园卡卡号）：将校园卡贴近 USB ID 读卡器自动刷入，或手动输入卡号后按回车（未入库新卡将自动入库到当前校区）')
               ),
               el('div', { class: 'row gap-2' }, cardInp, bindBtn)
             ),
             el('div', { class: 'row-between' },
-              prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
+              renderPrevBtn(),
               nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
             )
           )].filter(Boolean));
@@ -2150,7 +2084,13 @@ export async function checkin(m) {
               renderPrevBtn(),
               el('div', { class: 'row', style: 'gap:8px' },
                 btn('打印报到票据', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
-                nextStepKey() ? btn('下一步：通知短信', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
+                (() => {
+                  const nk = nextStepKey();
+                  const nkDef = nk ? steps.find(x => x.key === nk) : null;
+                  return nkDef
+                    ? btn(`下一步：${nkDef.label}`, { iconName: 'arrow-right', onClick: () => switchStep(nkDef.key) })
+                    : btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } });
+                })()
               )
             )
           ));
@@ -2296,7 +2236,12 @@ export async function checkin(m) {
     if (resetPage) offset = 0;
     const my = ++listSeq;
     const kw = input.value.trim();
-    setHashParams({ queue: queueKey === 'all' ? '' : queueKey, q: kw, sort: sortVal === 'checkin' ? '' : sortVal });
+    setHashParams({
+      station: lockedStationKey || '',
+      queue: queueKey === 'all' ? '' : queueKey,
+      q: kw,
+      sort: sortVal === 'checkin' ? '' : sortVal,
+    });
     if (!silent) listWrap.replaceChildren(skeletonRows(4));
     try {
       const qs = new URLSearchParams({ sort: sortVal, limit: String(PAGE_SIZE), offset: String(offset) });
@@ -2490,10 +2435,10 @@ export async function checkin(m) {
 
   const headerSub = autoSingleStation && getActiveStationDef()
     ? `专岗极速工作台（${getActiveStationDef().stationName}）— 刷身份证或搜姓名/手机号/报到号，单屏秒办`
-    : '一人一岗流水线工作台：核对采集 → 收费确认 → 分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 发教材 → 通知短信';
+    : '学员到校 5 站工作台：1. 学员报到 → 2. 分配宿舍 → 3. 领取物资 → 4. 领取教材 → 5. 校园卡办理';
 
   m.append(
-    pageHeader('报到接待大厅', headerSub, [
+    pageHeader('学员到校', headerSub, [
       liveBtn,
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),
@@ -2512,7 +2457,7 @@ export async function checkin(m) {
       workbench,
       el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
-          el('div', {}, el('h2', { class: 'panel-title' }, '报到接待列表'), el('p', { class: 'panel-sub' }, '支持 Alt+1~8 切换步骤，支持「姓名 18位身份证」格式直接刷卡')),
+          el('div', {}, el('h2', { class: 'panel-title' }, '到校接待列表'), el('p', { class: 'panel-sub' }, '支持 Alt+1~6 切换站点，支持「姓名 18位身份证」格式直接刷卡')),
           btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) })
         ),
         listWrap,
@@ -2528,6 +2473,6 @@ export async function checkin(m) {
   await loadList(true);
   const preSid = Number(hp.get('sid') || safeSessionGet('checkin_sid', '') || 0);
   safeSessionRemove('checkin_sid');
-  if (preSid) openWizard(preSid, hp.get('step') || defaultStartStepFor(null));
+  if (preSid) openWizard(preSid, normalizeStationKey(hp.get('station') || hp.get('step')) || defaultStartStepFor(null));
   else input.focus();
 }

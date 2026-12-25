@@ -239,7 +239,7 @@ function rawGet(rawPath) {
     const plainAud = db.prepare("SELECT COUNT(*) AS n FROM audit WHERE target='130503196704015618' OR detail LIKE '%130503196704015618%'").get().n;
     ok('审计日志不含明文身份证号', plainAud === 0, plainAud);
     const uv = db.prepare('PRAGMA user_version').get().user_version;
-    ok('schema user_version=21', uv === 21, uv);
+    ok('schema user_version=22', uv === 22, uv);
     const tbls = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
     ok('v3.3~v5.0 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs', 'office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs', 'media_files', 'repairs', 'patrol_tasks', 'patrol_logs', 'issues', 'att_reports', 'att_report_items', 'student_fields'].every(t => tbls.has(t)), [...tbls].join(','));
     const idxs = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));

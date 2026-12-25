@@ -157,8 +157,8 @@ function walkJsFiles(dir, out = []) {
     const dormCols = new Set(cdb.prepare('PRAGMA table_info(dorms)').all().map(r => r.name));
     const sfRows = cdb.prepare('SELECT key, category, is_builtin FROM student_fields ORDER BY sort_order').all();
     cdb.close();
-    ok('v20->v21 user_version===21、新增列与老生数据完整无损',
-      uv === 21 && s51 && s51.name === '老生V20' && s51.extra_json === '{}' &&
+    ok('v20->v21+ user_version>=21、新增列与老生数据完整无损',
+      uv >= 21 && s51 && s51.name === '老生V20' && s51.extra_json === '{}' &&
       ['orig_major', 'lodging', 'room_type', 'lodging_fee_target', 'face_deposit', 'face_audit', 'extra_json'].every(c => stuCols.has(c)) &&
       clsCols.has('class_code') && dormCols.has('room_type'),
       JSON.stringify({ uv, s51 }));
