@@ -503,10 +503,31 @@ export async function campusesClasses(m) {
                 : `确定删除校区「${cp.name}」吗？`;
               const ok = await askConfirm('删除校区？', msg, { danger: true, ok: hasRefs ? '清空归属并删除' : '确认删除' });
               if (!ok) return;
-              const r = await runAction(target, () => api('/api/campuses/delete', { id: cp.id, force_clear: hasRefs }), {
-                okMsg: hasRefs ? '已删除校区并清空关联归属' : '校区已删除',
-              });
-              if (r === undefined) return;
+              let deleted = false;
+              try {
+                const r = await runAction(target, () => api('/api/campuses/delete', { id: cp.id, force_clear: hasRefs }), {
+                  okMsg: hasRefs ? '已删除校区并清空关联归属' : '校区已删除',
+                  silentError: !hasRefs,
+                });
+                deleted = r !== undefined;
+              } catch (err) {
+                if (!hasRefs && err && /仍有|归属|清理/.test(String(err.message || ''))) {
+                  const okForce = await askConfirm(
+                    '存在历史/归档关联记录，确认强制删除？',
+                    `${err.message}\n\n确认后将清空所有历史/归档记录的校区归属并永久删除「${cp.name}」。`,
+                    { danger: true, ok: '清空历史归属并删除' }
+                  );
+                  if (!okForce) return;
+                  const r2 = await runAction(target, () => api('/api/campuses/delete', { id: cp.id, force_clear: true }), {
+                    okMsg: '已清空历史归属并删除校区',
+                  });
+                  deleted = r2 !== undefined;
+                } else {
+                  toast((err && err.message) || '删除校区失败', 'err');
+                  return;
+                }
+              }
+              if (!deleted) return;
               if (selectedCampusId === String(cp.id)) selectedCampusId = '';
               invalidateMetaCache('campuses');
               invalidateMetaCache('classes');

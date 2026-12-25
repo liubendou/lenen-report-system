@@ -1160,7 +1160,7 @@ export async function classrooms(m) {
         onClick: () => {
           if (!otherSeated.length) { toast('当前教室暂无其他可互换同学', 'warn'); return false; }
           const targetSel = el('select', { class: 'select' },
-            ...otherSeated.map(os => el('option', { value: os.occupant.student_id }, `${os.occupant.name}（${os.c}列${os.r}排 · ${shortSeatText(os)}号${os.occupant.school ? ` · ${os.occupant.school}` : ''}）`))
+            ...otherSeated.map(os => el('option', { value: os.occupant.student_id }, `${os.occupant.name}（${shortSeatText(os)}${os.zone ? ` · ${os.zone}` : ''}${os.occupant.school ? ` · ${os.occupant.school}` : ''}）`))
           );
           openDialog({
             title: `互换座位：${occ.name}（${fmtSeatTitle(shortSeatText(seat))}）`,

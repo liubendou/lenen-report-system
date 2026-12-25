@@ -70,7 +70,7 @@ export async function campusHub(m) {
 
   const unsubMeta = onDataChange(['campuses', 'classes', 'dorms', 'supplies', 'books', 'students', 'classrooms'], () => {
     if (!hubCancelled) refreshCampuses(true);
-  });
+  }, { allowSelf: true });
 
   const hubCleanup = () => {
     hubCancelled = true;
@@ -85,14 +85,11 @@ export async function campusHub(m) {
   }
 
   function syncUrlState() {
-    const cur = new URLSearchParams(location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?') + 1) : '');
+    const cur = new URLSearchParams();
     cur.set('tab', activeTab);
     if (selectedCampus) cur.set('campus', selectedCampus);
-    else cur.delete('campus');
     if (activeTab === 'supplies') cur.set('sub', supplySub);
     else if (activeTab === 'dorm') cur.set('sub', dormSub);
-    else cur.delete('sub');
-    cur.delete('sex');
     const nextHash = `#campus-hub?${cur.toString()}`;
     if (location.hash !== nextHash) {
       history.replaceState(null, '', nextHash);
@@ -322,10 +319,32 @@ export async function campusHub(m) {
               : `确定删除校区「${cp.name}」吗？`;
             const ok = await askConfirm('删除校区？', msg, { danger: true, ok: hasRefs ? '清空归属并删除' : '确认删除' });
             if (!ok) return;
-            const r = await runAction(target, () => api('/api/campuses/delete', { id: cp.id, force_clear: hasRefs }), {
-              okMsg: '校区已删除',
-            });
-            if (r === undefined) return;
+            const doDelete = async (forceClear) => {
+              return api('/api/campuses/delete', { id: cp.id, force_clear: forceClear });
+            };
+            let deleted = false;
+            try {
+              const r = await runAction(target, () => doDelete(hasRefs), {
+                okMsg: hasRefs ? '已删除校区并清空关联归属' : '校区已删除',
+                silentError: !hasRefs,
+              });
+              deleted = r !== undefined;
+            } catch (err) {
+              if (!hasRefs && err && /仍有|归属|清理/.test(String(err.message || ''))) {
+                const okForce = await askConfirm(
+                  '存在历史/归档关联记录，确认强制删除？',
+                  `${err.message}\n\n确认后将清空所有历史/归档记录的校区归属并永久删除「${cp.name}」。`,
+                  { danger: true, ok: '清空历史归属并删除' }
+                );
+                if (!okForce) return;
+                const r2 = await runAction(target, () => doDelete(true), { okMsg: '已清空历史归属并删除校区' });
+                deleted = r2 !== undefined;
+              } else {
+                toast((err && err.message) || '删除校区失败', 'err');
+                return;
+              }
+            }
+            if (!deleted) return;
             if (selectedCampus === cp.name) {
               selectedCampus = '';
               safeSet(CTX_CAMPUS_KEY, '');
@@ -369,20 +388,7 @@ export async function campusHub(m) {
           el('div', {},
             el('h2', { class: 'panel-title' }, '选择或创建校区'),
             el('p', { class: 'panel-sub' }, '先创建校区，再点击选定该校区管理宿舍、教室、物资和教材')
-          ),
-          canEdit ? btn('新建校区', {
-            size: 'sm',
-            iconName: 'plus',
-            onClick: () => openCampusDialog({
-              onSaved: async ({ name }) => {
-                if (name) {
-                  selectedCampus = name;
-                  safeSet(CTX_CAMPUS_KEY, name);
-                }
-                await refreshCampuses(false);
-              },
-            }),
-          }) : null
+          )
         ),
         el('div', { class: 'grid-2', style: 'gap:12px' }, ...cards)
       )

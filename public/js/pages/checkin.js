@@ -262,7 +262,7 @@ export async function checkin(m) {
       el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
         stDef
           ? el('span', { class: 'station-badge' }, icon(stDef.iconName, 14), el('span', {}, `当前工位：${stDef.stationName}（专注锁定）`))
-          : el('span', { class: 'muted-sm' }, `学员到校 5 站工作台（已授权 ${effectiveStations.length} 站，可一键专注单工位）`)
+          : el('span', { class: 'muted-sm' }, `学员到校 5 大主站工作台（含财务/短信等已授权 ${effectiveStations.length} 个工位，可一键专注单工位）`)
       ),
       el('div', { class: 'row gap-2', style: 'align-items:center' },
         lockSel,
@@ -961,12 +961,14 @@ export async function checkin(m) {
         const stDef = getActiveStationDef();
         toast(`${detail.student.name}「${stDef ? stDef.label : '当前工位'}」已办结`, 'ok');
         if (autoNext) closeWorkbench(true);
+        else switchStep(curStep);
         return;
       }
       const nk = nextStepKey();
       if (nk) { switchStep(nk); return; }
       toast(`${detail.student.name} 接待流程已完成`, 'ok');
       if (autoNext) closeWorkbench(true);
+      else switchStep(curStep);
     }
 
     async function switchStep(rawKey) {
@@ -1338,7 +1340,6 @@ export async function checkin(m) {
           el('div', { class: 'row-between' },
             el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
               confirmBtn,
-              btn('打印报到票据', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
               !canConfirm && nextStepKey() ? btn('下一步', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
             ),
             canUndo ? btn('撤销报到', {
@@ -2573,7 +2574,7 @@ export async function checkin(m) {
 
   const headerSub = autoSingleStation && getActiveStationDef()
     ? `专岗极速工作台（${getActiveStationDef().stationName}）— 刷身份证或搜姓名/手机号/报到号，单屏秒办`
-    : '学员到校 5 站工作台：1. 学员报到 → 2. 分配宿舍 → 3. 领取物资 → 4. 领取教材 → 5. 校园卡办理';
+    : '学员到校 5 大主站：1. 学员报到 → 2. 分配宿舍 → 3. 领取物资 → 4. 领取教材 → 5. 校园卡办理（另支持财务快捷收款与短信通知）';
 
   m.append(
     pageHeader('学员到校', headerSub, [

@@ -81,7 +81,7 @@ export async function importStudents(m) {
 
   function showStep1() {
     renderStep(1);
-    const fi = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only' });
+    const fi = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only', hidden: true, tabindex: -1, 'aria-hidden': 'true' });
     const label = el('span', { class: 'muted' }, '将 .xlsx / .csv / .txt 拖到此处，或点击选择（自动识别表头与 GBK 编码）');
     const zone = el('div', { class: 'dropzone' }, label, el('div', { class: 'row' }, fi, btn('选择文件', { iconName: 'upload', onClick: () => fi.click() })));
     bindDropzone(zone, fi, async (f) => {
@@ -102,7 +102,7 @@ export async function importStudents(m) {
         el('div', { class: 'stack-sm', style: 'gap:4px' },
           el('strong', {}, 'v5.0 采集分离与报到号生成说明'),
           el('div', { class: 'muted-sm' }, '① 前半段导入信息（本页）：姓名、课型、性别、民族、学校、班级（生源学校）、原专业、年级、报考专业、招生主管、本人/家长电话、学费、报名时间、面授定金、是否住宿、房型、住宿费金额、面授审查、班级及已启用的自定义导入字段；'),
-          el('div', { class: 'muted-sm' }, '② 后半段报到现场采集（报到台）：身份证号、拍照、健康状况、水卡、其它说明；报到号由系统在学员到校确认报到时按「班级编号 + 序号 + 姓氏」自动生成（如 01001张），Excel 无需填写！')
+          el('div', { class: 'muted-sm' }, '② 后半段报到现场采集（报到台）：身份证号、拍照、健康状况、校园卡、其它说明；报到号由系统在学员到校确认报到时按「班级编号 + 序号 + 姓氏」自动生成（如 01001张），Excel 无需填写！')
         )
       ),
       el('p', { class: 'field-hint', style: 'margin:0' }, '支持双行合并表头（如「住宿费 → 房型 / 金额」、「联系方式 → 学生本人电话 / 家长电话」）；也可先点右上角下载新版仅导入模板。')
@@ -372,7 +372,7 @@ export async function importStudents(m) {
 
   const tplBtn = el('a', { href: '/api/students/template', class: 'btn', 'data-variant': 'outline', style: 'text-decoration:none' }, '下载 Excel 模板');
   m.append(
-    pageHeader('学生批量导入', '采集分离架构：先导学籍/缴费/住宿意向，报到现场再采身份证/健康/水卡并自动生成报到号', tplBtn),
+    pageHeader('学生批量导入', '采集分离架构：先导学籍/缴费/住宿意向，报到现场再采身份证/健康/校园卡并自动生成报到号', tplBtn),
     modeBanner,
     stepBar,
     stage
@@ -468,7 +468,7 @@ export async function scores(m) {
     const body = el('div', { class: 'stack' });
     let chosen = null;
     const renderPick = () => {
-      const fi = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only' });
+      const fi = el('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'sr-only', hidden: true, tabindex: -1, 'aria-hidden': 'true' });
       const lb = el('span', { class: 'muted' }, '拖入阅卷机导出的 .xlsx / .csv 成绩单（支持多科目宽表一次导入）');
       const zone = el('div', { class: 'dropzone' }, lb, el('div', { class: 'row' }, fi, btn('选择文件', { iconName: 'upload', onClick: () => fi.click() })));
       bindDropzone(zone, fi, async (f) => {

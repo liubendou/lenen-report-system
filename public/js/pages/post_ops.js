@@ -41,6 +41,16 @@ function setTabInHash(tabKey) {
   if (location.hash !== next) history.replaceState(null, '', next);
 }
 
+function setCampusInHash(campus) {
+  const qs = getHashParams();
+  if (campus) qs.set('campus', campus);
+  else qs.delete('campus');
+  const base = (location.hash || '').split('?')[0] === '#campus-ops' ? '#campus-ops' : '#ops';
+  const qStr = qs.toString();
+  const next = qStr ? `${base}?${qStr}` : base;
+  if (location.hash !== next) history.replaceState(null, '', next);
+}
+
 function buildCampusBar(host, campusItems, activeCampus, onSelect) {
   const names = (campusItems || []).map(c => c.name).filter(Boolean);
   if (activeCampus && !names.includes(activeCampus)) names.push(activeCampus);
@@ -359,7 +369,7 @@ async function mountRepairsTab(host) {
       campusItems = cps || [];
       items = j.items || [];
       summary = j.summary || { open: 0, hold: 0, fixed: 0, total: 0 };
-      buildCampusBar(campusBarHost, campusItems, activeCampus, (next) => { activeCampus = next; reload(false); });
+      buildCampusBar(campusBarHost, campusItems, activeCampus, (next) => { activeCampus = next; setCampusInHash(next); reload(false); });
       render();
     } catch (e) {
       if (my === loadSeq) toast(e.message, 'err');
@@ -580,6 +590,8 @@ async function mountPatrolsTab(host) {
           t.status !== 'done' && canRecord ? btn('立即打卡', { size: 'sm', variant: 'primary', iconName: 'camera', onClick: () => openCheckinDialog(t) }) : null,
           canAssign ? btn('删除', {
             size: 'sm', variant: 'destructive-outline',
+            disabled: t.status === 'done',
+            title: t.status === 'done' ? '已打卡完成的巡查任务不可删除' : '',
             onClick: async (e) => {
               const target = e && e.currentTarget;
               if (!(await askConfirm('删除巡查任务？', `确认删除「${t.location} · ${t.time_slot}」？`, { danger: true }))) return;
@@ -631,7 +643,7 @@ async function mountPatrolsTab(host) {
       logs = j.logs || [];
       assignees = j.assignees || [];
       summary = j.summary || { pendingTasks: 0, doneTasks: 0, todayLogs: 0, abnormalLogs: 0 };
-      buildCampusBar(campusBarHost, campusItems, activeCampus, (next) => { activeCampus = next; reload(false); });
+      buildCampusBar(campusBarHost, campusItems, activeCampus, (next) => { activeCampus = next; setCampusInHash(next); reload(false); });
       render();
     } catch (e) {
       if (my === loadSeq) toast(e.message, 'err');
@@ -905,7 +917,7 @@ async function mountIssuesTab(host) {
       items = j.items || [];
       handlers = j.handlers || [];
       summary = j.summary || { open: 0, in_progress: 0, resolved: 0, closed: 0, urgent: 0, total: 0 };
-      buildCampusBar(campusBarHost, campusItems, activeCampus, (next) => { activeCampus = next; reload(false); });
+      buildCampusBar(campusBarHost, campusItems, activeCampus, (next) => { activeCampus = next; setCampusInHash(next); reload(false); });
       render();
     } catch (e) {
       if (my === loadSeq) toast(e.message, 'err');
@@ -1106,6 +1118,8 @@ export async function renderClassPatrol(m, { className = '', campus = '' } = {})
           canAssign ? el('div', { class: 'row gap-1', style: 'margin-top:4px' },
             btn('删除', {
               size: 'sm', variant: 'destructive-outline',
+              disabled: t.status === 'done',
+              title: t.status === 'done' ? '已打卡完成的排班不可删除' : '',
               onClick: async (e) => {
                 const target = e && e.currentTarget;
                 if (!(await askConfirm('删除排班？', `确认删除「${clsName} · ${t.time_slot}」排班？`, { danger: true }))) return;

@@ -351,7 +351,7 @@ export async function fees(m) {
     const s = j.student;
     const widget = mountFeeEditor({
       student: s, fees: j.fees, fee_ok: j.fee_ok, dorm: j.dorm, presets,
-      onSaved: () => loadList(true),
+      onSaved: () => { loadList(true); openEditor(sid, false); },
       onAssigned: () => { loadList(true); openEditor(sid, false); },
     });
     const card = el('section', { class: 'panel', style: 'border-color:var(--primary)' },
@@ -469,6 +469,11 @@ export async function fees(m) {
     const initDeduct = Math.round((origKey + origDmg + origHyg + origSup) * 100) / 100;
     const initMax = Math.max(0, Math.round((cap - initDeduct) * 100) / 100);
     const refundInp = el('input', { type: 'number', min: 0, step: '0.01', class: 'input num', value: String(initMax) });
+    const REFUND_METHODS = ['原路退回', '微信', '支付宝', '现金', '银行卡'];
+    const curRefMethod = s.refund_method && REFUND_METHODS.includes(s.refund_method) ? s.refund_method : '原路退回';
+    const refundMethodSel = el('select', { class: 'select' },
+      ...REFUND_METHODS.map(m => el('option', { value: m, selected: m === curRefMethod }, m))
+    );
     const noteInp = el('input', { class: 'input', value: s.refund_note || '', placeholder: '退款备注（若调减宿管已登记扣款则必填说明原因）' });
     const summaryText = el('div', { class: 'notice', 'data-tone': 'info' }, '');
     let refundTouched = false;
@@ -516,8 +521,9 @@ export async function fees(m) {
           el('div', { class: 'field' }, el('label', {}, '宿舍卫生扣款（元，整数）'), dhInp),
           el('div', { class: 'field' }, el('label', {}, '物资缺损扣款（元）'), dsInp)
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
+        el('div', { class: 'grid-3', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '本次实退金额（元）*'), refundInp),
+          el('div', { class: 'field' }, el('label', {}, '退费方式'), refundMethodSel),
           el('div', { class: 'field' }, el('label', {}, '退费备注 / 扣款调整说明'), noteInp)
         ),
         el('div', { class: 'field' }, el('label', {}, '电子签字确认（可选）'), sigPad.el)
@@ -562,6 +568,7 @@ export async function fees(m) {
             const payload = {
               student_id: s.id,
               refund: refVal,
+              refund_method: refundMethodSel.value,
               refund_note: noteVal,
               override_deduct_reason: reduced ? noteVal : '',
               deduct_key: dk,
@@ -660,6 +667,7 @@ export async function fees(m) {
           if (s.refund_ok) {
             return el('div', {},
               el('strong', { class: 'fee-cell is-paid' }, `已退 ${fmtMoney(s.refund)}`),
+              s.refund_method ? el('div', { class: 'muted fs-xs' }, s.refund_method) : null,
               s.depart_at ? el('div', { class: 'muted fs-xs' }, `${fmtDT(s.depart_at).slice(5)}${s.by_name ? ' · ' + s.by_name : ''}`) : null
             );
           }

@@ -52,7 +52,7 @@ export async function classHub(m) {
 
   const unsubMeta = onDataChange(['classes', 'campuses', 'classrooms', 'students'], () => {
     if (!hubCancelled) refreshMeta(true);
-  });
+  }, { allowSelf: true });
 
   const hubCleanup = () => {
     hubCancelled = true;
@@ -72,14 +72,12 @@ export async function classHub(m) {
   }
 
   function syncUrlState() {
-    const cur = new URLSearchParams(location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?') + 1) : '');
+    const cur = new URLSearchParams();
     const clsObj = getCurClassObj();
     const effCampus = (clsObj && clsObj.campus_name) || filterCampus || '';
     cur.set('tab', activeTab);
     if (selectedClassName) cur.set('class_name', selectedClassName);
-    else cur.delete('class_name');
     if (effCampus) cur.set('campus', effCampus);
-    else cur.delete('campus');
     const nextHash = `#class-hub?${cur.toString()}`;
     if (location.hash !== nextHash) {
       history.replaceState(null, '', nextHash);
@@ -374,23 +372,7 @@ export async function classHub(m) {
           el('div', {},
             el('h2', { class: 'panel-title' }, filterCampus ? `${filterCampus} · 班级列表` : '选择或创建班级'),
             el('p', { class: 'panel-sub' }, '先创建班级，再选定班级进行指排座位、学员考勤和班级巡查')
-          ),
-          canEdit ? btn('新建班级', {
-            size: 'sm',
-            iconName: 'plus',
-            onClick: () => openClassDialog({
-              defaultCampusId: defaultCampusObj ? defaultCampusObj.id : null,
-              campusItems,
-              teacherItems,
-              onSaved: async ({ name }) => {
-                if (name) {
-                  selectedClassName = name;
-                  safeSet(CTX_CLASS_KEY, name);
-                }
-                await refreshMeta(false);
-              },
-            }),
-          }) : null
+          )
         ),
         el('div', { class: 'grid-2', style: 'gap:12px' }, ...cards)
       )
@@ -451,6 +433,10 @@ export async function classHub(m) {
     if (!selectedClassName && classItems.length === 1 && activeTab !== 'classes') {
       selectedClassName = classItems[0].name;
       safeSet(CTX_CLASS_KEY, selectedClassName);
+    }
+    const curObjSync = getCurClassObj();
+    if (!filterCampus && curObjSync && curObjSync.campus_name) {
+      filterCampus = curObjSync.campus_name;
     }
     syncUrlState();
     renderHeaderBar();

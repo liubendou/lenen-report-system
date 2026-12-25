@@ -881,7 +881,7 @@ export async function students(m) {
           if (r.ok && r.card) applyCardToAddForm(r.card);
           else {
             toast(r.error || '未检测到身份证，请放卡后重试', 'warn');
-            if (r.code === 'BRIDGE_OFFLINE') openReaderHelpDialog();
+            if (r.code === 'BRIDGE_OFFLINE' || r.code === 'PNA_BLOCKED') openReaderHelpDialog();
           }
         } finally {
           readIdCardBtn.disabled = false;
@@ -2206,10 +2206,18 @@ export async function students(m) {
     });
     if (!silent) listWrap.replaceChildren(skeletonRows(5));
     try {
-      const j = await api('/api/students?' + buildQs().toString(), undefined, 'GET', { silent });
+      const [j, cpItems, clItems] = await Promise.all([
+        api('/api/students?' + buildQs().toString(), undefined, 'GET', { silent }),
+        getCampusItems().catch(() => cachedCampusItems),
+        getClassItems().catch(() => cachedClassItems),
+      ]);
       if (my !== seq) return;
-      cachedCampuses = j.campuses || [];
-      cachedClasses = j.classes || [];
+      cachedCampusItems = Array.isArray(cpItems) ? cpItems : cachedCampusItems;
+      cachedClassItems = Array.isArray(clItems) ? clItems : cachedClassItems;
+      cachedCampuses = [...new Set([...(j.campuses || []), ...cachedCampusItems.map(x => x.name).filter(Boolean)])]
+        .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+      cachedClasses = [...new Set([...(j.classes || []), ...cachedClassItems.map(x => x.name).filter(Boolean)])]
+        .sort((a, b) => a.localeCompare(b, 'zh-CN'));
       fillSelect(campusSel, '全部校区', cachedCampuses, [['__none__', '未分校区']]);
       fillSelect(clsSel, '全部班级', cachedClasses, [['__none__', '未分班']]);
       if (initCampus) { campusSel.value = initCampus; initCampus = ''; }

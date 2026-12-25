@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.4.2 与 171 条路由',
-      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.4.2'),
+    ok('服务启动日志确认版本 5.5.0 与 171 条路由',
+      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.5.0'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -508,13 +508,14 @@ function walkJsFiles(dir, out = []) {
       prSrc.includes('pr-seat-zone-head') && mainSrc.includes('男生宿舍') && mainSrc.includes('女生宿舍') && dormSrc.includes('getScopedDorms'),
       JSON.stringify({ innerHtmlHits, storageHits, verHits, nullChildHits }));
 
-    // v5.4.2: 身份证读卡器 CSP connect-src + idcard_reader.js 模块服务 + 单文件 EXE 安装包受保护下载
+    // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=52');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=53');
     const readerJsText = await readerJs.text();
-    ok('v5.4.2 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=52 正常重写依赖版本',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=52'),
+    ok('v5.5.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=53 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=53') &&
+      readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
     // 验证 /api/tools/idcard-reader-win 未登录 401、缺包返回 available:false & 404、放 EXE 后返回 available:true & 200 octet-stream
@@ -527,7 +528,7 @@ function walkJsFiles(dir, out = []) {
     fs.writeFileSync(path.join(dlDir, 'lenen-idcard-setup.exe'), fakeExe);
     const dlCheck1 = await adm.call('GET', '/api/tools/idcard-reader-win?check=1');
     const dlOk = await adm.call('GET', '/api/tools/idcard-reader-win');
-    ok('v5.4.2 Windows 读卡助手单文件 EXE 下载接口鉴权(401)、探活(format=exe)与流式下载(200)均正常',
+    ok('v5.5.0 Windows 读卡助手单文件 EXE 下载接口鉴权(401)、探活(format=exe)与流式下载(200)均正常',
       dlAnon.status === 401 &&
       dlCheck0.status === 200 && dlCheck0.j.available === false &&
       dlMiss.status === 404 &&
@@ -559,7 +560,91 @@ function walkJsFiles(dir, out = []) {
       lkMiss.status === 200 && lkMiss.j.found === false && !lkMiss.j.multiple,
       JSON.stringify({ lkUniq: lkUniq.j && lkUniq.j.matched_by, lkMulti: lkMulti.j && lkMulti.j.matched_by, lkMiss: lkMiss.j }));
 
-    console.log(`\nv5.4.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // ================= 7. v5.5.0 全功能测试报告 21 项缺陷回归验收 =================
+    console.log('7. v5.5.0 专项回归（审计串显隔离 / 侧栏收起样式 / 校园卡与报到号打卡 / 退费方式 / 短信教室兜底 / 手动备份审计）');
+    // [H-1] 学员 #1 轨迹绝不混入同号实体（校区/班级/教室/岗位/员工 #1）的审计日志
+    const det1 = await adm.call('POST', '/api/student/detail', { id: 1 });
+    const badLeakActions = (det1.j && Array.isArray(det1.j.audit) ? det1.j.audit : [])
+      .map(a => a.action)
+      .filter(act => ['校区保存', '班级保存', '教室保存', '建岗位', '改岗位', '建员工', '改员工', '宿舍新建', '修改设置'].includes(act));
+    ok('[H-1] 学员 #1 轨迹零跨实体 ID 串显（不混入校区/班级/教室/岗位审计）',
+      det1.status === 200 && badLeakActions.length === 0,
+      JSON.stringify({ total: det1.j && det1.j.audit && det1.j.audit.length, badLeakActions }));
+
+    // [H-2] CSS 侧栏收起强隐藏展开子菜单 + 大括号配对平衡 + 仅 1 个 @media print
+    const cssSrc = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
+    let braceDepth = 0;
+    for (const ch of cssSrc) {
+      if (ch === '{') braceDepth++;
+      else if (ch === '}') braceDepth--;
+    }
+    const printMatches = cssSrc.match(/@media\s+print\s*\{/g) || [];
+    ok('[H-2] style.css 含收起态强隐藏子菜单规则、括号零失衡且仅 1 个 @media print 块',
+      cssSrc.includes('.shell.is-collapsed .nav-domain.expanded > .nav-sublist') &&
+      braceDepth === 0 && printMatches.length === 1,
+      JSON.stringify({ braceDepth, printBlocks: printMatches.length }));
+
+    // [L-8] 考勤刷卡支持已绑定校园卡与报到号，非法乱码仍返回 400
+    await adm.call('POST', '/api/dorms/save', {
+      campus: '北一校区', building: 'QA女楼', floor: 1, room: '101', sex: '女', beds: 4,
+    });
+    const tapDormId = (await adm.call('GET', '/api/dorms')).j.dorms.find(d => d.building === 'QA女楼' && d.room === '101').id;
+    const tapStu = (await adm.call('POST', '/api/student/add', {
+      name: '刷卡考勤测试生', sex: '女', phone: '13800138955', campus: '北一校区', class_name: '2026集训1班',
+      report_no: 'QA5501刷', lodging: '住宿',
+    })).j.student;
+    for (const [it, amt] of [['学费', 8000], ['住宿费', 1500], ['押金', 500]]) {
+      await adm.call('POST', '/api/fees/set', { student_id: tapStu.id, item: it, amount: amt, paid: true, method: '微信' });
+    }
+    await adm.call('POST', '/api/checkin/confirm', {
+      student_id: tapStu.id, idcard: '110105199905050023', name: '刷卡考勤测试生', phone: '13800138955',
+      campus: '北一校区', class_name: '2026集训1班', lodging: '住宿',
+      health_status: '良好', receipts: { signed: true, deposit_receipt: true, dorm_receipt: true },
+    });
+    await adm.call('POST', '/api/dorm/assign', { student_id: tapStu.id, dorm_id: tapDormId });
+    const wcIssue = await adm.call('POST', '/api/watercards/issue', {
+      student_id: tapStu.id, card_no: 'WC-QA5501', campus: '北一校区',
+    });
+    const tapByCard = await adm.call('POST', '/api/att/tap', { idcard: 'WC-QA5501' });
+    const tapByReport = await adm.call('POST', '/api/att/tap', { idcard: 'QA5501刷' });
+    const tapBad = await adm.call('POST', '/api/att/tap', { idcard: 'unknown-garbage-999' });
+    ok('[L-8] /api/att/tap 支持校园卡(首次打卡)与报到号(重复识别)，无效输入保持 400',
+      wcIssue.status === 200 &&
+      tapByCard.status === 200 && tapByCard.j.known === true && tapByCard.j.via === 'watercard' && !tapByCard.j.duplicate &&
+      tapByReport.status === 200 && tapByReport.j.known === true && tapByReport.j.via === 'report_no' && tapByReport.j.duplicate === true &&
+      tapBad.status === 400,
+      JSON.stringify({ card: tapByCard.j, rep: tapByReport.j, bad: tapBad.status }));
+
+    // [L-11] 短信预览未排具体座位时，{classroom} 自动回退显示班级绑定教室而非「暂未分配」
+    const smsPv = await adm.call('POST', '/api/sms/preview', { student_id: tapStu.id });
+    ok('[L-11] 短信预览在未排具体座位时自动回填班级绑定教室名',
+      smsPv.status === 200 && smsPv.j.params && smsPv.j.params.classroom && smsPv.j.params.classroom !== '暂未分配',
+      JSON.stringify(smsPv.j && smsPv.j.params));
+
+    // [L-9] 离校退费持久化退费方式 refund_method 并在明细/列表回显
+    const dsRes = await adm.call('POST', '/api/depart/start', { student_id: tapStu.id });
+    const diRes = await adm.call('POST', '/api/depart/inspect', { student_id: tapStu.id, clean_ok: true, items: {} });
+    const depRef = await adm.call('POST', '/api/depart/refund', {
+      student_id: tapStu.id, refund: 500, refund_method: '微信', refund_note: '全额微信原路退回',
+    });
+    const depDet = await adm.call('POST', '/api/depart/detail', { student_id: tapStu.id });
+    const depList = await adm.call('GET', '/api/depart/list?refund_state=done');
+    const depRow = (depList.j && depList.j.students || []).find(x => x.id === tapStu.id);
+    ok('[L-9] 离校退费保存并回显 refund_method（微信）',
+      depRef.status === 200 &&
+      depDet.status === 200 && depDet.j.departure && depDet.j.departure.refund_method === '微信' &&
+      depRow && depRow.refund_method === '微信',
+      JSON.stringify({ ds: dsRes.j, di: diRes.j, ref: depRef.j, det: depDet.j && depDet.j.departure && depDet.j.departure.refund_method }));
+
+    // [L-1] 手动备份审计日志记录可读明细（非空 {}）
+    const bakRes = await adm.call('POST', '/api/backups/create', {});
+    const audRes = await adm.call('GET', '/api/audit?limit=20');
+    const bakAud = (audRes.j && audRes.j.rows || []).find(r => r.action === '手动备份');
+    ok('[L-1] 手动备份写入可读审计明细（含热备份体积，非 {}）',
+      bakRes.status === 200 && bakAud && bakAud.detail && bakAud.detail.includes('热备份成功') && bakAud.detail !== '{}',
+      JSON.stringify(bakAud));
+
+    console.log(`\nv5.5.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

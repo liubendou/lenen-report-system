@@ -11,16 +11,20 @@ import http.server
 import json
 import os
 import queue
+import select
 import signal
+import socket
 import socketserver
 import struct
 import sys
 import threading
 import time
 
-VERSION = "1.0.0"
+VERSION = "1.2.0"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("LENEN_READER_PORT", "19196"))
+UPSTREAM_HOST = os.environ.get("LENEN_UPSTREAM_HOST", "39.97.161.39")
+UPSTREAM_PORT = int(os.environ.get("LENEN_UPSTREAM_PORT", "80"))
 
 VID_SAM = 0x0400
 PID_SAM = 0xC35A
@@ -394,14 +398,75 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _proxy_upstream(self):
+        try:
+            up = socket.create_connection((UPSTREAM_HOST, UPSTREAM_PORT), timeout=8)
+        except OSError as e:
+            self._send_json(502, {"ok": False, "error": f"连接上游乐恩服务器失败: {e}"})
+            return
+        try:
+            lines = [f"{self.command} {self.path} HTTP/1.1"]
+            for k, v in self.headers.items():
+                lk = k.lower()
+                if lk in ("host", "connection", "origin", "referer"):
+                    continue
+                lines.append(f"{k}: {v}")
+            lines.append(f"Host: {UPSTREAM_HOST}")
+            lines.append(f"Origin: http://{UPSTREAM_HOST}")
+            lines.append("Connection: close")
+            head = ("\r\n".join(lines) + "\r\n\r\n").encode("latin1")
+            up.sendall(head)
+            cl = int(self.headers.get("Content-Length") or "0")
+            if cl > 0:
+                rem = cl
+                while rem > 0:
+                    chunk = self.rfile.read(min(16384, rem))
+                    if not chunk:
+                        break
+                    up.sendall(chunk)
+                    rem -= len(chunk)
+            up.settimeout(None)
+            self.connection.settimeout(None)
+            while not STOP_EVT.is_set():
+                r, _, _ = select.select([up], [], [], 15.0)
+                if not r:
+                    continue
+                data = up.recv(16384)
+                if not data:
+                    break
+                self.connection.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                up.close()
+            except OSError:
+                pass
+            self.close_connection = True
+
+    def _strip_reader_prefix(self, raw_path: str):
+        p = raw_path.split("?", 1)[0]
+        if p.startswith("/__reader/"):
+            return True, p[len("/__reader"):]
+        if p in ("/health", "/read", "/events", "/reset-debounce", "/reader-status"):
+            return True, p
+        return False, p
+
     def do_OPTIONS(self):
+        is_r, _ = self._strip_reader_prefix(self.path)
+        if not is_r:
+            self._proxy_upstream()
+            return
         self.send_response(204)
         self._send_cors()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_POST(self):
-        path = self.path.split("?", 1)[0]
+        is_r, path = self._strip_reader_prefix(self.path)
+        if not is_r:
+            self._proxy_upstream()
+            return
         if path == "/reset-debounce":
             READER.reset_debounce()
             self._send_json(200, {"ok": True})
@@ -409,7 +474,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send_json(404, {"ok": False, "error": "Not found"})
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
+        is_r, path = self._strip_reader_prefix(self.path)
+        if not is_r:
+            self._proxy_upstream()
+            return
         if path == "/health":
             self._send_json(200, READER.status_dict())
             return
@@ -448,7 +516,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             finally:
                 HUB.unsubscribe(q)
             return
-        if path == "/":
+        if path in ("/status", "/reader-status"):
             st = READER.status_dict()
             state_txt = "已连接（放身份证即可自动识别）" if st["reader_connected"] else "未检测到 USB 读卡器"
             html = (
@@ -458,9 +526,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 ".card{border:1px solid #e2e8f0;border-radius:12px;padding:20px;background:#f8fafc}"
                 ".ok{color:#15803d;font-weight:700}.warn{color:#b45309;font-weight:700}</style></head><body>"
                 "<div class='card'><h2>乐恩身份证读卡助手（Linux 版）</h2>"
-                f"<p>服务状态：<span class='ok'>运行中</span>（端口 {PORT}）</p>"
+                f"<p>服务状态：<span class='ok'>运行中</span>（127.0.0.1:{PORT} → {UPSTREAM_HOST}:{UPSTREAM_PORT}）</p>"
                 f"<p>读卡器状态：<span class='{'ok' if st['reader_connected'] else 'warn'}'>{state_txt}</span></p>"
-                "<p style='color:#475569;font-size:14px'>请保持本窗口运行，直接回到乐恩教育网页刷卡即可。</p></div></body></html>"
+                f"<p><a href='http://127.0.0.1:{PORT}/'>进入乐恩教育办公系统（同源本机读卡入口）→</a></p></div></body></html>"
             ).encode("utf-8")
             self.send_response(200)
             self._send_cors()

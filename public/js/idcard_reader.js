@@ -1,11 +1,19 @@
-// 本地二代身份证读卡助手客户端（连接 http://127.0.0.1:19196，兼容 Windows 绿色版与 Linux 免驱版）
-// 设计原则：未运行助手时静默退避不刷屏报错；连接后通过 SSE 实时推送放卡事件，并支持点击手动读卡与 BMP->JPEG 证件照转换
+// 本地二代身份证读卡助手客户端（连接本机 127.0.0.1:19196，兼容 Windows 单文件安装包与 Linux 免驱版）
+// 设计原则：
+// 1) 同源代理入口（http://127.0.0.1:19196/）走相对路径 /__reader/*，100% 绕开 Chrome PNA 拦截且解锁摄像头；
+// 2) 安全上下文（HTTPS 或 localhost 开发）直连 http://127.0.0.1:19196；
+// 3) 非安全公网 HTTP（如 http://39.97.161.39/）下不发起必然被 Chrome PNA 拦截的跨空间请求，零控制台红字报错，提供一键跳转本机读卡入口与安装包下载。
 import { api, downloadFile, fmtBytes } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, openDialog, toast } from './ui.js';
 import { captureCropped3x4 } from './pages/checkin_cam.js';
 
-const BRIDGE_BASE = 'http://127.0.0.1:19196';
+const IS_PROXY_ORIGIN = typeof location !== 'undefined'
+  && (location.hostname === '127.0.0.1' || location.hostname === 'localhost')
+  && String(location.port) === '19196';
+const IS_SECURE_CTX = typeof window !== 'undefined' && Boolean(window.isSecureContext);
+const CAN_REACH_BRIDGE = IS_PROXY_ORIGIN || IS_SECURE_CTX;
+const BRIDGE_BASE = IS_PROXY_ORIGIN ? '/__reader' : 'http://127.0.0.1:19196';
 const PROBE_INTERVAL_MS = 8000;
 
 const cardListeners = new Set();
@@ -14,6 +22,7 @@ const statusListeners = new Set();
 let status = {
   bridgeUp: false,
   readerConnected: false,
+  pnaBlocked: !CAN_REACH_BRIDGE,
   samId: '',
   platform: '',
   photoDecoder: 'none',
@@ -34,9 +43,9 @@ function notifyStatus() {
 }
 
 function setStatus(patch) {
-  const prev = `${status.bridgeUp}|${status.readerConnected}|${status.samId}|${status.photoDecoder}`;
+  const prev = `${status.bridgeUp}|${status.readerConnected}|${status.pnaBlocked}|${status.samId}|${status.photoDecoder}`;
   status = { ...status, ...patch, lastChecked: Date.now() };
-  const next = `${status.bridgeUp}|${status.readerConnected}|${status.samId}|${status.photoDecoder}`;
+  const next = `${status.bridgeUp}|${status.readerConnected}|${status.pnaBlocked}|${status.samId}|${status.photoDecoder}`;
   if (prev !== next) notifyStatus();
 }
 
@@ -44,7 +53,6 @@ function emitCard(card) {
   if (!card || !card.idcard) return;
   const now = Date.now();
   const key = `${card.idcard}|${card.read_at || ''}`;
-  // 防止同一张卡短时间内重复推送给页面（如刚手动读完紧接着收到 SSE）
   if (key === lastCardKey && now - lastCardAt < 1200) return;
   lastCardKey = key;
   lastCardAt = now;
@@ -62,6 +70,7 @@ function closeSse() {
 
 function scheduleProbe() {
   clearTimeout(probeTimer);
+  if (!CAN_REACH_BRIDGE) return;
   if (!cardListeners.size && !statusListeners.size) return;
   probeTimer = setTimeout(() => {
     probeTimer = null;
@@ -70,7 +79,7 @@ function scheduleProbe() {
 }
 
 function connectSse() {
-  if (sse || typeof EventSource === 'undefined') return;
+  if (!CAN_REACH_BRIDGE || sse || typeof EventSource === 'undefined') return;
   if (!cardListeners.size && !statusListeners.size) return;
   try {
     const es = new EventSource(`${BRIDGE_BASE}/events`);
@@ -80,6 +89,7 @@ function connectSse() {
         const d = JSON.parse(ev.data || '{}');
         setStatus({
           bridgeUp: true,
+          pnaBlocked: false,
           readerConnected: Boolean(d.reader_connected),
           samId: String(d.sam_id || ''),
           platform: String(d.platform || ''),
@@ -105,6 +115,10 @@ function connectSse() {
 }
 
 export async function probeReaderHealth() {
+  if (!CAN_REACH_BRIDGE) {
+    setStatus({ bridgeUp: false, readerConnected: false, pnaBlocked: true, samId: '' });
+    return { ...status };
+  }
   if (probing) return { ...status };
   probing = true;
   clearTimeout(probeTimer);
@@ -114,7 +128,7 @@ export async function probeReaderHealth() {
   try {
     const res = await fetch(`${BRIDGE_BASE}/health`, {
       method: 'GET',
-      mode: 'cors',
+      mode: IS_PROXY_ORIGIN ? 'same-origin' : 'cors',
       cache: 'no-store',
       signal: ctrl ? ctrl.signal : undefined,
     });
@@ -123,6 +137,7 @@ export async function probeReaderHealth() {
     if (d && d.ok) {
       setStatus({
         bridgeUp: true,
+        pnaBlocked: false,
         readerConnected: Boolean(d.reader_connected),
         samId: String(d.sam_id || ''),
         platform: String(d.platform || ''),
@@ -144,6 +159,7 @@ export async function probeReaderHealth() {
 }
 
 function ensureRunning() {
+  if (!CAN_REACH_BRIDGE) return;
   if (!sse && !probing) probeReaderHealth();
 }
 
@@ -181,12 +197,19 @@ export function subscribeReaderStatus(onStatus) {
 }
 
 export async function readIdCardNow() {
+  if (!CAN_REACH_BRIDGE) {
+    return {
+      ok: false,
+      code: 'PNA_BLOCKED',
+      error: '当前为 HTTP 明文地址，现代浏览器安全策略禁止直连本机读卡器；请从「本机读卡入口」打开系统即可刷卡',
+    };
+  }
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const tid = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
   try {
     const res = await fetch(`${BRIDGE_BASE}/read`, {
       method: 'GET',
-      mode: 'cors',
+      mode: IS_PROXY_ORIGIN ? 'same-origin' : 'cors',
       cache: 'no-store',
       signal: ctrl ? ctrl.signal : undefined,
     });
@@ -207,7 +230,7 @@ export async function readIdCardNow() {
     return {
       ok: false,
       code: 'BRIDGE_OFFLINE',
-      error: '未检测到本地「乐恩读卡助手」，请先在电脑上双击启动「乐恩读卡助手.exe」',
+      error: '未检测到本地「乐恩身份证读卡助手」，请先安装并启动读卡助手',
     };
   } finally {
     if (tid) clearTimeout(tid);
@@ -239,13 +262,17 @@ export function cardPhotoToJpegB64(photoDataUrl) {
 
 export function openReaderHelpDialog() {
   const st = getReaderStatus();
-  const statusLine = el('div', { class: 'notice', 'data-tone': st.bridgeUp && st.readerConnected ? 'ok' : (st.bridgeUp ? 'warn' : 'info') },
-    st.bridgeUp && st.readerConnected
-      ? `读卡助手已就绪（${st.platform === 'win32' ? 'Windows 原生版' : 'Linux 免驱版'}${st.photoDecoder === 'wlt.dll' ? ' · 支持自动读取证件照' : ''}）`
-      : (st.bridgeUp
-          ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢并已安装官方 USB 驱动。'
-          : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请先下载并启动读卡助手：')
+  const proxyHref = `http://127.0.0.1:19196/${location.hash || '#checkin'}`;
+  const statusLine = el('div', { class: 'notice', 'data-tone': st.bridgeUp && st.readerConnected ? 'ok' : (st.pnaBlocked || st.bridgeUp ? 'warn' : 'info') },
+    st.pnaBlocked
+      ? '当前通过公网 HTTP 明文访问，现代 Chrome/Edge 会拦截网页直连本机 USB 读卡器。安装读卡助手后，点击下方「从本机读卡入口打开」即可直接刷身份证并解锁摄像头（配置 HTTPS 域名后也可直接互通）。'
+      : (st.bridgeUp && st.readerConnected
+          ? `读卡助手已就绪（${st.platform === 'win32' ? 'Windows 托盘版' : 'Linux 免驱版'}${st.photoDecoder === 'wlt.dll' ? ' · 支持自动读取证件照' : ''}）`
+          : (st.bridgeUp
+              ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢并已安装官方 USB 驱动。'
+              : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请先下载并安装读卡助手：'))
   );
+
   const dlMeta = el('span', { class: 'muted-sm' }, '单文件安装包 · 自动装好官方 USB 驱动、右下角托盘静默运行与开机自启');
   let dlFilename = '乐恩身份证读卡助手-安装包.exe';
   const dlBtn = btn('下载读卡助手安装包 (.exe)', {
@@ -269,18 +296,57 @@ export function openReaderHelpDialog() {
       el('strong', {}, 'Windows 现场电脑读卡助手（KT8003(M) 一键安装包）'),
       dlMeta
     ),
-    dlBtn
+    el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
+      st.pnaBlocked ? btn('从本机读卡入口打开', {
+        variant: 'outline',
+        size: 'sm',
+        iconName: 'scan-line',
+        onClick: () => window.open(proxyHref, '_blank', 'noopener'),
+      }) : null,
+      dlBtn
+    )
   );
   api('/api/tools/idcard-reader-win?check=1', undefined, 'GET', { silent: true }).then((info) => {
     if (!document.contains(dlCard)) return;
     if (info && info.available) {
       if (info.filename) dlFilename = info.filename;
-      dlMeta.textContent = `单文件 EXE · 仅 ${fmtBytes(info.size)} · 自动装官方 USB 驱动、托盘静默运行与开机自启`;
+      dlMeta.textContent = `单文件 EXE · 仅 ${fmtBytes(info.size)} · 自动装官方 USB 驱动、托盘静默运行、内置本机读卡入口与开机自启`;
     } else if (info && info.available === false) {
       dlBtn.disabled = true;
       dlMeta.textContent = '当前服务器尚未放置 Windows 读卡助手安装包，请联系管理员上传';
     }
   }).catch(() => {});
+
+  const actions = [{ label: '关闭', variant: 'outline' }];
+  if (st.pnaBlocked) {
+    actions.push({
+      label: '打开本机读卡入口 (127.0.0.1:19196)',
+      variant: 'primary',
+      iconName: 'scan-line',
+      onClick: () => {
+        window.open(proxyHref, '_blank', 'noopener');
+        return true;
+      },
+    });
+  } else {
+    actions.push({
+      label: '重新检测连接',
+      variant: 'primary',
+      onClick: async () => {
+        const next = await probeReaderHealth();
+        if (next.bridgeUp && next.readerConnected) {
+          toast('身份证读卡器已连接就绪', 'ok');
+          return true;
+        }
+        if (next.bridgeUp) {
+          toast('读卡助手已运行，但尚未检测到 USB 读卡器', 'warn');
+          return false;
+        }
+        toast('仍未检测到本地读卡助手，请确认已安装并启动「乐恩身份证读卡助手」', 'warn');
+        return false;
+      },
+    });
+  }
 
   openDialog({
     title: '二代身份证读卡器连接指引',
@@ -290,42 +356,23 @@ export function openReaderHelpDialog() {
       dlCard,
       el('div', { class: 'stack-sm', style: 'font-size:var(--text-sm);line-height:1.7' },
         el('strong', {}, 'Windows 现场电脑 2 步即用（无需解压，全程不到 30 秒）：'),
-        el('div', {}, '1. 点击上方按钮下载单文件安装包「乐恩身份证读卡助手-安装包.exe」，双击后一路点击「下一步 → 安装 → 完成」。'),
-        el('div', {}, '2. 安装程序会自动装好 KT8003(M) 官方 USB 驱动、开启开机自启并在右下角托盘静默运行；如首次装驱动建议拔插一次 USB 线，回到本网页即可直接放身份证刷卡！'),
-        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若某台临时电脑未安装读卡助手，系统仍完全支持手动输入姓名/手机号查询；右键右下角托盘图标可随时查看状态、关闭自启或退出。')
+        el('div', {}, '1. 下载单文件安装包「乐恩身份证读卡助手-安装包.exe」，双击一路点击「下一步 → 安装 → 完成」（自动装好官方 USB 驱动与开机自启）。'),
+        el('div', {}, '2. 安装完成后，直接双击桌面「乐恩身份证读卡助手」或点上方「从本机读卡入口打开（http://127.0.0.1:19196）」即可刷身份证自动查人、回填证件照并解锁摄像头拍照！'),
+        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若某台临时电脑未安装读卡助手，系统仍完全支持手动输入姓名/手机号查询；右键右下角托盘图标可随时打开系统、开关自启或退出。')
       )
     ),
-    actions: [
-      { label: '关闭', variant: 'outline' },
-      {
-        label: '重新检测连接',
-        variant: 'primary',
-        onClick: async () => {
-          const next = await probeReaderHealth();
-          if (next.bridgeUp && next.readerConnected) {
-            toast('身份证读卡器已连接就绪', 'ok');
-            return true;
-          }
-          if (next.bridgeUp) {
-            toast('读卡助手已运行，但尚未检测到 USB 读卡器', 'warn');
-            return false;
-          }
-          toast('仍未检测到本地读卡助手，请确认已启动「乐恩读卡助手.exe」', 'warn');
-          return false;
-        },
-      },
-    ],
+    actions,
   });
 }
 
 /* 顶部/工具栏紧凑型读卡器状态胶囊 + 主动读卡按钮 */
 export function createReaderStatusPill({ onCard, showReadBtn = true } = {}) {
   const dot = el('span', { class: 'reader-dot', 'aria-hidden': 'true' });
-  const lbl = el('span', {}, '检测读卡器…');
+  const lbl = el('span', {}, CAN_REACH_BRIDGE ? '检测读卡器…' : '本机读卡入口');
   const pillBtn = el('button', {
     type: 'button',
-    class: 'reader-pill is-off',
-    title: '点击查看二代身份证读卡器连接状态与指引',
+    class: CAN_REACH_BRIDGE ? 'reader-pill is-off' : 'reader-pill is-warn',
+    title: CAN_REACH_BRIDGE ? '点击查看二代身份证读卡器连接状态与指引' : '公网 HTTP 受浏览器安全限制，点击通过本机读卡入口打开或下载安装包',
     onclick: () => openReaderHelpDialog(),
   }, dot, lbl);
 
@@ -342,7 +389,7 @@ export function createReaderStatusPill({ onCard, showReadBtn = true } = {}) {
         const r = await readIdCardNow();
         if (r.ok && r.card) {
           if (typeof onCard === 'function') onCard(r.card);
-        } else if (r.code === 'BRIDGE_OFFLINE') {
+        } else if (r.code === 'BRIDGE_OFFLINE' || r.code === 'PNA_BLOCKED') {
           toast(r.error, 'warn', { duration: 4000 });
           openReaderHelpDialog();
         } else {
@@ -359,7 +406,11 @@ export function createReaderStatusPill({ onCard, showReadBtn = true } = {}) {
   const wrap = el('div', { class: 'row gap-1', style: 'align-items:center' }, pillBtn, readBtn);
 
   const unsub = subscribeReaderStatus((st) => {
-    if (st.bridgeUp && st.readerConnected) {
+    if (st.pnaBlocked) {
+      pillBtn.className = 'reader-pill is-warn';
+      lbl.textContent = '本机读卡入口';
+      if (readBtn) readBtn.hidden = true;
+    } else if (st.bridgeUp && st.readerConnected) {
       pillBtn.className = 'reader-pill is-ready';
       lbl.textContent = st.photoDecoder === 'wlt.dll' ? '读卡器就绪(含照)' : '读卡器就绪';
       if (readBtn) readBtn.hidden = false;

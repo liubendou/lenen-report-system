@@ -9,6 +9,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+let autoFieldSeq = 0;
+
 export function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -18,6 +20,12 @@ export function el(tag, attrs, ...kids) {
     else if (k === 'value') n.value = String(v);
     else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v === true ? '' : String(v));
+  }
+  if ((tag === 'input' || tag === 'select' || tag === 'textarea') && !n.id && !n.getAttribute('name')) {
+    const tp = String(n.getAttribute('type') || '').toLowerCase();
+    if (tp !== 'radio' && tp !== 'file' && tp !== 'hidden') {
+      n.setAttribute('name', `f_${++autoFieldSeq}`);
+    }
   }
   for (const kid of kids.flat(Infinity)) {
     if (kid === null || kid === undefined || kid === false) continue;
@@ -372,11 +380,11 @@ export function svgRing(pct, valueText, label) {
   const dash = (safe / 100) * circ;
   const svg = svgEl('svg', { class: 'ring-svg', viewBox: '0 0 112 112', role: 'img', 'aria-label': `${label} ${valueText}` },
     svgEl('circle', { cx: 56, cy: 56, r, fill: 'none', stroke: 'var(--muted)', 'stroke-width': 11 }),
-    svgEl('circle', {
+    safe > 0 ? svgEl('circle', {
       cx: 56, cy: 56, r, fill: 'none', stroke: 'var(--primary)', 'stroke-width': 11,
       'stroke-linecap': 'round', 'stroke-dasharray': `${dash} ${circ}`,
       transform: 'rotate(-90 56 56)',
-    }),
+    }) : null,
     svgEl('text', { x: 56, y: 55, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 19, 'font-weight': 700, class: 'num' }, valueText),
     svgEl('text', { x: 56, y: 73, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 13 }, label)
   );
@@ -384,13 +392,19 @@ export function svgRing(pct, valueText, label) {
 }
 
 /* ---- 快捷命令面板（Ctrl/⌘ + K）：搜页面、搜学生（含子动作）、搜宿舍、快捷命令 ---- */
+let activeCmdPalette = null;
 export function openCommandPalette(navItems, onGo, onPickStudent, quickActions = []) {
+  if (activeCmdPalette && activeCmdPalette.dlg && activeCmdPalette.dlg.open) {
+    if (activeCmdPalette.input) activeCmdPalette.input.focus();
+    return;
+  }
   const input = el('input', { type: 'text', placeholder: '搜学生（姓名/手机/后4位）、宿舍号、页面或动作…', 'aria-label': '快捷搜索' });
   const list = el('div', { class: 'cmd-list' });
   let results = [];
   let activeIdx = 0;
   let seq = 0;
   let timer = null;
+  let searching = false;
   let dormCache = null;
 
   const cmdFooter = el('div', { class: 'cmd-footer', role: 'note', 'aria-label': '快捷键提示' },
@@ -399,7 +413,7 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
     el('span', {}, el('kbd', {}, 'Esc'), ' 关闭')
   );
 
-  const { close } = openDialog({
+  const dlgRef = openDialog({
     size: 'cmd',
     hideHeader: true,
     content: el('div', {},
@@ -408,11 +422,17 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
       cmdFooter
     ),
   });
+  const { close } = dlgRef;
+  activeCmdPalette = { dlg: dlgRef.dlg, input, close };
+  dlgRef.promise.finally(() => {
+    clearTimeout(timer);
+    if (activeCmdPalette && activeCmdPalette.dlg === dlgRef.dlg) activeCmdPalette = null;
+  });
 
   function render() {
     list.replaceChildren();
     if (!results.length) {
-      list.append(el('div', { class: 'picker-msg' }, '无匹配页面、学生或宿舍'));
+      list.append(el('div', { class: 'picker-msg' }, searching ? '正在搜索档案与宿舍…' : '无匹配页面、学生或宿舍'));
       return;
     }
     let lastSec = '';
@@ -475,7 +495,7 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
           sec: '最近访问学生',
           ico: 'history',
           label: `${s.name}（${s.class_name || '未分班'}）`,
-          hint: [s.campus, s.status].filter(Boolean).join(' · '),
+          hint: s.campus || '点击查看实时档案',
           subs: buildStudentSubs(s),
           run: () => onPickStudent(s),
         });
@@ -497,6 +517,7 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
     const q = input.value.trim();
     results = buildStatic(q);
     activeIdx = 0;
+    searching = Boolean(q && state.me);
     render();
     if (!q || !state.me) return;
     clearTimeout(timer);
@@ -505,13 +526,14 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
       const tasks = [];
       if (has('student.view')) tasks.push(api(`/api/students?q=${encodeURIComponent(q)}&limit=6`, undefined, 'GET', { silent: true }).catch(() => null));
       else tasks.push(Promise.resolve(null));
-      if (has('dorm.assign')) {
+      if (has(['dorm.view', 'dorm.assign', 'dorm.manage'])) {
         tasks.push(dormCache ? Promise.resolve(dormCache) : api('/api/dorms', undefined, 'GET', { silent: true }).then(r => { dormCache = r; return r; }).catch(() => null));
       } else {
         tasks.push(Promise.resolve(null));
       }
       const [sj, dj] = await Promise.all(tasks);
       if (my !== seq) return;
+      searching = false;
       const stuItems = ((sj && sj.students) || []).map(s => ({
         sec: '学生档案（回车打开 360° 抽屉）',
         ico: 'user',
@@ -521,16 +543,16 @@ export function openCommandPalette(navItems, onGo, onPickStudent, quickActions =
         run: () => onPickStudent(s),
       }));
       const dormItems = ((dj && dj.dorms) || [])
-        .filter(d => matchKw(q, d.building, d.room, `${d.building}${d.room}`, `${d.floor}层`))
+        .filter(d => matchKw(q, d.campus, d.building, d.room, `${d.building}${d.room}`, `${d.floor}层`))
         .slice(0, 5)
         .map(d => ({
           sec: '宿舍房间',
           ico: 'bed-double',
-          label: `${d.building} ${d.floor}层 ${d.room}`,
-          hint: d.bad ? '坏宿舍' : `${d.sex} · ${d.used}/${d.beds}`,
+          label: `${d.campus ? d.campus + ' · ' : ''}${d.building} ${d.floor}层 ${d.room}`,
+          hint: d.bad ? '不可用宿舍' : `${d.sex} · ${d.used}/${d.beds}`,
           run: () => {
             if (state.openDormDrawer) state.openDormDrawer(d.id);
-            else navigate('#dorm', { room: d.id });
+            else navigate('#campus-hub', { tab: 'dorm', sub: d.sex === '女' ? 'female' : 'male', campus: d.campus || '' });
           },
         }));
       results = [...stuItems, ...dormItems, ...buildStatic(q)];
@@ -639,50 +661,90 @@ export function classCombo(value = '', classes = [], placeholder = '选已有班
 }
 
 /* ---- 审计日志动作与 JSON 明细转易读中文摘要 ---- */
+const AUDIT_ACTION_MAP = {
+  'classroom.export': '导出教室座位表',
+  'dorm.room_type_mismatch': '跨户型调宿',
+  'reset-admin': '重置校长密码',
+};
+const AUDIT_VAL_MAP = {
+  priority: { urgent: '紧急', high: '高', normal: '普通', low: '低' },
+  status: { open: '待处理', in_progress: '跟进中', resolved: '已解决', closed: '已关闭', fixed: '已结案', hold: '暂缓待料', done: '已完成', active: '已启用', disabled: '已停用' },
+};
+
 export function formatAuditAction(action) {
-  return String(action || '').replace(/水卡/g, '校园卡');
+  const raw = String(action || '').trim();
+  const mapped = AUDIT_ACTION_MAP[raw] || raw;
+  return mapped.replace(/水卡/g, '校园卡').replace(/后期管理/g, '后勤管理').replace(/后期主管/g, '后勤主管');
 }
 
 export function formatAuditDetail(action, raw) {
+  const actStr = String(action || '');
   const s = String(raw || '').trim();
-  if (!s) return '—';
+  if (!s || s === '{}') return '—';
   if (!s.startsWith('{')) return s.replace(/水卡/g, '校园卡');
+  const isPersonAct = /学生|学员|报到|建档|员工|人员/.test(actStr);
+  const nameLabel = isPersonAct ? '姓名' : '名称';
   try {
     const o = JSON.parse(s);
     if (!o || typeof o !== 'object') return s;
     const labels = {
-      student_id: '学生#', id: '#', item: '项目', amount: '金额 ¥', paid: '已缴',
-      method: '方式', name: '姓名', phone: '手机', class: '班级', class_name: '班级',
-      campus: '校区', building: '楼栋', floor: '层', room: '房号', sex: '性别', beds: '床位',
+      student_id: '学生#', id: '#', item: '项目', item_id: '物资#', book_id: '教材#',
+      campus_id: '校区#', class_id: '班级#', classroom_id: '教室#', assignee_id: '执行人#',
+      head_teacher_id: '班主任#', class_code: '班级编号', sort_order: '排序',
+      force_clear: '强制清空归属', priority: '优先级', category: '分类',
+      amount: '金额 ¥', paid: '已缴', method: '方式', refund_method: '退费方式',
+      name: nameLabel, phone: '手机', class: '班级', class_name: '班级',
+      campus: '校区', building: '楼栋', floor: '层', floors: '楼层', room: '房号',
+      rooms: '房间', sex: '性别', beds: '床位', room_type: '户型', key_code: '钥匙编号',
+      rows: '排数', cols: '列数', location: '位置', time_slot: '时段', schedule_date: '日期',
       status: '状态', note: '备注', reason: '事由', from: '起', to: '止',
       exam: '考试', subject: '科目', value: '分数', refund: '退押金 ¥',
       refund_note: '扣损备注', pass: '通过', clean_ok: '查房通过', action: '动作',
       position_id: '岗位#', dorm_id: '宿舍#', delta: '增减', date: '日期',
       deduct_key: '钥匙扣款 ¥', deduct_damage: '资产扣款 ¥', deduct_hygiene: '卫生扣款 ¥',
       deduct_supply: '物资扣款 ¥', receipt_signed: '收据核验', card_no: '校园卡号',
+      bad: '不可用', count: '数量', title: '标题', content: '内容',
     };
     const parts = [];
     for (const [k, v] of Object.entries(o)) {
       if (v === '' || v === null || v === undefined) continue;
       if (k === 'items' && v && typeof v === 'object' && !Array.isArray(v)) {
         const vals = Object.values(v);
-        const badCnt = vals.filter(x => x && x.ok === false).length;
-        parts.push(badCnt ? `检查${vals.length}项(${badCnt}项异常)` : `检查${vals.length}项(全正常)`);
+        const hasInspectOk = vals.some(x => x && typeof x === 'object' && typeof x.ok === 'boolean');
+        if (hasInspectOk) {
+          const badCnt = vals.filter(x => x && x.ok === false).length;
+          parts.push(badCnt ? `检查${vals.length}项(${badCnt}项异常)` : `检查${vals.length}项(全正常)`);
+        } else {
+          parts.push(actStr.includes('收费') ? `费用项(${vals.length}项)` : `明细(${vals.length}项)`);
+        }
         continue;
       }
-      if (k === 'sign_png' || k === 'photo_b64') continue;
+      if (k === 'sign_png' || k === 'photo_b64' || k === 'sign_from' || k === 'sign_to') continue;
       const lb = labels[k] || k;
       if (typeof v === 'boolean') parts.push(`${lb}:${v ? '是' : '否'}`);
       else if (Array.isArray(v)) parts.push(`${lb}(${v.length}项)`);
       else if (typeof v === 'object') parts.push(`${lb}(${Object.keys(v).length}项)`);
-      else parts.push(`${lb}${lb.endsWith('#') || lb.endsWith('¥') ? '' : ':'}${String(v).replace(/水卡/g, '校园卡')}`);
+      else {
+        const mappedVal = (AUDIT_VAL_MAP[k] && AUDIT_VAL_MAP[k][String(v)]) || String(v);
+        parts.push(`${lb}${lb.endsWith('#') || lb.endsWith('¥') ? '' : ':'}${mappedVal.replace(/水卡/g, '校园卡')}`);
+      }
     }
-    return parts.join(' · ') || s;
+    return parts.join(' · ') || '—';
   } catch {
     if (s.startsWith('{')) {
       const fallback = [];
       const sidM = s.match(/"student_id"\s*:\s*(\d+)/);
       if (sidM) fallback.push(`学生#${sidM[1]}`);
+      const cpM = s.match(/"campus"\s*:\s*"([^"]+)"/);
+      if (cpM && cpM[1]) fallback.push(`校区:${cpM[1]}`);
+      const bM = s.match(/"building"\s*:\s*"([^"]+)"/);
+      if (bM && bM[1]) fallback.push(`楼栋:${bM[1]}`);
+      const nmM = s.match(/"name"\s*:\s*"([^"]+)"/);
+      if (nmM && nmM[1]) fallback.push(`${nameLabel}:${nmM[1]}`);
+      if (s.includes('"rooms"')) {
+        const rc = (s.match(/"room"\s*:/g) || []).length;
+        fallback.push(rc > 0 ? `批量房间(${rc}+间)` : '批量建房');
+      }
       if (s.includes('"items"')) {
         const okCnt = (s.match(/"ok"\s*:\s*true/g) || []).length;
         const badCnt = (s.match(/"ok"\s*:\s*false/g) || []).length;
@@ -718,6 +780,7 @@ export async function runAction(btnEl, fn, opts = {}) {
     if (opts.onDone) await opts.onDone(res);
     return res;
   } catch (e) {
+    if (opts.silentError) throw e;
     toast((e && e.message) || '操作失败', 'err');
     return undefined;
   } finally {

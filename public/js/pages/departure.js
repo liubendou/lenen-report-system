@@ -470,6 +470,7 @@ export async function departure(m) {
         ),
         el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:10px' },
           el('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
+            dep.refund_method ? pill(`退费方式：${dep.refund_method}`, 'info') : null,
             dep.receipt_signed ? pill('押金条/收据已签字核验', 'ok') : pill('收据未标记核验', 'neutral'),
             dep.receipt_note ? el('span', { class: 'muted' }, `收据备注：${dep.receipt_note}`) : null,
             dep.refund_note ? el('span', { class: 'muted' }, `退费备注：${dep.refund_note}`) : null,
@@ -1131,9 +1132,9 @@ export async function departure(m) {
   );
 
   const stageSteps = [
-    { key: 'supplies', label: '1. 物资交回', desc: '宿舍物资 / 校园卡 / 钥匙锁', quick: 'unret' },
-    { key: 'inspect', label: '2. 离校检查', desc: '宿舍资产检查 / 宿舍卫生检查', quick: 'ing' },
-    { key: 'refund', label: '3. 费用退还', desc: '押金扣款核算 / 财务退费结算', quick: 'ready' },
+    { key: 'supplies', label: '物资交回', desc: '宿舍物资 / 校园卡 / 钥匙锁', quick: 'unret' },
+    { key: 'inspect', label: '离校检查', desc: '宿舍资产检查 / 宿舍卫生检查', quick: 'ing' },
+    { key: 'refund', label: '费用退还', desc: '押金扣款核算 / 财务退费结算', quick: 'ready' },
   ];
   stepNavHost.replaceChildren(el('div', { class: 'stepper', style: 'margin-bottom:0' },
     ...stageSteps.map((st, idx) => el('button', {

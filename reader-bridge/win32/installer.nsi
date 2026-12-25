@@ -8,7 +8,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 
 !define APP_NAME    "乐恩身份证读卡助手"
-!define APP_VER     "1.1.0"
+!define APP_VER     "1.2.0"
 !define APP_PUB     "乐恩教育"
 !define APP_EXE     "LenenReader.exe"
 !define UNINST_KEY  "Software\Microsoft\Windows\CurrentVersion\Uninstall\LenenIdCardReader"
@@ -27,7 +27,7 @@ BrandingText "${APP_PUB} · 二代身份证读卡服务"
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装 ${APP_NAME}"
 !define MUI_WELCOMEPAGE_TEXT "本向导将在您的电脑上安装 ${APP_NAME} ${APP_VER}，自动完成以下配置：$\r$\n$\r$\n  • 安装后台托盘读卡服务（无黑框窗口、自动识别证件照）$\r$\n  • 自动检测并静默安装 KT8003(M) 公安部官方 USB 驱动$\r$\n  • 开启开机自启动，以后开机即可直接刷身份证$\r$\n$\r$\n点击「下一步」继续。"
 !define MUI_FINISHPAGE_TITLE "${APP_NAME} 安装完成"
-!define MUI_FINISHPAGE_TEXT "程序将自动在右下角系统托盘静默运行（带开机自启）。$\r$\n$\r$\n如这是首次安装 USB 驱动，建议拔插一次读卡器 USB 线，然后直接回到乐恩教育网页刷身份证即可！"
+!define MUI_FINISHPAGE_TEXT "程序将自动在右下角系统托盘静默运行（带开机自启）。$\r$\n$\r$\n安装完成后，双击桌面「乐恩身份证读卡助手」图标即可从本机安全入口（http://127.0.0.1:19196）直连乐恩办公系统，自动识别身份证与证件照并支持摄像头拍照！"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "立即启动 ${APP_NAME}"
 

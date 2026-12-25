@@ -5,7 +5,7 @@ import {
 } from '../api.js';
 import {
   el, btn, pill, pageHeader, emptyState, askConfirm, showSecretDialog, openDialog,
-  toast, fillSelect, matchKw, formatAuditDetail, runAction, truncatedNotice, segControl,
+  toast, fillSelect, matchKw, formatAuditAction, formatAuditDetail, runAction, truncatedNotice, segControl,
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { autoList, pageEnter } from '../fx.js';
@@ -64,7 +64,7 @@ const ROLE_PRESETS = [
     perms: ['patrol.record', 'repair.report', 'issue.report'],
   },
   {
-    name: '后期主管',
+    name: '后勤主管',
     desc: '统筹维修、巡查派单、问题跟进、离校办理与考勤上报查看',
     perms: ['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle', 'depart.process', 'att.report', 'report.view'],
   },
@@ -962,7 +962,7 @@ export async function audit(m) {
     columns: [
       { key: 'at', label: '时间（北京时间）', sortable: true, class: 'num muted nowrap', render: r => fmtDT(r.at) },
       { key: 'user', label: '操作人', sortable: true, class: 'nowrap', render: r => actorLabel(r) },
-      { key: 'action', label: '动作', sortable: true, class: 'nowrap', render: r => el('strong', {}, r.action) },
+      { key: 'action', label: '动作', sortable: true, class: 'nowrap', render: r => el('strong', { title: r.action || '' }, formatAuditAction(r.action)) },
       { key: 'target', label: '对象', class: 'num muted nowrap', render: r => r.target || '' },
       {
         key: 'detail', label: '明细（悬停看原文）', class: 'muted',
@@ -1006,7 +1006,7 @@ export async function audit(m) {
       allRows = j.rows || [];
       const tn = truncatedNotice(j);
       truncHost.replaceChildren(...(tn ? [tn] : []));
-      fillSelect(actSel, '全部动作', [...new Set(allRows.map(r => r.action).filter(Boolean))].sort());
+      fillSelect(actSel, '全部动作', [...new Set(allRows.map(r => r.action).filter(Boolean))].sort().map(a => [a, formatAuditAction(a)]));
       const actorMap = new Map();
       for (const r of allRows) {
         if (r.user && !actorMap.has(r.user)) actorMap.set(r.user, actorLabel(r));

@@ -103,10 +103,40 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
   const lockedCampus = !!(existing && Number(existing.used) > 0);
   const cpSel = buildCampusSelect(campusNames, defaultCampus, lockedCampus);
 
-  const b = el('input', { class: 'input', value: existing ? existing.building : activeBuilding, placeholder: '如 1号楼' });
-  const f = el('input', { class: 'input num', type: 'number', min: '1', max: '200', value: existing ? existing.floor : '1' });
-  const r = el('input', { class: 'input', value: existing ? existing.room : '', placeholder: '如 101' });
   const initSex = existing ? existing.sex : (defaultSex === '女' ? '女' : '男');
+  // 从男生/女生宿舍页新建时，优先定位该楼栋中同性别已有楼层或首个空闲楼层，绝不默认带出异性楼层
+  const pickSmartInitFloor = (cpVal, bVal) => {
+    if (existing) return String(existing.floor);
+    const cpStr = String(cpVal || '').trim();
+    const bStr = String(bVal || '').trim();
+    if (!bStr) return '1';
+    const f1Info = findFloorSex(floors, dorms, cpStr, bStr, 1, null);
+    if (!f1Info || f1Info.sex === initSex) return '1';
+    const sameSexFloors = new Set();
+    const usedFloors = new Set();
+    for (const d of (dorms || [])) {
+      if (String(d.campus || '').trim() === cpStr && String(d.building || '').trim() === bStr) {
+        const fl = Number(d.floor) || 1;
+        usedFloors.add(fl);
+        if (d.sex === initSex) sameSexFloors.add(fl);
+      }
+    }
+    for (const flRow of (floors || [])) {
+      if (String(flRow.campus || '').trim() === cpStr && String(flRow.building || '').trim() === bStr) {
+        const fl = Number(flRow.floor) || 1;
+        usedFloors.add(fl);
+        if (flRow.sex === initSex) sameSexFloors.add(fl);
+      }
+    }
+    if (sameSexFloors.size) return String(Math.min(...sameSexFloors));
+    for (let cand = 2; cand <= 99; cand++) {
+      if (!usedFloors.has(cand)) return String(cand);
+    }
+    return '2';
+  };
+  const b = el('input', { class: 'input', value: existing ? existing.building : activeBuilding, placeholder: '如 1号楼' });
+  const f = el('input', { class: 'input num', type: 'number', min: '1', max: '200', value: pickSmartInitFloor(defaultCampus, activeBuilding) });
+  const r = el('input', { class: 'input', value: existing ? existing.room : '', placeholder: '如 101' });
   const sx = el('select', { class: 'select' },
     el('option', { value: '男', selected: initSex === '男' }, '男'),
     el('option', { value: '女', selected: initSex === '女' }, '女')
@@ -146,13 +176,15 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
   const bad = el('input', { type: 'checkbox', checked: !!(existing && existing.bad) });
   const note = el('input', { class: 'input', value: existing ? (existing.note || '') : '', placeholder: '可选备注（如 厕所 / 水房 / 维修中）' });
 
-  const syncFloorHint = (autoPickSex = false) => {
+  const syncFloorHint = () => {
     const info = findFloorSex(floors, dorms, cpSel.value, b.value, f.value, existing ? existing.id : null);
     if (info && info.sex) {
       floorHint.hidden = false;
-      floorHint.className = 'field-hint text-warn';
-      floorHint.textContent = `该楼层当前为${info.sex}生层（同层性别须一致）`;
-      if (autoPickSex && !existing) sx.value = info.sex;
+      const conflict = sx.value !== info.sex;
+      floorHint.className = conflict ? 'field-hint text-danger' : 'field-hint text-warn';
+      floorHint.textContent = conflict
+        ? `提示：该楼层当前为${info.sex}生层（同层性别须一致），请更换其他楼层或调整目标性别`
+        : `该楼层当前为${info.sex}生层（与当前选择一致）`;
     } else {
       floorHint.hidden = true;
       floorHint.textContent = '';
@@ -161,11 +193,12 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
 
   cpSel.addEventListener('change', () => {
     populateClassSelect(clsSel, classItems, cpSel.value, '', '');
-    syncFloorHint(true);
+    syncFloorHint();
   });
-  b.addEventListener('input', () => syncFloorHint(false));
-  f.addEventListener('input', () => syncFloorHint(true));
-  syncFloorHint(!existing);
+  b.addEventListener('input', () => syncFloorHint());
+  f.addEventListener('input', () => syncFloorHint());
+  sx.addEventListener('change', () => syncFloorHint());
+  syncFloorHint();
 
   openDialog({
     title: existing ? `编辑宿舍：${existing.building} ${existing.room}` : '单间补充宿舍',

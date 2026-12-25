@@ -31,8 +31,8 @@ async function mountCheckinTab(m, hp) {
   const dateInput = el('input', { type: 'date', class: 'input input-sm', value: hp.get('date') || todaySh(), 'aria-label': '考勤日期' });
   const input = el('input', {
     class: 'input scan-input',
-    placeholder: '刷身份证（支持全局持续监听）或输入 18 位号码后回车打卡',
-    'aria-label': '刷卡身份证号',
+    placeholder: '刷二代身份证 / 校园卡 / 输入报到号后回车打卡（支持全局持续监听）',
+    'aria-label': '刷卡身份证号或校园卡号',
     autocomplete: 'off',
     maxlength: 60,
     autofocus: true,
@@ -125,7 +125,7 @@ async function mountCheckinTab(m, hp) {
   function openKiosk() {
     if (kioskEl) return;
     const kInput = el('input', {
-      class: 'input scan-input', placeholder: '直接刷身份证（无需点框）…',
+      class: 'input scan-input', placeholder: '直接刷二代身份证 / 校园卡（无需点框）…',
       style: 'max-width:360px;min-height:40px',
       onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); const v = kInput.value; kInput.value = ''; doTap(v); } },
     });
@@ -138,7 +138,7 @@ async function mountCheckinTab(m, hp) {
     });
     kioskStage = el('div', { class: 'kiosk-stage' },
       icon('scan-line', 64),
-      el('h2', { class: 'kiosk-name', style: 'font-size:1.75rem' }, '请刷二代身份证打卡'),
+      el('h2', { class: 'kiosk-name', style: 'font-size:1.75rem' }, '请刷二代身份证或校园卡打卡'),
       el('div', { class: 'muted' }, `${todaySh()} · ${state.settings.org_name || '乐恩教育'}${dayData.late_time ? ` · 迟到线 ${dayData.late_time}` : ''}`)
     );
     kioskFeed = el('div', { class: 'kiosk-feed-list' });

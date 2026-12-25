@@ -175,7 +175,15 @@ export async function reports(m) {
         const list = j.rows || [];
         const totalBeds = list.reduce((a, r) => a + (r.beds || 0), 0);
         const usedBeds = list.reduce((a, r) => a + (r.used || 0), 0);
-        stats = [['总房间', list.length], ['总床位', totalBeds], ['已住', usedBeds], ['空床', Math.max(0, totalBeds - usedBeds)]];
+        const freeBeds = list.reduce((a, r) => a + (r.bad ? 0 : Math.max(0, (r.beds || 0) - (r.used || 0))), 0);
+        const badBeds = list.reduce((a, r) => a + (r.bad ? Math.max(0, (r.beds || 0) - (r.used || 0)) : 0), 0);
+        stats = [
+          ['总房间', list.length],
+          ['总床位', totalBeds],
+          ['已住', usedBeds],
+          ['可用空床', freeBeds],
+          ...(badBeds > 0 ? [['停用/故障床', badBeds]] : []),
+        ];
         heads = ['校区', '楼栋', '楼层', '宿舍', '性别', '已住 / 床位', '状态'];
         rows = list.map(r => [r.campus || '未归属', r.building, `${r.floor} 层`, r.room, r.sex, `${r.used} / ${r.beds}`, r.bad ? '坏' : '好']);
       } else if (t.key === 'dorm-assign') {

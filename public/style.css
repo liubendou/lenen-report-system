@@ -819,8 +819,8 @@ table.tbl tbody tr.is-click { cursor: pointer; }
 }
 .kpi-sub { margin-top: 4px; font-size: var(--text-sm); color: var(--muted-foreground); }
 
-/* 待办行动条（宽屏整齐 3×2，平板 2 列，小屏 1 列） */
-.todo-grid { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* 待办行动条（宽屏自适应 5 列整齐排布，平板 2 列，小屏 1 列） */
+.todo-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); }
 .todo-card {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--border);
@@ -2493,6 +2493,8 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 }
 .nav-domain.expanded > .nav-sublist { display: flex; }
 .nav-domain.active > .nav-sublist { border-left-color: var(--tone-info-bd); }
+.shell.is-collapsed .nav-domain.expanded > .nav-sublist,
+.shell.is-collapsed .nav-sublist { display: none !important; }
 .nav-subitem {
   display: flex; align-items: center; gap: 7px; padding: 4px 9px;
   border-radius: calc(var(--radius) - 3px);

@@ -6,7 +6,7 @@ import {
 import { icon } from './icons.js';
 import {
   el, btn, pill, skeletonRows, segControl, classCombo,
-  openDialog, askConfirm, toast, opText, formatAuditDetail, runAction, idcardStatusHint,
+  openDialog, askConfirm, toast, opText, formatAuditAction, formatAuditDetail, runAction, idcardStatusHint,
 } from './ui.js';
 import { openDrawer } from './drawer.js';
 import { mountFeeEditor } from './fee_editor.js';
@@ -212,20 +212,20 @@ export async function openStudentDrawer(studentId, opts = {}) {
     if (!canWc) return;
     const cardInp = el('input', {
       class: 'input reader-input num',
-      placeholder: '将水卡贴近 ID 读卡器自动刷入，或手动输入水卡号',
+      placeholder: '将校园卡贴近 ID 读卡器自动刷入，或手动输入校园卡号',
       maxlength: 40,
       autocomplete: 'off',
     });
     const noteInp = el('input', { class: 'input input-sm', placeholder: '备注（可选）' });
     const doBind = async (btnEl) => {
       const cno = cardInp.value.trim();
-      if (!cno) { toast('请刷入或输入水卡号', 'warn'); cardInp.focus(); return false; }
+      if (!cno) { toast('请刷入或输入校园卡号', 'warn'); cardInp.focus(); return false; }
       const r = await runAction(btnEl, () => api('/api/watercards/issue', {
         student_id: s.id,
         card_no: cno,
         note: noteInp.value.trim(),
       }), {
-        okMsg: `已绑定水卡 ${cno}`,
+        okMsg: `已绑定校园卡 ${cno}`,
         onDone: () => {
           load();
           if (opts.onChanged) opts.onChanged();
@@ -235,9 +235,9 @@ export async function openStudentDrawer(studentId, opts = {}) {
       return true;
     };
     const dlgRef = openDialog({
-      title: curCard ? `水卡管理：${s.name}（${curCard.card_no}）` : `刷卡绑定水卡：${s.name}`,
+      title: curCard ? `校园卡管理：${s.name}（${curCard.card_no}）` : `刷卡绑定校园卡：${s.name}`,
       description: curCard
-        ? '当前学员已绑定水卡，可办理退卡回库；如需换新卡请前往「库管中心 → 水卡库」办理挂失补卡'
+        ? '当前学员已绑定校园卡，可办理退卡回库；如需换新卡请前往「校园卡管理」办理挂失补卡'
         : '支持 ID 读卡器直刷自动入库并绑定给该学员',
       content: curCard
         ? el('div', { class: 'row gap-2' },
@@ -245,7 +245,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
             el('span', { class: 'wc-badge is-issued num' }, curCard.card_no)
           )
         : el('div', { class: 'stack-sm' },
-            el('div', { class: 'field' }, el('label', {}, '水卡号（ID 读卡器直刷）'), cardInp),
+            el('div', { class: 'field' }, el('label', {}, '校园卡号（ID 读卡器直刷）'), cardInp),
             el('div', { class: 'field' }, el('label', {}, '备注'), noteInp)
           ),
       actions: curCard
@@ -256,7 +256,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
               variant: 'destructive',
               onClick: async ({ event }) => {
                 const target = event && event.currentTarget;
-                const ok = await askConfirm('确认退卡回库？', `将 ${s.name} 的水卡「${curCard.card_no}」解绑并退回空闲水卡库。`, { danger: true, ok: '确认退卡' });
+                const ok = await askConfirm('确认退卡回库？', `将 ${s.name} 的校园卡「${curCard.card_no}」解绑并退回空闲校园卡库。`, { danger: true, ok: '确认退卡' });
                 if (!ok) return false;
                 const r = await runAction(target, () => api('/api/watercards/return', {
                   card_id: curCard.id,
@@ -306,11 +306,11 @@ export async function openStudentDrawer(studentId, opts = {}) {
     if (!raw) return '';
     if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
       const sh = fmtDT(raw);
-      const sm = sh.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+      const sm = sh.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}(?::\d{2})?)/);
       if (sm) return `${sm[1]}T${sm[2]}`;
     }
-    const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
-    return m ? `${m[1]}T${m[2]}` : raw.slice(0, 16);
+    const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)/);
+    return m ? `${m[1]}T${m[2]}` : raw.slice(0, 19);
   }
 
   function fromDtLocal(val) {
@@ -427,9 +427,9 @@ export async function openStudentDrawer(studentId, opts = {}) {
     );
     const hlthF = bindField('health_status', '健康状况', s.health_status || '', { ctrl: hlth, extraNode: healthChips });
     const reqsF = bindField('requests', '学生诉求', s.requests || '', { placeholder: '学生诉求' });
-    const signupInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.signup_at || '') });
+    const signupInp = el('input', { class: 'input num', type: 'datetime-local', step: '1', value: toDtLocal(s.signup_at || '') });
     const signupF = bindField('signup_at', '报名时间', s.signup_at || '', { ctrl: signupInp });
-    const arrivedInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.arrived_at || s.checkin_at || '') });
+    const arrivedInp = el('input', { class: 'input num', type: 'datetime-local', step: '1', value: toDtLocal(s.arrived_at || s.checkin_at || '') });
     const cp = classCombo(s.campus || '', campuses, '选已有校区或输入新校区');
     const cl = classCombo(s.class_name || '', classes, '选已有班级或输入新班级');
     const rcs = parseReceipts(s);
@@ -684,7 +684,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
                     : (s.water_card_no ? { id: s.water_card_id, card_no: s.water_card_no, status: 'issued' } : null);
                   const canWc = has(['watercard.issue', 'watercard.manage']);
                   return el('div', {},
-                    el('div', { class: 'muted' }, '水卡编号'),
+                    el('div', { class: 'muted' }, '校园卡号'),
                     el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
                       wc ? el('span', { class: 'wc-badge is-issued num' }, wc.card_no) : el('span', { class: 'muted' }, '未绑定'),
                       canWc ? btn(wc ? '退卡回库' : '刷卡绑定', {
@@ -984,7 +984,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
           aud.length ? el('div', { class: 'timeline' }, ...aud.map(a => el('div', { class: 'tl-item' },
             el('span', { class: 'tl-dot' }),
             el('div', { style: 'flex:1' },
-              el('div', { class: 'row-between' }, el('strong', {}, a.action), el('span', { class: 'muted num' }, fmtDT(a.at))),
+              el('div', { class: 'row-between' }, el('strong', {}, formatAuditAction(a.action)), el('span', { class: 'muted num' }, fmtDT(a.at))),
               el('div', { class: 'muted' }, `${a.user_name || a.user} · ${formatAuditDetail(a.action, a.detail)}`)
             )
           ))) : el('p', { class: 'muted' }, '暂无关联操作轨迹')

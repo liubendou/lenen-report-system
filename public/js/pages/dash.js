@@ -282,10 +282,14 @@ export async function dash(m) {
 
     if (d.dorms) {
       const dm = d.dorms;
-      const occPct = dm.total > 0 ? Math.round((dm.used / dm.total) * 100) : 0;
+      const badBeds = dm.badBeds != null
+        ? Number(dm.badBeds)
+        : Math.max(0, (dm.total || 0) - (dm.used || 0) - (dm.freeM || 0) - (dm.freeF || 0));
+      const usableTotal = Math.max(0, (dm.total || 0) - badBeds);
+      const occPct = usableTotal > 0 ? Math.round((dm.used / usableTotal) * 100) : 0;
       botRow.push(el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
-          el('div', {}, el('h2', { class: 'panel-title' }, '宿舍床位'), el('p', { class: 'panel-sub num' }, `共 ${dm.rooms} 间 · 已住 ${dm.used}/${dm.total}`)),
+          el('div', {}, el('h2', { class: 'panel-title' }, '宿舍床位'), el('p', { class: 'panel-sub num' }, `共 ${dm.rooms} 间 · 可用已住 ${dm.used}/${usableTotal}${badBeds > 0 ? `（停用/故障 ${badBeds} 床）` : ''}`)),
           has('dorm.assign') ? el('div', { class: 'row gap-1' },
             btn('男生宿舍', { size: 'sm', variant: 'outline', onClick: () => navigate('#campus-hub', { tab: 'dorm', sub: 'male' }) }),
             btn('女生宿舍', { size: 'sm', variant: 'outline', onClick: () => navigate('#campus-hub', { tab: 'dorm', sub: 'female' }) })
@@ -296,6 +300,7 @@ export async function dash(m) {
           el('div', { class: 'stack-sm flex-1', style: 'min-width:160px' },
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '男生可用空床'), el('strong', { class: 'num' }, `${dm.freeM} 床`)),
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '女生可用空床'), el('strong', { class: 'num' }, `${dm.freeF} 床`)),
+            badBeds > 0 ? el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '停用/故障床位'), el('strong', { class: 'num text-warn' }, `${badBeds} 床`)) : null,
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '已缴齐待分宿'), el('strong', { class: 'num' }, `${q.readyForDorm || 0} 人`)),
             el('div', { class: 'row-between' }, el('span', { class: 'muted' }, '总床位数'), el('strong', { class: 'num' }, `${dm.total} 床`))
           )

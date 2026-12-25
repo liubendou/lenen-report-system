@@ -20,7 +20,9 @@
 #include <string.h>
 #include <stdint.h>
 
-#define APP_VERSION "1.1.0"
+#define APP_VERSION "1.2.0"
+#define DEFAULT_UPSTREAM_HOST "39.97.161.39"
+#define DEFAULT_UPSTREAM_PORT 80
 #define LISTEN_PORT 19196
 #define MAX_SSE_CLIENTS 32
 #define PHOTO_W 102
@@ -32,10 +34,11 @@
 #define IDI_APP_ICON 101
 #define WM_TRAYICON  (WM_APP + 1)
 #define WM_UPD_TRAY  (WM_APP + 2)
-#define IDM_STATUS   1001
-#define IDM_OPEN_WEB 1002
-#define IDM_AUTOSTART 1003
-#define IDM_EXIT     1004
+#define IDM_STATUS    1001
+#define IDM_OPEN_APP  1002
+#define IDM_OPEN_WEB  1003
+#define IDM_AUTOSTART 1004
+#define IDM_EXIT      1005
 
 static const wchar_t *TRAY_WND_CLASS = L"LenenIdCardReaderTrayWnd";
 static const wchar_t *RUN_KEY_PATH   = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -500,27 +503,195 @@ static void http_send_response(SOCKET s, const char *status, const char *ctype, 
     if (body && body_len > 0) send_all(s, body, (int)body_len);
 }
 
+static char g_upstream_host[128] = DEFAULT_UPSTREAM_HOST;
+static int  g_upstream_port = DEFAULT_UPSTREAM_PORT;
+
+static void load_upstream_config(void) {
+    FILE *fp = _wfopen(L"upstream.txt", L"rb");
+    if (!fp) return;
+    char buf[256] = {0};
+    if (fgets(buf, sizeof(buf) - 1, fp)) {
+        char *p = buf;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "http://", 7) == 0) p += 7;
+        char *end = p;
+        while (*end && *end != '\r' && *end != '\n' && *end != '/' && *end != ' ') end++;
+        *end = '\0';
+        char *colon = strchr(p, ':');
+        if (colon) {
+            *colon = '\0';
+            int pt = atoi(colon + 1);
+            if (pt > 0 && pt < 65536) g_upstream_port = pt;
+        }
+        if (*p) snprintf(g_upstream_host, sizeof(g_upstream_host), "%s", p);
+    }
+    fclose(fp);
+}
+
+/* 将非读卡器路径透明反向代理至上游乐恩服务器（127.0.0.1:19196 同源安全上下文，100% 绕开 Chrome PNA 拦截并解锁摄像头） */
+static void proxy_to_upstream(SOCKET client_sock, const char *initial_buf, int initial_len, const char *hdr_end) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", g_upstream_port);
+    if (getaddrinfo(g_upstream_host, port_str, &hints, &res) != 0 || !res) {
+        const char *err = "<!doctype html><meta charset='utf-8'><h3>无法解析乐恩服务器地址</h3>";
+        http_send_response(client_sock, "502 Bad Gateway", "text/html; charset=utf-8", err, strlen(err));
+        return;
+    }
+    SOCKET up = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (up == INVALID_SOCKET) {
+        freeaddrinfo(res);
+        return;
+    }
+    DWORD to_conn = 8000;
+    setsockopt(up, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to_conn, sizeof(to_conn));
+    setsockopt(up, SOL_SOCKET, SO_SNDTIMEO, (const char *)&to_conn, sizeof(to_conn));
+    if (connect(up, res->ai_addr, (int)res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        closesocket(up);
+        const char *err = "<!doctype html><meta charset='utf-8'><h3>连接乐恩服务器失败，请检查网络连接后刷新重试</h3>";
+        http_send_response(client_sock, "502 Bad Gateway", "text/html; charset=utf-8", err, strlen(err));
+        return;
+    }
+    freeaddrinfo(res);
+
+    /* 重写请求头：替换 Host 与 Connection: close，保留全部 Cookie/Content-Type/Content-Length/Accept-Encoding */
+    size_t hdr_len = (size_t)(hdr_end - initial_buf);
+    char *rewritten = (char *)malloc(hdr_len + 256);
+    if (!rewritten) {
+        closesocket(up);
+        return;
+    }
+    size_t out_n = 0;
+    const char *line = initial_buf;
+    int line_idx = 0;
+    while (line < hdr_end) {
+        const char *eol = strstr(line, "\r\n");
+        if (!eol || eol > hdr_end) break;
+        size_t llen = (size_t)(eol - line);
+        if (line_idx == 0) {
+            memcpy(rewritten + out_n, line, llen);
+            out_n += llen;
+            rewritten[out_n++] = '\r'; rewritten[out_n++] = '\n';
+        } else if (llen > 0) {
+            if (_strnicmp(line, "Host:", 5) == 0 ||
+                _strnicmp(line, "Connection:", 11) == 0 ||
+                _strnicmp(line, "Origin:", 7) == 0 ||
+                _strnicmp(line, "Referer:", 8) == 0) {
+                /* 跳过旧 Host / Connection / Origin / Referer，统一由下方重写 */
+            } else {
+                memcpy(rewritten + out_n, line, llen);
+                out_n += llen;
+                rewritten[out_n++] = '\r'; rewritten[out_n++] = '\n';
+            }
+        }
+        line = eol + 2;
+        line_idx++;
+    }
+    out_n += (size_t)snprintf(rewritten + out_n, 240,
+        "Host: %s\r\nOrigin: http://%s\r\nConnection: close\r\n\r\n",
+        g_upstream_host, g_upstream_host);
+    if (send_all(up, rewritten, (int)out_n) != 0) {
+        free(rewritten);
+        closesocket(up);
+        return;
+    }
+    free(rewritten);
+
+    int body_off = (int)((hdr_end + 4) - initial_buf);
+    if (initial_len > body_off) {
+        if (send_all(up, initial_buf + body_off, initial_len - body_off) != 0) {
+            closesocket(up);
+            return;
+        }
+    }
+
+    /* 清除阻塞超时，用 select 双向流式转发（支持大文件上传、下载与 SSE /api/events 实时推送） */
+    DWORD no_to = 0;
+    setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&no_to, sizeof(no_to));
+    setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&no_to, sizeof(no_to));
+    setsockopt(up, SOL_SOCKET, SO_RCVTIMEO, (const char *)&no_to, sizeof(no_to));
+    setsockopt(up, SOL_SOCKET, SO_SNDTIMEO, (const char *)&no_to, sizeof(no_to));
+
+    char buf[16384];
+    int client_eof = 0;
+    while (g_running) {
+        fd_set rset;
+        FD_ZERO(&rset);
+        FD_SET(up, &rset);
+        if (!client_eof) FD_SET(client_sock, &rset);
+        struct timeval tv = { 30, 0 };
+        int sel = select(0, &rset, NULL, NULL, &tv);
+        if (sel < 0) break;
+        if (sel == 0) continue;
+        if (FD_ISSET(up, &rset)) {
+            int r = recv(up, buf, sizeof(buf), 0);
+            if (r <= 0) break;
+            if (send_all(client_sock, buf, r) != 0) break;
+        }
+        if (!client_eof && FD_ISSET(client_sock, &rset)) {
+            int r = recv(client_sock, buf, sizeof(buf), 0);
+            if (r <= 0) {
+                client_eof = 1;
+                shutdown(up, SD_SEND);
+            } else {
+                if (send_all(up, buf, r) != 0) break;
+            }
+        }
+    }
+    closesocket(up);
+}
+
 static unsigned __stdcall client_thread(void *arg) {
     SOCKET s = (SOCKET)(uintptr_t)arg;
-    DWORD timeout = 5000;
+    DWORD timeout = 6000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
 
-    char req[4096];
-    int n = recv(s, req, sizeof(req) - 1, 0);
-    if (n <= 0) {
+    char req[16384];
+    int total = 0;
+    char *hdr_end = NULL;
+    while (total < (int)sizeof(req) - 1) {
+        int n = recv(s, req + total, (int)sizeof(req) - 1 - total, 0);
+        if (n <= 0) break;
+        total += n;
+        req[total] = '\0';
+        hdr_end = strstr(req, "\r\n\r\n");
+        if (hdr_end) break;
+    }
+    if (total <= 0 || !hdr_end) {
         closesocket(s);
         return 0;
     }
-    req[n] = '\0';
 
-    char method[16] = "", path[256] = "";
-    if (sscanf(req, "%15s %255s", method, path) != 2) {
+    char method[16] = "", path[512] = "";
+    if (sscanf(req, "%15s %511s", method, path) != 2) {
         closesocket(s);
         return 0;
     }
     char *q = strchr(path, '?');
     if (q) *q = '\0';
+
+    /* 同时兼容 /health、/read、/events 与同源前缀 /__reader/ */
+    const char *rpath = path;
+    int is_reader_api = 0;
+    if (strncmp(path, "/__reader/", 10) == 0) {
+        rpath = path + 9; /* -> /health, /read, /events, /status, /reset-debounce */
+        is_reader_api = 1;
+    } else if (strcmp(path, "/health") == 0 || strcmp(path, "/read") == 0 ||
+               strcmp(path, "/events") == 0 || strcmp(path, "/reset-debounce") == 0 ||
+               strcmp(path, "/reader-status") == 0) {
+        is_reader_api = 1;
+    }
+
+    if (!is_reader_api) {
+        proxy_to_upstream(s, req, total, hdr_end);
+        closesocket(s);
+        return 0;
+    }
 
     if (strcmp(method, "OPTIONS") == 0) {
         http_send_response(s, "204 No Content", "text/plain", "", 0);
@@ -528,7 +699,7 @@ static unsigned __stdcall client_thread(void *arg) {
         return 0;
     }
 
-    if (strcmp(method, "GET") == 0 && strcmp(path, "/health") == 0) {
+    if (strcmp(method, "GET") == 0 && strcmp(rpath, "/health") == 0) {
         char st[512];
         build_status_json(st, sizeof(st));
         http_send_response(s, "200 OK", "application/json; charset=utf-8", st, strlen(st));
@@ -536,14 +707,14 @@ static unsigned __stdcall client_thread(void *arg) {
         return 0;
     }
 
-    if (strcmp(method, "POST") == 0 && strcmp(path, "/reset-debounce") == 0) {
+    if (strcmp(method, "POST") == 0 && strcmp(rpath, "/reset-debounce") == 0) {
         const char *ok = "{\"ok\":true}";
         http_send_response(s, "200 OK", "application/json; charset=utf-8", ok, strlen(ok));
         closesocket(s);
         return 0;
     }
 
-    if (strcmp(method, "GET") == 0 && strcmp(path, "/read") == 0) {
+    if (strcmp(method, "GET") == 0 && strcmp(rpath, "/read") == 0) {
         char code[32] = "";
         EnterCriticalSection(&g_sam_cs);
         char *card_json = sam_read_card_locked(1, code, sizeof(code));
@@ -569,7 +740,7 @@ static unsigned __stdcall client_thread(void *arg) {
         return 0;
     }
 
-    if (strcmp(method, "GET") == 0 && strcmp(path, "/events") == 0) {
+    if (strcmp(method, "GET") == 0 && strcmp(rpath, "/events") == 0) {
         char hdr[1024];
         int hlen = snprintf(hdr, sizeof(hdr),
             "HTTP/1.1 200 OK\r\n"
@@ -617,27 +788,29 @@ static unsigned __stdcall client_thread(void *arg) {
         return 0;
     }
 
-    if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
+    if (strcmp(method, "GET") == 0 && (strcmp(rpath, "/status") == 0 || strcmp(rpath, "/reader-status") == 0)) {
         int conn = 0;
         EnterCriticalSection(&g_sam_cs);
         conn = g_connected;
         LeaveCriticalSection(&g_sam_cs);
-        char html[1536];
+        char html[1792];
         snprintf(html, sizeof(html),
             "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<title>乐恩身份证读卡助手</title>"
-            "<style>body{font-family:'Microsoft YaHei',sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#0f172a}"
+            "<style>body{font-family:'Microsoft YaHei',sans-serif;max-width:540px;margin:48px auto;padding:0 16px;color:#0f172a}"
             ".card{border:1px solid #e2e8f0;border-radius:12px;padding:24px;background:#f8fafc}"
-            ".ok{color:#15803d;font-weight:700}.warn{color:#b45309;font-weight:700}</style></head><body>"
+            ".ok{color:#15803d;font-weight:700}.warn{color:#b45309;font-weight:700}"
+            ".btn{display:inline-block;margin-top:12px;padding:10px 18px;border-radius:8px;background:#0f5c5c;color:#fff;text-decoration:none;font-weight:600}</style></head><body>"
             "<div class='card'><h2>乐恩身份证读卡助手 v%s</h2>"
-            "<p>本地服务：<span class='ok'>运行中</span>（127.0.0.1:%d）</p>"
+            "<p>本地服务：<span class='ok'>运行中</span>（127.0.0.1:%d → 上游 %s:%d）</p>"
             "<p>读卡器状态：<span class='%s'>%s</span></p>"
             "<p>证件照解码：%s</p>"
-            "<p style='color:#475569;font-size:14px'>程序已在右下角托盘静默运行，直接回到乐恩教育网页放身份证即可自动识别。</p></div></body></html>",
-            APP_VERSION, LISTEN_PORT,
+            "<a class='btn' href='http://127.0.0.1:%d/'>进入乐恩教育办公系统（支持直刷身份证与摄像头）→</a></div></body></html>",
+            APP_VERSION, LISTEN_PORT, g_upstream_host, g_upstream_port,
             conn ? "ok" : "warn",
             conn ? "已连接（放身份证即可自动识别）" : "未检测到 USB 读卡器（请插好读卡器 USB 线）",
-            pWltUnpack ? "已启用（支持自动读取证件照）" : "未找到 wlt.dll（仅文字信息）"
+            pWltUnpack ? "已启用（支持自动读取证件照）" : "未找到 wlt.dll（仅文字信息）",
+            LISTEN_PORT
         );
         http_send_response(s, "200 OK", "text/html; charset=utf-8", html, strlen(html));
         closesocket(s);
@@ -718,7 +891,8 @@ static void show_tray_menu(HWND hwnd) {
         conn ? (pWltUnpack ? L"状态：读卡器已就绪（含证件照）" : L"状态：读卡器已就绪")
              : L"状态：未检测到 USB 读卡器");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hMenu, MF_STRING, IDM_OPEN_WEB, L"打开本机状态页 (127.0.0.1:19196)");
+    AppendMenuW(hMenu, MF_STRING, IDM_OPEN_APP, L"打开乐恩办公系统（本机读卡入口）");
+    AppendMenuW(hMenu, MF_STRING, IDM_OPEN_WEB, L"查看读卡器状态页");
     AppendMenuW(hMenu, MF_STRING | (is_autostart_enabled() ? MF_CHECKED : MF_UNCHECKED),
                 IDM_AUTOSTART, L"开机自动启动");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
@@ -746,8 +920,11 @@ static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_COMMAND:
         switch (LOWORD(wp)) {
-        case IDM_OPEN_WEB:
+        case IDM_OPEN_APP:
             ShellExecuteW(NULL, L"open", L"http://127.0.0.1:19196/", NULL, NULL, SW_SHOWNORMAL);
+            break;
+        case IDM_OPEN_WEB:
+            ShellExecuteW(NULL, L"open", L"http://127.0.0.1:19196/__reader/status", NULL, NULL, SW_SHOWNORMAL);
             break;
         case IDM_AUTOSTART:
             toggle_autostart();
@@ -791,12 +968,12 @@ static void switch_to_exe_dir(void) {
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     (void)hPrev; (void)lpCmd; (void)nShow;
     switch_to_exe_dir();
+    load_upstream_config();
 
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\LenenIdCardReaderBridge_19196");
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(NULL,
-            L"「乐恩身份证读卡助手」已在右下角托盘运行中，无需重复启动。\n直接回到乐恩教育网页刷身份证即可！",
-            L"乐恩身份证读卡助手", MB_OK | MB_ICONINFORMATION);
+        /* 重复双击桌面快捷方式时直接打开本机乐恩办公系统入口，体验更顺手 */
+        ShellExecuteW(NULL, L"open", L"http://127.0.0.1:19196/", NULL, NULL, SW_SHOWNORMAL);
         CloseHandle(mutex);
         return 0;
     }

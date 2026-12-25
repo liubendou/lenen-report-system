@@ -194,6 +194,7 @@ export async function api(path, body, method, opts = {}) {
       if (j.dorm_room_type !== undefined) err.dorm_room_type = j.dorm_room_type;
       throw err;
     }
+    if (opt.method !== 'GET') markSelfMutation();
     return j;
   }
   if (!r.ok) {
@@ -205,6 +206,7 @@ export async function api(path, body, method, opts = {}) {
     err.status = r.status;
     throw err;
   }
+  if (opt.method !== 'GET') markSelfMutation();
   return r;
 }
 
@@ -274,11 +276,17 @@ export function readFileB64(file) {
   });
 }
 
-/* ---- SSE 实时同步（带 900ms 防抖合并 + 后台标签页暂停刷新） ---- */
+/* ---- SSE 实时同步（带防抖合并 + 自身写回声静默防二次请求 + 后台标签页暂停刷新） ---- */
 let es = null;
-const listeners = new Set(); // { domains: Set|null, fn }
+const listeners = new Set(); // { domains: Set|null, fn, allowSelf: boolean }
 let pendingDomains = new Set();
+let pendingSelfDomains = new Set();
 let flushTimer = null;
+let lastSelfWriteAt = 0;
+
+export function markSelfMutation() {
+  lastSelfWriteAt = Date.now();
+}
 
 function setSseStatus(st) {
   state.sseStatus = st;
@@ -287,26 +295,40 @@ function setSseStatus(st) {
 
 function dispatchChanges() {
   flushTimer = null;
-  if (!pendingDomains.size) return;
+  if (!pendingDomains.size && !pendingSelfDomains.size) return;
   if (document.hidden) return; // 等切回前台再统一刷新，省带宽
-  const domains = [...pendingDomains];
+  const remoteDomains = [...pendingDomains];
+  const selfDomains = [...pendingSelfDomains];
   pendingDomains.clear();
-  if (domains.includes('students')) { invalidateMetaCache('classes'); invalidateMetaCache('campuses'); }
-  if (domains.includes('settings')) invalidateMetaCache();
+  pendingSelfDomains.clear();
+
+  const allDomains = [...new Set([...remoteDomains, ...selfDomains])];
+  if (allDomains.includes('students') || allDomains.includes('classes') || allDomains.includes('campuses')) {
+    invalidateMetaCache('classes');
+    invalidateMetaCache('campuses');
+  }
+  if (allDomains.includes('settings')) invalidateMetaCache();
   if (state.refreshBadges) state.refreshBadges();
+
   for (const l of [...listeners]) {
-    if (!l.domains || domains.some(d => l.domains.has(d))) {
-      try { l.fn(domains); } catch {}
+    const activeSet = l.allowSelf ? allDomains : remoteDomains;
+    if (!activeSet.length) continue;
+    if (!l.domains || activeSet.some(d => l.domains.has(d))) {
+      try { l.fn(activeSet); } catch {}
     }
   }
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && pendingDomains.size) dispatchChanges();
+  if (!document.hidden && (pendingDomains.size || pendingSelfDomains.size)) dispatchChanges();
 });
 
-export function onDataChange(domains, fn) {
-  const entry = { domains: domains ? new Set(Array.isArray(domains) ? domains : String(domains).split(',').map(x => x.trim()).filter(Boolean)) : null, fn };
+export function onDataChange(domains, fn, opts = {}) {
+  const entry = {
+    domains: domains ? new Set(Array.isArray(domains) ? domains : String(domains).split(',').map(x => x.trim()).filter(Boolean)) : null,
+    fn,
+    allowSelf: Boolean(opts && opts.allowSelf),
+  };
   listeners.add(entry);
   return () => listeners.delete(entry);
 }
@@ -332,9 +354,11 @@ export function connectEvents() {
       try {
         const d = JSON.parse(ev.data || '{}');
         if (Array.isArray(d.domains)) {
-          for (const x of d.domains) pendingDomains.add(x);
+          const isSelfEcho = (Date.now() - lastSelfWriteAt) < 1500;
+          const bucket = isSelfEcho ? pendingSelfDomains : pendingDomains;
+          for (const x of d.domains) bucket.add(x);
           clearTimeout(flushTimer);
-          flushTimer = setTimeout(dispatchChanges, 900);
+          flushTimer = setTimeout(dispatchChanges, isSelfEcho && !pendingDomains.size ? 180 : 900);
         }
       } catch {}
     });
