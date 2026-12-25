@@ -185,10 +185,10 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: ['1号楼'], dorms: [] },
     });
     const pidTD = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达1楼老师').id;
-    await adm.call('POST', '/api/users/add', { name: '老师A', phone: '13800002001', position_id: pidTD });
+    const pwTD = (await adm.call('POST', '/api/users/add', { name: '老师A', phone: '13800002001', position_id: pidTD })).j.initpass;
     const uTD = jar();
-    await uTD.call('POST', '/api/login', { username: '13800002001', password: '002001' });
-    await uTD.call('POST', '/api/my/password', { old: '002001', new: 'TdPassV41!' });
+    await uTD.call('POST', '/api/login', { username: '13800002001', password: pwTD });
+    await uTD.call('POST', '/api/my/password', { old: pwTD, new: 'TdPassV41!' });
 
     // ================= 2. 真实《集训营报到表》双行合并表头直导 + receipts =================
     console.log('2. 双行合并表头《集训营报到表》零修改直导');
@@ -231,6 +231,8 @@ async function stopServer(srv) {
       student_id: c1.id,
       phone: '13900001001',
       receipts: { deposit_receipt: true, dorm_receipt: true, signed: true },
+      override_fee: true,
+      override_reason: '测试前置放行',
     });
     const detC1 = (await adm.call('POST', '/api/student/detail', { id: c1.id })).j.student;
     ok('checkin/confirm 写入并回读 receipts 凭证签到',
@@ -239,8 +241,8 @@ async function stopServer(srv) {
 
     // ================= 3. 宿舍钥匙/锁闭环 + 离校强门禁 + 签名校验 =================
     console.log('3. 宿舍钥匙/锁编号与转交全闭环');
-    await adm.call('POST', '/api/checkin/confirm', { student_id: c2.id, phone: c2.phone });
-    await adm.call('POST', '/api/checkin/confirm', { student_id: l3.id, phone: l3.phone });
+    await adm.call('POST', '/api/checkin/confirm', { student_id: c2.id, phone: c2.phone, override_fee: true, override_reason: '测试前置放行' });
+    await adm.call('POST', '/api/checkin/confirm', { student_id: l3.id, phone: l3.phone, override_fee: true, override_reason: '测试前置放行' });
     for (const sid of [c1.id, c2.id, l3.id]) {
       await adm.call('POST', '/api/fees/batch-set', {
         student_id: sid,
@@ -308,7 +310,9 @@ async function stopServer(srv) {
       blkRefundKey.status === 400 && badTransCross.status === 400 && trOk.status === 200,
       JSON.stringify({ blkRefundKey: blkRefundKey.status, badTransCross: badTransCross.status, trOk: trOk.status }));
 
-    // 钥匙转交给 c2 后，c2 开始离校并登记丢失 -> 自动同步 deduct_key (先默认 10，再测自定义 key_lost_fee=25)
+    // 钥匙转交给 c2 后，先验证范围内 uTD 正常 return 200，再重发给 c2 开始离校并登记丢失 -> 自动同步 deduct_key (先默认 10，再测自定义 key_lost_fee=25)
+    const retOk = await uTD.call('POST', '/api/dorm/key/action', { dorm_id: d101, action: 'return', sign_from: VALID_PNG });
+    const reIssue = await uTD.call('POST', '/api/dorm/key/action', { dorm_id: d101, action: 'issue', student_id: c2.id });
     await adm.call('POST', '/api/depart/start', { student_id: c2.id });
     const lost1 = await adm.call('POST', '/api/dorm/key/action', { dorm_id: d101, action: 'lost', note: '丢失测试' });
     const depC2a = (await adm.call('POST', '/api/depart/detail', { student_id: c2.id })).j.departure;
@@ -318,14 +322,15 @@ async function stopServer(srv) {
     ok('lost 自动同步扣默认 10 元到 departures.deduct_key 且 reset 权限有效',
       lost1.status === 200 && depC2a && Number(depC2a.deduct_key) === 10 && lostDefCheck.status === 200,
       JSON.stringify({ lost1: lost1.status, dk: depC2a && depC2a.deduct_key }));
-    // 非 dorm.manage 调 reset 返回 403；三维范围账号访问他校区/他楼栋 key 接口返回 403
+    // 非 dorm.manage 调 reset 返回 403；三维范围账号访问他校区/他楼栋 key 接口返回 403；idle 状态归还返回 400
     const deniedReset = await uTD.call('POST', '/api/dorm/key/action', { dorm_id: d101, action: 'reset' });
     const deniedMJLog = await uTD.call('GET', `/api/dorm/key/logs?dorm_id=${dMJ}`);
     const deniedTD2Act = await uTD.call('POST', '/api/dorm/key/action', { dorm_id: d201, action: 'return' });
-    const retOk = await uTD.call('POST', '/api/dorm/key/action', { dorm_id: d101, action: 'return', sign_from: VALID_PNG });
-    ok('钥匙 reset 无 dorm.manage 返回 403、三维范围拦截跨区/跨楼 403、范围内 return 200',
-      deniedReset.status === 403 && deniedMJLog.status === 403 && deniedTD2Act.status === 403 && retOk.status === 200,
-      JSON.stringify([deniedReset.status, deniedMJLog.status, deniedTD2Act.status, retOk.status]));
+    const idleRetBlk = await uTD.call('POST', '/api/dorm/key/action', { dorm_id: d101, action: 'return', sign_from: VALID_PNG });
+    ok('钥匙 reset 无 dorm.manage 返回 403、三维范围拦截跨区/跨楼 403、空闲归还 400、范围内 return 200',
+      deniedReset.status === 403 && deniedMJLog.status === 403 && deniedTD2Act.status === 403 &&
+      idleRetBlk.status === 400 && reIssue.status === 200 && retOk.status === 200,
+      JSON.stringify([deniedReset.status, deniedMJLog.status, deniedTD2Act.status, idleRetBlk.status, reIssue.status, retOk.status]));
     await adm.call('POST', '/api/settings/save', { key_lost_fee: '10' });
 
     // ================= 4. 离校 8 项交接查房 + 扣款核算 + 电子签字 + dorm_snapshot =================

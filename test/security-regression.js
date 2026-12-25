@@ -125,23 +125,23 @@ function rawGet(rawPath) {
     const pFee = pos.find(x => x.name === '收费岗').id;
     const pHr = pos.find(x => x.name === '人事岗').id;
 
-    await adm.call('POST', '/api/users/add', { name: '收费员', phone: '13800000011', position_id: pFee });
-    await adm.call('POST', '/api/users/add', { name: '人事', phone: '13800000015', position_id: pHr });
+    const pwFee = (await adm.call('POST', '/api/users/add', { name: '收费员', phone: '13800000011', position_id: pFee })).j.initpass;
+    const pwHr = (await adm.call('POST', '/api/users/add', { name: '人事', phone: '13800000015', position_id: pHr })).j.initpass;
     await adm.call('POST', '/api/users/add', { name: '待激活', phone: '13800000014' });
     const uPend = (await adm.call('GET', '/api/users')).j.users.find(u => u.username === '13800000014');
     ok('enable 不能跳过待激活/无岗位校验 (400)', (await adm.call('POST', '/api/users/set', { id: uPend.id, action: 'enable' })).status === 400);
 
     const hr = jar();
-    await hr.call('POST', '/api/login', { username: '13800000015', password: '000015' });
-    await hr.call('POST', '/api/my/password', { old: '000015', new: 'HrPass123!' });
+    await hr.call('POST', '/api/login', { username: '13800000015', password: pwHr });
+    await hr.call('POST', '/api/my/password', { old: pwHr, new: 'HrPass123!' });
     ok('非校长重置 admin 密码被拒 403', (await hr.call('POST', '/api/users/reset-pass', { id: 1 })).status === 403);
     ok('非校长降级 admin 岗位被拒 403', (await hr.call('POST', '/api/users/set', { id: 1, action: 'setpos', position_id: pHr })).status === 403);
     ok('非校长不能授予超出自身权限的岗位 403', (await hr.call('POST', '/api/positions/save', { name: '越权岗', perms: ['deposit.refund'], scope: { type: 'all' } })).status === 403);
 
     // 5. 假照片拒收 + 列表无明文身份证 + ETag 304
-    ok('假 JPEG 字节被拒 400', (await adm.call('POST', '/api/checkin/confirm', { idcard: '130503196704015618', name: '张一', phone: '13900000001', photo_b64: Buffer.from('notjpeg').toString('base64') })).status === 400);
-    const s1 = (await adm.call('POST', '/api/checkin/confirm', { idcard: '130503196704015618', name: '张一', phone: '13900000001', class_name: '一班', photo_b64: TINY_JPEG_B64 })).j.student;
-    const s2 = (await adm.call('POST', '/api/checkin/confirm', { idcard: '110101199003077774', name: '王二', phone: '13900000002', class_name: '二班' })).j.student;
+    ok('假 JPEG 字节被拒 400', (await adm.call('POST', '/api/checkin/confirm', { idcard: '130503196704015618', name: '张一', phone: '13900000001', photo_b64: Buffer.from('notjpeg').toString('base64'), override_fee: true, override_reason: '测试前置放行' })).status === 400);
+    const s1 = (await adm.call('POST', '/api/checkin/confirm', { idcard: '130503196704015618', name: '张一', phone: '13900000001', class_name: '一班', photo_b64: TINY_JPEG_B64, override_fee: true, override_reason: '测试前置放行' })).j.student;
+    const s2 = (await adm.call('POST', '/api/checkin/confirm', { idcard: '110101199003077774', name: '王二', phone: '13900000002', class_name: '二班', override_fee: true, override_reason: '测试前置放行' })).j.student;
     ok('报到返回不含明文 idcard', !('idcard' in s1) && s1.idcard_mask === '1305**********5618');
     const stList = (await adm.call('GET', '/api/students')).j.students;
     ok('学生列表不含明文 idcard', stList.every(x => !('idcard' in x) && !!x.idcard_mask));
@@ -153,8 +153,8 @@ function rawGet(rawPath) {
     // 6. fee.edit 两步绕过拦截 + Infinity 金额拦截 + 目标班级范围拦截
     await adm.call('POST', '/api/fees/set', { student_id: s1.id, item: '学费', amount: 5000, paid: true });
     const uf = jar();
-    await uf.call('POST', '/api/login', { username: '13800000011', password: '000011' });
-    await uf.call('POST', '/api/my/password', { old: '000011', new: 'FeePass123!' });
+    await uf.call('POST', '/api/login', { username: '13800000011', password: pwFee });
+    await uf.call('POST', '/api/my/password', { old: pwFee, new: 'FeePass123!' });
     ok('无 fee.edit 将已缴改为未缴被拒 403', (await uf.call('POST', '/api/fees/set', { student_id: s1.id, item: '学费', amount: 5000, paid: false })).status === 403);
     ok('金额 1e999 (Infinity) 被拒 400', (await adm.call('POST', '/api/fees/set', { student_id: s1.id, item: '书费', amount: '1e999', paid: true })).status === 400);
     ok('金额超大被拒 400', (await adm.call('POST', '/api/fees/set', { student_id: s1.id, item: '书费', amount: 9e12, paid: true })).status === 400);
@@ -175,7 +175,7 @@ function rawGet(rawPath) {
     const d102 = dorms.find(d => d.room === '102'), d103 = dorms.find(d => d.room === '103');
     await adm.call('POST', '/api/dorm/assign', { student_id: s1.id, dorm_id: d102.id, override_fee: true, override_reason: '测试特批' });
     await adm.call('POST', '/api/dorm/assign', { student_id: s2.id, dorm_id: d103.id, override_fee: true, override_reason: '测试特批' });
-    await adm.call('POST', '/api/dorm/swap', { a: s1.id, b: s2.id });
+    await adm.call('POST', '/api/dorm/swap', { a: s1.id, b: s2.id, override_fee: true, override_reason: '测试特批' });
 
     const tap = await adm.call('POST', '/api/att/tap', { idcard: '130503196704015618' });
     const shHour = new Date().toLocaleTimeString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 2);
@@ -239,9 +239,9 @@ function rawGet(rawPath) {
     const plainAud = db.prepare("SELECT COUNT(*) AS n FROM audit WHERE target='130503196704015618' OR detail LIKE '%130503196704015618%'").get().n;
     ok('审计日志不含明文身份证号', plainAud === 0, plainAud);
     const uv = db.prepare('PRAGMA user_version').get().user_version;
-    ok('schema user_version=20', uv === 20, uv);
+    ok('schema user_version=21', uv === 21, uv);
     const tbls = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name));
-    ok('v3.3~v4.4 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs', 'office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs', 'media_files', 'repairs', 'patrol_tasks', 'patrol_logs', 'issues', 'att_reports', 'att_report_items'].every(t => tbls.has(t)), [...tbls].join(','));
+    ok('v3.3~v5.0 新表全在位', ['campuses', 'classes', 'inventory_log', 'dorm_floors', 'dorm_key_logs', 'classrooms', 'classroom_seats', 'seat_assign', 'sms_logs', 'office_supplies', 'office_loans', 'office_logs', 'water_cards', 'water_card_logs', 'media_files', 'repairs', 'patrol_tasks', 'patrol_logs', 'issues', 'att_reports', 'att_report_items', 'student_fields'].every(t => tbls.has(t)), [...tbls].join(','));
     const idxs = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name));
     ok('v3.2~v4.4 关键索引存在',
       ['idx_supply_state_item', 'idx_book_state_book', 'idx_classes_campus', 'idx_invlog_item', 'idx_invlog_at', 'idx_invlog_stu', 'idx_dorms_campus', 'idx_supplies_campus', 'idx_books_campus', 'idx_invlog_campus', 'idx_students_phone', 'idx_students_idcard_nonempty', 'idx_dorms_class', 'idx_da_dorm_bed', 'idx_students_report_no', 'idx_dorms_key_holder', 'idx_keylog_dorm', 'idx_sa_room', 'idx_sms_stu', 'idx_sms_at', 'idx_office_campus', 'idx_oloans_item', 'idx_oloans_campus', 'idx_ologs_item', 'idx_ologs_campus', 'idx_wcard_stu_issued', 'idx_wcard_campus', 'idx_wclogs_card', 'idx_wclogs_stu', 'idx_media_campus', 'idx_repairs_campus_status', 'idx_ptasks_campus_date', 'idx_plogs_campus_at', 'idx_plogs_task', 'idx_issues_campus_status', 'idx_attrep_date_cls', 'idx_attitem_rep', 'idx_attitem_stu'].every(n => idxs.has(n)),
@@ -292,7 +292,7 @@ function rawGet(rawPath) {
     ok('无权限岗访问 report/dorm-assign 403', (await hr.call('GET', '/api/report/dorm-assign')).status === 403);
     ok('无权限岗访问 fees/list 与 depart/list 403', (await hr.call('GET', '/api/fees/list')).status === 403 && (await hr.call('GET', '/api/depart/list')).status === 403);
     // 自动分配返回 details 列表
-    const s3 = (await adm.call('POST', '/api/checkin/confirm', { idcard: '11010519491231002X', name: '李三', phone: '13900000003', class_name: '一班' })).j.student;
+    const s3 = (await adm.call('POST', '/api/checkin/confirm', { idcard: '11010519491231002X', name: '李三', phone: '13900000003', class_name: '一班', override_fee: true, override_reason: '测试前置放行' })).j.student;
     for (const it of ['报名费', '住宿费', '书费', '学费']) {
       await adm.call('POST', '/api/fees/set', { student_id: s3.id, item: it, amount: 100, paid: true });
     }

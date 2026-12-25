@@ -92,30 +92,30 @@ async function login(username, password) {
   /* ============ S0 静态资源与未登录 ============ */
   console.log('---- S0 静态/未登录 ----');
   const idx = await call(null, 'GET', '/');
-  ok(idx.status === 200 && /js\/main\.js\?v=43/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=43 与 basecoat-nova');
+  ok(idx.status === 200 && /js\/main\.js\?v=45/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=45 与 basecoat-nova');
   ok((idx.headers.get('cache-control') || '') === 'no-cache', '首页 no-cache');
-  const appjs = await GET(null, '/js/main.js?v=43');
+  const appjs = await GET(null, '/js/main.js?v=45');
   ok(appjs.status === 200 && /immutable/.test(appjs.headers.get('cache-control') || ''), 'main.js 带版本=immutable 长缓存');
-  const css = await GET(null, '/style.css?v=43');
-  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=43 200 immutable');
+  const css = await GET(null, '/style.css?v=45');
+  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=45 200 immutable');
   const css2 = await GET(null, '/style.css');
   ok(/max-age=3600/.test(css2.headers.get('cache-control') || ''), '无版本 css=1h 缓存');
-  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=43');
+  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=45');
   ok(bc.status === 200 && /immutable/.test(bc.headers.get('cache-control') || ''), 'vendor/basecoat-nova 带版本 200 immutable');
-  const anime = await GET(null, '/vendor/anime.esm.min.js?v=43');
+  const anime = await GET(null, '/vendor/anime.esm.min.js?v=45');
   ok(anime.status === 200, 'vendor/anime.esm.min.js 200');
-  const icons = await GET(null, '/js/icons.js?v=43');
+  const icons = await GET(null, '/js/icons.js?v=45');
   ok(icons.status === 200, 'js/icons.js 200');
   const spa = await GET(null, '/some/unknown/page');
   ok(spa.status === 200 && /text\/html/.test(spa.headers.get('content-type') || ''), 'SPA 回退：未知路径返回首页');
-  const gz = await call(null, 'GET', '/js/main.js?v=43', undefined, { 'accept-encoding': 'gzip' });
+  const gz = await call(null, 'GET', '/js/main.js?v=45', undefined, { 'accept-encoding': 'gzip' });
   ok(gz.headers.get('content-encoding') === 'gzip', '静态 gzip 生效');
   const me0 = await GET(null, '/api/me');
-  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '4.5.0', '/api/me 未登录 user=null version=4.5.0');
-  ok((me0.headers.get('x-content-type-options') || '') === 'nosniff' && !me0.headers.get('x-frame-options'), '安全头 nosniff 在位且无 XFO（手机 iframe 访问兼容）');
-  ok(/default-src/.test(idx.headers.get('content-security-policy') || '') && !/frame-ancestors/.test(idx.headers.get('content-security-policy') || ''), '入口页 CSP 在位且不锁 iframe');
+  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '5.0.0', '/api/me 未登录 user=null version=5.0.0');
+  ok((me0.headers.get('x-content-type-options') || '') === 'nosniff' && (me0.headers.get('x-frame-options') || '') === 'DENY', '安全头 nosniff 与默认 X-Frame-Options: DENY 在位');
+  ok(/default-src/.test(idx.headers.get('content-security-policy') || '') && /frame-ancestors 'none'/.test(idx.headers.get('content-security-policy') || ''), '入口页 CSP 在位且默认防点击劫持');
   const h0 = await GET(null, '/api/health');
-  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '4.5.0', '健康检查 /api/health 免登录');
+  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '5.0.0', '健康检查 /api/health 免登录');
   const meStore = await GET(null, '/api/students');
   ok(/no-store/.test(meStore.headers.get('cache-control') || ''), 'API 响应 no-store');
   const anon401 = await GET(null, '/api/students');
@@ -185,7 +185,7 @@ async function login(username, password) {
   ok(dupPos.status === 409, '岗位重名被拒 409（' + dupPos.status + '）');
 
   const u1 = await POST(A2, '/api/users/add', { name: '王前台', phone: '13800000001', position_id: front.id });
-  ok(u1.status === 200 && u1.j.initpass === '000001' && /已创建并激活/.test(u1.j.msg), '新增员工=手机号+岗位直激活，初始密码=后6位');
+  ok(u1.status === 200 && typeof u1.j.initpass === 'string' && u1.j.initpass.length >= 12 && u1.j.initpass !== '000001' && /已创建并激活/.test(u1.j.msg), '新增员工=手机号+岗位直激活，生成随机强初始密码');
   const u2 = await POST(A2, '/api/users/add', { name: '李宿管', phone: '13800000002', position_id: house.id });
   ok(u2.status === 200, '新增宿管');
   const u3 = await POST(A2, '/api/users/add', { name: '赵待激活', phone: '13800000003' });
@@ -200,26 +200,26 @@ async function login(username, password) {
   const uimp = await POST(A2, '/api/users/import', { filename: 'u.xlsx', b64: makeXlsx(urows).toString('base64') });
   ok(uimp.j.ok === 1 && uimp.j.activated === 1 && uimp.j.errors.length === 2, '员工批量导入：1 成功直激活+2 错误行');
 
-  const f1 = await login('13800000001', '000001');
+  const f1 = await login('13800000001', u1.j.initpass);
   ok(f1.r.status === 200 && f1.r.j.user.must_change === true, '前台初始密码登录 must_change=true');
-  await POST(f1.jar, '/api/my/password', { old: '000001', new: 'qt-2026-Strong!' });
+  await POST(f1.jar, '/api/my/password', { old: u1.j.initpass, new: 'qt-2026-Strong!' });
   const f2 = await login('13800000001', 'qt-2026-Strong!');
   ok(f2.r.status === 200 && f2.r.j.user.position === '前台', '前台改密后登录成功');
   const F = f2.jar;
   ok(F && f2.r.j.user.scope.type === 'classes', '前台会话范围=班级');
-  const h1 = await login('13800000002', '000002');
-  await POST(h1.jar, '/api/my/password', { old: '000002', new: 'sg-2026-Strong' });
+  const h1 = await login('13800000002', u2.j.initpass);
+  await POST(h1.jar, '/api/my/password', { old: u2.j.initpass, new: 'sg-2026-Strong' });
   const H = (await login('13800000002', 'sg-2026-Strong')).jar;
   ok(H !== null, '宿管就绪');
 
-  const pLogin = await login('13800000003', '000003');
+  const pLogin = await login('13800000003', u3.j.initpass);
   ok(pLogin.r.status === 403 && /待校长激活/.test(pLogin.r.j.error), '待激活账号登录 403');
   const act = await POST(A2, '/api/users/set', { id: 4, action: 'activate', position_id: house.id });
   ok(act.status === 200, '激活待激活员工');
-  const z1 = await login('13800000003', '000003');
+  const z1 = await login('13800000003', u3.j.initpass);
   ok(z1.r.status === 200, '激活后可登录');
   let Z = z1.jar;
-  await POST(Z, '/api/my/password', { old: '000003', new: 'zhao-2026-ok' });
+  await POST(Z, '/api/my/password', { old: u3.j.initpass, new: 'zhao-2026-ok' });
   const noPos = await POST(A2, '/api/users/set', { id: 4, action: 'activate', position_id: '' });
   ok(noPos.status === 400, '激活必须分配岗位 400');
   const dis = await POST(A2, '/api/users/set', { id: 4, action: 'disable' });
@@ -254,7 +254,8 @@ async function login(username, password) {
   /* ============ S3 学生导入 ============ */
   console.log('---- S3 学生导入 ----');
   const stpl = await GET(A2, '/api/students/template');
-  ok(stpl.status === 200 && parseSpreadsheet('s.xlsx', stpl.buf.toString('base64'))[0][1] === '身份证号', '学生模板真 xlsx 可回读');
+  const stplHdr = parseSpreadsheet('s.xlsx', stpl.buf.toString('base64'))[0] || [];
+  ok(stpl.status === 200 && stplHdr[0] === '姓名' && stplHdr.includes('是否住宿'), '学生模板真 xlsx 可回读（含导入核心列与是否住宿）');
   const rows = [
     ['姓名', '身份证号', '手机号', '班级'],
     ['张伟', ID.张伟, '15011112222', '临床一班'],
@@ -288,22 +289,22 @@ async function login(username, password) {
   ok((await POST(A2, '/api/checkin/lookup', { idcard: '123' })).status === 400, 'lookup：坏号码 400');
   const lk2 = await POST(A2, '/api/checkin/lookup', { idcard: ID.stranger });
   ok(lk2.j.found === false && lk2.j.sex === '女', 'lookup：陌生卡 found=false 带性别推导');
-  const ck1 = await POST(A2, '/api/checkin/confirm', { idcard: ID.张伟, phone: '15011112222', photo_b64: TINY_JPEG_B64 });
+  const ck1 = await POST(A2, '/api/checkin/confirm', { idcard: ID.张伟, phone: '15011112222', photo_b64: TINY_JPEG_B64, override_fee: true, override_reason: '测试前置放行' });
   ok(ck1.j.ok === true && ck1.j.student.status === '报到中' && ck1.j.fee_ok === false, '张伟报到→报到中+存照');
-  const ck2 = await POST(A2, '/api/checkin/confirm', { idcard: ID.张伟, phone: '15011112222' });
+  const ck2 = await POST(A2, '/api/checkin/confirm', { idcard: ID.张伟, phone: '15011112222', override_fee: true, override_reason: '测试前置放行' });
   ok(ck2.j.ok === true && ck2.j.student.status === '报到中', '重复报到不回退状态（幂等）');
   const bigPhoto = 'A'.repeat(500 * 1024);
-  const ck3 = await POST(A2, '/api/checkin/confirm', { idcard: ID.李娜, phone: '15022223333', photo_b64: bigPhoto });
+  const ck3 = await POST(A2, '/api/checkin/confirm', { idcard: ID.李娜, phone: '15022223333', photo_b64: bigPhoto, override_fee: true, override_reason: '测试前置放行' });
   ok(ck3.status === 400 && /照片太大/.test(ck3.j.error), '照片 >300KB 400');
   const lk3 = await POST(A2, '/api/checkin/lookup', { idcard: ID.李娜 });
   ok(lk3.j.student.status === '已导入', '修复B3验证：照片超限报名失败但学生状态未被改动');
-  const ck4 = await POST(A2, '/api/checkin/confirm', { idcard: ID.李娜, phone: '15022223333', photo_b64: TINY_JPEG_B64 });
+  const ck4 = await POST(A2, '/api/checkin/confirm', { idcard: ID.李娜, phone: '15022223333', photo_b64: TINY_JPEG_B64, override_fee: true, override_reason: '测试前置放行' });
   ok(ck4.j.ok === true && ck4.j.student.status === '报到中', '李娜正常报到');
-  const ck5 = await POST(A2, '/api/checkin/confirm', { idcard: ID.钱进, name: '钱进', phone: '15055556666' });
+  const ck5 = await POST(A2, '/api/checkin/confirm', { idcard: ID.钱进, name: '钱进', phone: '15055556666', override_fee: true, override_reason: '测试前置放行' });
   ok(ck5.j.ok === true && ck5.j.student.status === '报到中', '陌生卡建档+报到');
-  const ck6 = await POST(A2, '/api/checkin/confirm', { idcard: ID.male2, name: '陆六', phone: '15077778888' });
+  const ck6 = await POST(A2, '/api/checkin/confirm', { idcard: ID.male2, name: '陆六', phone: '15077778888', override_fee: true, override_reason: '测试前置放行' });
   ok(ck6.j.ok === true, '陆六建档报到（满床测试用）');
-  ok((await POST(A2, '/api/checkin/confirm', { idcard: ID.赵敏, phone: '123' })).status === 400, '报到手机号格式 400');
+  ok((await POST(A2, '/api/checkin/confirm', { idcard: ID.赵敏, phone: '123', override_fee: true, override_reason: '测试前置放行' })).status === 400, '报到手机号格式 400');
   const ph = await GET(A2, '/api/photo?sid=' + ck1.j.student.id);
   ok(ph.status === 200 && (ph.headers.get('content-type') || '').includes('image/jpeg') && ph.buf.length === Buffer.from(TINY_JPEG_B64, 'base64').length, '照片读取 200 image/jpeg 字节一致');
   ok((await GET(A2, '/api/photo?sid=99999')).status === 404, '无照片 404');
@@ -384,7 +385,7 @@ async function login(username, password) {
   ok(dupUpd.status === 409 && /重名/.test(dupUpd.j.error), '修复B1验证：改名撞现有宿舍号→409 友好提示（原来 500）');
   const sw1 = await POST(A2, '/api/dorm/swap', { a: byName['张伟'].id, b: byName['李娜'].id });
   ok(sw1.status === 400 && /同性别/.test(sw1.j.error), '异性调换 400');
-  const sw2 = await POST(A2, '/api/dorm/swap', { a: byName['张伟'].id, b: byName['王强'].id });
+  const sw2 = await POST(A2, '/api/dorm/swap', { a: byName['张伟'].id, b: byName['王强'].id, override_fee: true, override_reason: '测试特批' });
   ok(sw2.j.ok === true, '张伟↔王强 同性别互换');
   const occ1 = (await GET(A2, '/api/dorms')).j.occupants;
   const zwOcc = occ1.find(o => o.student_id === byName['张伟'].id);

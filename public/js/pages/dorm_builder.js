@@ -7,6 +7,12 @@ import { celebrate } from '../fx.js';
 
 const QUICK_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中'];
 const BUILDER_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中', '不可用'];
+const ROOM_TYPE_PRESETS = ['4人间', '6人间', '8人间', '独卫4人间', '独卫6人间'];
+
+function defaultRoomTypeForBeds(beds) {
+  const n = Math.max(1, Math.min(20, Math.trunc(Number(beds) || 4)));
+  return `${n}人间`;
+}
 
 export function makeBedNames(beds, template = 'default') {
   const n = Math.max(1, Math.min(20, Math.trunc(Number(beds) || 4)));
@@ -105,6 +111,13 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
     el('option', { value: '女', selected: existing && existing.sex === '女' }, '女')
   );
   const beds = el('input', { class: 'input num', type: 'number', min: '1', max: '20', value: existing ? existing.beds : '4' });
+  const initRoomType = existing ? (existing.room_type || '') : defaultRoomTypeForBeds(4);
+  const roomTypeCombo = classCombo(initRoomType, ROOM_TYPE_PRESETS, '如 4人间 / 6人间 / 独卫4人间');
+  let roomTypeTouched = !!(existing && existing.room_type);
+  roomTypeCombo.input.addEventListener('input', () => { roomTypeTouched = true; });
+  beds.addEventListener('input', () => {
+    if (!roomTypeTouched) roomTypeCombo.input.value = defaultRoomTypeForBeds(beds.value);
+  });
   const clsSel = el('select', { class: 'select', 'aria-label': '宿舍归属' });
   populateClassSelect(
     clsSel,
@@ -171,7 +184,11 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
         el('div', { class: 'field' }, el('label', {}, '床位数'), beds)
       ),
       floorHint,
-      el('div', { class: 'grid-2' },
+      el('div', { class: 'grid-3' },
+        el('div', { class: 'field' },
+          el('label', {}, '宿舍户型（可选）'),
+          roomTypeCombo
+        ),
         el('div', { class: 'field' },
           el('label', {}, '宿舍归属'),
           clsSel
@@ -237,6 +254,7 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
             room,
             sex: sx.value,
             beds: bedCount,
+            room_type: roomTypeCombo.input.value.trim().slice(0, 20),
             class_id: clsSel.value ? Number(clsSel.value) : null,
             bed_names: customNames,
             key_code: keyCodeInp.value.trim().slice(0, 30),
@@ -279,6 +297,8 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
     el('option', { value: '女' }, '女生层')
   );
   const defBeds = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '20', value: '4' });
+  const defRoomType = classCombo(defaultRoomTypeForBeds(4), ROOM_TYPE_PRESETS, '如 4人间 / 6人间 / 独卫4人间', 'input input-sm');
+  let roomTypeTouched = false;
   const paritySel = el('select', { class: 'select input-sm' },
     el('option', { value: 'all' }, '连续编号'),
     el('option', { value: 'odd' }, '仅单号'),
@@ -383,7 +403,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
         const old = prevMap.get(`${fl}#${i}`);
         const room = formatRoom(fl, i, pre, fmt, n2);
         list.push(old ? { ...old, building: b, floor: fl, room, sex: flSex } : {
-          building: b, floor: fl, idx: i, room, sex: flSex, beds: bd, bad: false, note: '', skip: false,
+          building: b, floor: fl, idx: i, room, sex: flSex, beds: bd, room_type: defRoomType.input.value.trim().slice(0, 20), bad: false, note: '', skip: false,
         });
       }
     }
@@ -402,7 +422,18 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
 
   function applyDefaultBedsToAll() {
     const bd = Math.max(1, Math.min(20, Math.trunc(Number(defBeds.value) || 4)));
-    generated.forEach(x => { x.beds = bd; });
+    if (!roomTypeTouched) defRoomType.input.value = defaultRoomTypeForBeds(bd);
+    const rt = defRoomType.input.value.trim().slice(0, 20);
+    generated.forEach(x => {
+      x.beds = bd;
+      if (!roomTypeTouched) x.room_type = rt;
+    });
+    renderGrid();
+  }
+
+  function applyDefaultRoomTypeToAll() {
+    const rt = defRoomType.input.value.trim().slice(0, 20);
+    generated.forEach(x => { x.room_type = rt; });
     renderGrid();
   }
 
@@ -496,8 +527,10 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
                 if (it.skip) { it.bad = false; it.note = ''; }
               } else if (brush === 'beds') {
                 const cycle = [2, 4, 6, 8];
+                const oldDefaultRt = defaultRoomTypeForBeds(it.beds);
                 const next = cycle[(cycle.indexOf(it.beds) + 1) % cycle.length];
                 it.beds = next;
+                if (!it.room_type || it.room_type === oldDefaultRt) it.room_type = defaultRoomTypeForBeds(next);
                 it.skip = false;
                 it.bad = false;
               }
@@ -518,6 +551,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
   [paritySel, fmtSel].forEach(x => x.addEventListener('change', rebuild));
   defSex.addEventListener('change', applyDefaultSexToAll);
   defBeds.addEventListener('change', applyDefaultBedsToAll);
+  defRoomType.input.addEventListener('input', () => { roomTypeTouched = true; applyDefaultRoomTypeToAll(); });
   rebuild();
 
   openDialog({
@@ -531,7 +565,8 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
         el('div', { class: 'field' }, el('label', {}, '起始楼层'), fStart),
         el('div', { class: 'field' }, el('label', {}, '结束楼层'), fEnd),
         el('div', { class: 'field' }, el('label', {}, '默认楼层性别'), defSex),
-        el('div', { class: 'field' }, el('label', {}, '默认床位'), defBeds)
+        el('div', { class: 'field' }, el('label', {}, '默认床位'), defBeds),
+        el('div', { class: 'field' }, el('label', {}, '宿舍户型'), defRoomType)
       ),
       el('div', { class: 'row gap-1', style: 'align-items:center' },
         el('span', { class: 'muted-sm' }, '快捷楼层：'),
@@ -585,7 +620,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
           const keyPrefix = keyPrefixInp.value.trim().slice(0, 20);
           const defClassId = clsSel.value ? Number(clsSel.value) : null;
           const floorSexes = {};
-          const toCreate = activeList.map(({ building: bName, floor, room, beds, bad, note }) => {
+          const toCreate = activeList.map(({ building: bName, floor, room, beds, room_type, bad, note }) => {
             const flSex = getFloorSex(floor);
             floorSexes[String(floor)] = flSex;
             return {
@@ -595,6 +630,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
               room,
               sex: flSex,
               beds,
+              room_type: String(room_type || defRoomType.input.value || '').trim().slice(0, 20),
               bad,
               note,
               class_id: defClassId,

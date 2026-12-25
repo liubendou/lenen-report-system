@@ -806,7 +806,8 @@ export async function supplies(m) {
     const feeBlocked = !feeOk && isFeeGateStrict();
     const draft = [];
 
-    const rows = catalog.map(it => {
+    const stuCat = Array.isArray(j.catalog) && j.catalog.length ? j.catalog : catalog.filter(x => String(x.campus || '') === String(s.campus || ''));
+    const rows = stuCat.map(it => {
       const rec = (j.records || []).find(r => r.item_id === it.id) || { status: '未领', note: '', at: '', by: '', by_name: '' };
       const stockInfo = el('span', { class: `muted-sm num ${(Number(it.stock) || 0) <= 0 ? 'text-danger' : ''}`, style: 'margin-left:6px' }, `库存 ${it.stock ?? 0}${it.unit || '件'}`);
       const fixBtn = canWrite ? btn('误操作修正', {
@@ -1374,7 +1375,8 @@ export async function books(m) {
       headActions.replaceChildren(...nodes);
     };
     const renderRows = () => {
-      tbody.replaceChildren(...catalog.map(bk => {
+      const stuCat = catalog.filter(x => String(x.campus || '') === String(s.campus || ''));
+      tbody.replaceChildren(...stuCat.map(bk => {
         const cnt = counts.get(bk.id) || 0;
         const unit = bk.unit || '本';
         const doGive = async (delta, btnEl, overrideExtra = {}) => {

@@ -1,16 +1,30 @@
 services:
   lenen:
     build: .
-    image: lenen-checkin:3.4.2
+    image: lenen-checkin:4.5.1
     container_name: lenen
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8800:8800"
+      - "127.0.0.1:8800:8800"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     environment:
       - TZ=Asia/Shanghai
       # 若经 HTTPS 反向代理对外提供服务，取消下方两行注释
       # - LENEN_HTTPS=1
       # - LENEN_TRUST_PROXY=1
+      # 如需在可信内网/预览页中通过 iframe 嵌入，取消下方注释
+      # - LENEN_ALLOW_FRAME=1
     volumes:
       - ./data:/app/data        # 数据库、照片、日志与备份均在此目录
     healthcheck:

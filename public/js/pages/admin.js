@@ -68,6 +68,36 @@ const ROLE_PRESETS = [
     perms: ['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle', 'depart.process', 'att.report', 'report.view'],
   },
   {
+    name: '报到采集专岗',
+    desc: '专岗极速工位：仅负责报到现场核验、身份证拍照、校区班级采集与打印报到票据',
+    perms: ['student.view', 'student.edit', 'student.create'],
+  },
+  {
+    name: '分宿宿管专岗',
+    desc: '专岗极速工位：仅负责查看房态与按户型分配宿舍床位',
+    perms: ['student.view', 'dorm.view', 'dorm.assign'],
+  },
+  {
+    name: '教室排座专岗',
+    desc: '专岗极速工位：仅负责查看教室与分配/调整学员座位',
+    perms: ['student.view', 'classroom.view', 'classroom.assign'],
+  },
+  {
+    name: '物资发放专岗',
+    desc: '专岗极速工位：仅负责宿舍物资领用登记与发放',
+    perms: ['student.view', 'supply.record'],
+  },
+  {
+    name: '水卡办理专岗',
+    desc: '专岗极速工位：仅负责水卡读卡绑定、挂失补卡与退卡',
+    perms: ['student.view', 'watercard.issue'],
+  },
+  {
+    name: '教材发放专岗',
+    desc: '专岗极速工位：仅负责教材书目发放与退补登记',
+    perms: ['student.view', 'book.give'],
+  },
+  {
     name: '副校长',
     desc: '拥有全部业务与管理权限（不含系统设置与备份）',
     all: true,
@@ -210,6 +240,66 @@ export async function users(m) {
               ...(rr.errors || []).slice(0, 20).map(x => el('div', { class: 'text-danger', style: 'font-size:12.5px' }, `第 ${x.row} 行：${x.msg}`))
             );
             reload(true);
+            if (Array.isArray(rr.passwords) && rr.passwords.length > 0) {
+              const pwList = rr.passwords;
+              const copyText = pwList.map(p => `${p.name || ''}\t${p.username || ''}\t${p.initpass || ''}`).join('\n');
+              const csvEsc = (v) => {
+                let s = String(v ?? '');
+                if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+                return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+              };
+              const downloadCsv = () => {
+                const lines = [
+                  ['姓名', '账号(手机号)', '初始密码(首登强制修改)'],
+                  ...pwList.map(p => [p.name || '', p.username || '', p.initpass || '']),
+                ].map(row => row.map(csvEsc).join(',')).join('\r\n');
+                const blob = new Blob(['\uFEFF' + lines], { type: 'text/csv;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = el('a', { href: url, download: '新导入员工初始密码.csv' });
+                document.body.append(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                toast('已下载初始密码 CSV', 'ok');
+              };
+              const copyAll = async () => {
+                try {
+                  await navigator.clipboard.writeText(copyText);
+                  toast(`已复制 ${pwList.length} 条初始密码`, 'ok');
+                } catch {
+                  toast('浏览器限制剪贴板写入，请点击「下载初始密码 CSV」保存', 'warn');
+                }
+              };
+              const pwTable = el('div', { class: 'table-wrap', style: 'max-height:320px;overflow:auto' },
+                el('table', { class: 'tbl' },
+                  el('thead', {}, el('tr', {},
+                    el('th', {}, '姓名'),
+                    el('th', {}, '账号（手机号）'),
+                    el('th', {}, '初始随机密码')
+                  )),
+                  el('tbody', {}, ...pwList.map(p => el('tr', {},
+                    el('td', {}, p.name || ''),
+                    el('td', { class: 'mono nowrap' }, p.username || ''),
+                    el('td', { class: 'mono nowrap' }, el('strong', {}, p.initpass || ''))
+                  )))
+                )
+              );
+              setTimeout(() => {
+                openDialog({
+                  title: `新导入 ${pwList.length} 名员工初始密码（仅展示一次）`,
+                  description: '系统已为每位新员工生成独立随机强初始密码，首次登录将强制修改。请立即复制或下载 CSV 妥善分发，关闭窗口后将无法再次查看明文。',
+                  size: 'lg',
+                  content: el('div', { class: 'stack-sm' },
+                    el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+                      btn('一键复制全部', { size: 'sm', variant: 'primary', iconName: 'copy', onClick: copyAll }),
+                      btn('下载初始密码 CSV', { size: 'sm', variant: 'outline', iconName: 'download', onClick: downloadCsv })
+                    ),
+                    pwTable
+                  ),
+                  actions: [{ label: '我已妥善保存，关闭', variant: 'primary' }],
+                });
+              }, 0);
+            }
           },
         },
       ],
@@ -363,7 +453,7 @@ export async function users(m) {
       if (r === undefined) return;
       nameInput.value = ''; phoneInput.value = ''; addPosSel.value = '';
       await reload(true);
-      await showSecretDialog('员工已创建', `${r.msg}。账号：${r.username}`, r.initpass, '初始密码为手机号后 6 位，首次登录强制修改。');
+      await showSecretDialog('员工已创建', `${r.msg}。账号：${r.username}`, r.initpass, '系统将自动生成 12 位随机强初始密码（创建后一次性展示），首次登录强制修改。');
     },
   });
 
@@ -555,7 +645,8 @@ export async function positions(m) {
 
     function renderDormTree() {
       const filtered = dormList.filter(d => {
-        if (selectedDorms.has(d.id) || selectedBuildings.has(d.building)) return true;
+        const bKey = `${d.campus || ''}||${d.building}`;
+        if (selectedDorms.has(d.id) || selectedBuildings.has(bKey) || selectedBuildings.has(d.building)) return true;
         if (!selectedCampuses.size) return true;
         return !d.campus || selectedCampuses.has(d.campus);
       });
@@ -571,8 +662,8 @@ export async function positions(m) {
       }
       const blocks = [];
       for (const grp of byBld.values()) {
-        const bKey = `${grp.campus}||${grp.building}`;
-        const bOn = selectedBuildings.has(grp.building);
+        const bKey = `${grp.campus || ''}||${grp.building}`;
+        const bOn = selectedBuildings.has(bKey) || selectedBuildings.has(grp.building);
         const selInGrp = grp.rooms.filter(r => selectedDorms.has(r.id)).length;
         const expanded = expandedBuildings.has(bKey);
         const label = `${grp.campus ? grp.campus + ' · ' : ''}${grp.building}`;
@@ -600,9 +691,11 @@ export async function positions(m) {
                 type: 'button',
                 class: bOn ? 'qp-btn is-active' : 'qp-btn',
                 onclick: () => {
-                  if (selectedBuildings.has(grp.building)) selectedBuildings.delete(grp.building);
-                  else {
-                    selectedBuildings.add(grp.building);
+                  if (selectedBuildings.has(bKey) || selectedBuildings.has(grp.building)) {
+                    selectedBuildings.delete(bKey);
+                    selectedBuildings.delete(grp.building);
+                  } else {
+                    selectedBuildings.add(bKey);
                     for (const r of grp.rooms) selectedDorms.delete(r.id);
                   }
                   renderDormTree();

@@ -43,9 +43,9 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   const zhang = stus.find(s => s.name === '张伟'), li = stus.find(s => s.name === '李娜'), zhao = stus.find(s => s.name === '赵敏');
   ok('性别推导(张伟=男,李娜=女)', zhang.sex === '男' && li.sex === '女', `${zhang.sex}/${li.sex}`);
   // 4. 报到（张伟：建档路径跳过，直接确认）
-  r = await call('POST', '/api/checkin/confirm', { idcard: IDS.张伟, phone: '13900000001', photo_b64: TINY_JPEG_B64 });
+  r = await call('POST', '/api/checkin/confirm', { idcard: IDS.张伟, phone: '13900000001', photo_b64: TINY_JPEG_B64, override_fee: true, override_reason: '测试前置放行' });
   ok('张伟报到+拍照', r.status === 200 && r.j.student.status === '报到中', JSON.stringify(r.j));
-  r = await call('POST', '/api/checkin/confirm', { idcard: IDS.张伟, phone: '13900000001' });
+  r = await call('POST', '/api/checkin/confirm', { idcard: IDS.张伟, phone: '13900000001', override_fee: true, override_reason: '测试前置放行' });
   ok('重复报到仍可(补照片/电话)', r.status === 200);
   // 状态机：报到后已在报到中，缴费齐 → 自动分配
   for (const item of ['报名费', '住宿费', '书费', '学费', '押金']) {
@@ -55,7 +55,7 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   // 李娜、赵敏报到并缴费
   for (const s of [li, zhao]) {
     const idc = IDS[s.name];
-    await call('POST', '/api/checkin/confirm', { idcard: idc, phone: '139' + idc.slice(8, 16) });
+    await call('POST', '/api/checkin/confirm', { idcard: idc, phone: '139' + idc.slice(8, 16), override_fee: true, override_reason: '测试前置放行' });
     for (const item of ['报名费', '住宿费', '书费', '学费', '押金']) await call('POST', '/api/fees/set', { student_id: s.id, item, amount: 500, paid: true, method: '转账' });
   }
   // 5. 宿舍
@@ -69,7 +69,7 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   r = await call('POST', '/api/dorm/swap', { a: zhang.id, b: li.id });
   ok('异性调换被拒', r.status === 400);
   const wang = (await call('GET', '/api/students?q=王强')).j.students[0];
-  await call('POST', '/api/checkin/confirm', { idcard: IDS.王强, phone: '13900000003' });
+  await call('POST', '/api/checkin/confirm', { idcard: IDS.王强, phone: '13900000003', override_fee: true, override_reason: '测试前置放行' });
   for (const item of ['报名费', '住宿费', '书费', '学费', '押金']) await call('POST', '/api/fees/set', { student_id: wang.id, item, amount: 500, paid: true, method: '现金' });
   r = await call('POST', '/api/dorm/auto', {});
   ok('王强进男宿(剩1床)', r.j.assigned === 1, JSON.stringify(r.j));

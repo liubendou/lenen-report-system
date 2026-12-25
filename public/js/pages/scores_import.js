@@ -98,14 +98,30 @@ export async function importStudents(m) {
     });
     stage.replaceChildren(
       zone,
-      el('p', { class: 'field-hint', style: 'margin:0' }, '无需担心列顺序不一致，下一步支持可视化下拉映射与导入前预校验；也可先点击右上角下载标准模板。')
+      el('div', { class: 'notice', 'data-tone': 'info' },
+        el('div', { class: 'stack-sm', style: 'gap:4px' },
+          el('strong', {}, 'v5.0 采集分离与报到号生成说明'),
+          el('div', { class: 'muted-sm' }, '① 前半段导入信息（本页）：姓名、课型、性别、民族、学校、原专业、年级、报考专业、本人/家长电话、学费、报名时间、面授定金、是否住宿、房型、住宿费金额、面授审查、班级及已启用的自定义导入字段；'),
+          el('div', { class: 'muted-sm' }, '② 后半段报到现场采集（报到台）：身份证号、拍照、健康状况、水卡、其它说明；报到号由系统在学员到校确认报到时按「班级编号 + 序号 + 姓氏」自动生成（如 01001张），Excel 无需填写！')
+        )
+      ),
+      el('p', { class: 'field-hint', style: 'margin:0' }, '支持双行合并表头（如「住宿费 → 房型 / 金额」、「联系方式 → 学生本人电话 / 家长电话」）；也可先点右上角下载新版仅导入模板。')
     );
   }
 
   async function showStep2() {
     renderStep(2);
     const { headers, sampleRows, totalRows, autoMap, mergedSubHeader, skippedBannerRows } = chosen.preview;
-    const [knownClasses, knownCampuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
+    const [knownClasses, knownCampuses, fieldResp] = await Promise.all([
+      getClasses().catch(() => []),
+      getCampuses().catch(() => []),
+      api('/api/student-fields', undefined, 'GET', { silent: true }).catch(() => null),
+    ]);
+    const allFields = (fieldResp && (fieldResp.fields || fieldResp.items))
+      || (state.me && state.me.student_fields)
+      || [];
+    const customImportFields = allFields.filter(f => !f.is_builtin && f.category === 'import' && f.rule !== 'closed');
+
     const sId = colSelect(headers, autoMap.idcard ?? -1, true);
     const sName = colSelect(headers, autoMap.name ?? -1, false);
     const sSex = colSelect(headers, autoMap.sex ?? -1, true);
@@ -116,15 +132,32 @@ export async function importStudents(m) {
     const sCourseType = colSelect(headers, autoMap.course_type ?? -1, true);
     const sEthnicity = colSelect(headers, autoMap.ethnicity ?? -1, true);
     const sSchool = colSelect(headers, autoMap.school ?? -1, true);
+    const sOrigMajor = colSelect(headers, autoMap.orig_major ?? -1, true);
     const sGrade = colSelect(headers, autoMap.grade ?? -1, true);
     const sMajor = colSelect(headers, autoMap.major ?? -1, true);
     const sContact2Phone = colSelect(headers, autoMap.contact2_phone ?? -1, true);
     const sContact2Name = colSelect(headers, autoMap.contact2_name ?? -1, true);
+    const sTuition = colSelect(headers, autoMap.tuition ?? -1, true);
+    const sLodging = colSelect(headers, autoMap.lodging ?? -1, true);
+    const sRoomType = colSelect(headers, autoMap.room_type ?? -1, true);
+    const sLodgingFee = colSelect(headers, autoMap.lodging_fee_target ?? autoMap.lodging_fee ?? -1, true);
+    const sFaceDeposit = colSelect(headers, autoMap.face_deposit ?? -1, true);
+    const sFaceAudit = colSelect(headers, autoMap.face_audit ?? -1, true);
     const sHealth = colSelect(headers, autoMap.health_status ?? -1, true);
     const sSignupAt = colSelect(headers, autoMap.signup_at ?? -1, true);
+
+    const customSelects = customImportFields.map(f => {
+      const autoIdx = autoMap[f.key] !== undefined ? autoMap[f.key]
+        : headers.findIndex(h => String(h || '').trim() === f.label);
+      return { field: f, sel: colSelect(headers, autoIdx, true) };
+    });
+
     const hasExtAuto = [
-      autoMap.report_no, autoMap.course_type, autoMap.ethnicity, autoMap.school, autoMap.grade,
-      autoMap.major, autoMap.contact2_phone, autoMap.contact2_name, autoMap.health_status, autoMap.signup_at,
+      autoMap.report_no, autoMap.course_type, autoMap.ethnicity, autoMap.school, autoMap.orig_major,
+      autoMap.grade, autoMap.major, autoMap.contact2_phone, autoMap.contact2_name,
+      autoMap.tuition, autoMap.lodging, autoMap.room_type, autoMap.lodging_fee_target,
+      autoMap.face_deposit, autoMap.face_audit, autoMap.health_status, autoMap.signup_at,
+      ...customSelects.map(x => Number(x.sel.value)),
     ].some(v => v !== undefined && Number(v) >= 0);
     const defCampus = classCombo(singleClassMode ? lockedCampusInit : '', knownCampuses, '可选：统一默认校区（表格未填时生效）', 'input input-sm');
     const defCls = classCombo(singleClassMode ? lockedClassInit : '', knownClasses, '可选：统一默认班级（表格未填时生效）', 'input input-sm');
@@ -133,29 +166,43 @@ export async function importStudents(m) {
       defCls.input.disabled = true;
     }
     const dupSel = el('select', { class: 'select select-sm' },
-      el('option', { value: 'skip' }, '重复身份证：跳过并提示'),
-      el('option', { value: 'update' }, '重复身份证：更新手机、校区和班级')
+      el('option', { value: 'skip' }, '重复身份证/姓名+手机：跳过并提示'),
+      el('option', { value: 'update' }, '重复记录：更新手机、校区、班级与新字段')
     );
     const dryBox = el('div');
 
-    const getMap = () => ({
-      idcard: Number(sId.value),
-      name: Number(sName.value),
-      sex: Number(sSex.value),
-      phone: Number(sPhone.value),
-      campus: Number(sCampus.value),
-      class_name: Number(sCls.value),
-      report_no: Number(sReportNo.value),
-      course_type: Number(sCourseType.value),
-      ethnicity: Number(sEthnicity.value),
-      school: Number(sSchool.value),
-      grade: Number(sGrade.value),
-      major: Number(sMajor.value),
-      contact2_name: Number(sContact2Name.value),
-      contact2_phone: Number(sContact2Phone.value),
-      health_status: Number(sHealth.value),
-      signup_at: Number(sSignupAt.value),
-    });
+    const getMap = () => {
+      const mp = {
+        idcard: Number(sId.value),
+        name: Number(sName.value),
+        sex: Number(sSex.value),
+        phone: Number(sPhone.value),
+        campus: Number(sCampus.value),
+        class_name: Number(sCls.value),
+        report_no: Number(sReportNo.value),
+        course_type: Number(sCourseType.value),
+        ethnicity: Number(sEthnicity.value),
+        school: Number(sSchool.value),
+        orig_major: Number(sOrigMajor.value),
+        grade: Number(sGrade.value),
+        major: Number(sMajor.value),
+        contact2_name: Number(sContact2Name.value),
+        contact2_phone: Number(sContact2Phone.value),
+        tuition: Number(sTuition.value),
+        lodging: Number(sLodging.value),
+        room_type: Number(sRoomType.value),
+        lodging_fee_target: Number(sLodgingFee.value),
+        face_deposit: Number(sFaceDeposit.value),
+        face_audit: Number(sFaceAudit.value),
+        health_status: Number(sHealth.value),
+        signup_at: Number(sSignupAt.value),
+      };
+      for (const item of customSelects) {
+        const idx = Number(item.sel.value);
+        if (idx >= 0) mp[item.field.key] = idx;
+      }
+      return mp;
+    };
 
     async function run(dryRun, btnEl) {
       const mp = getMap();
@@ -194,7 +241,7 @@ export async function importStudents(m) {
 
     const mergedNotice = (mergedSubHeader || Number(skippedBannerRows) > 0)
       ? el('div', { class: 'notice', 'data-tone': 'ok' },
-          '已自动识别大标题行与双行合并表头（如学生本人电话 / 家长电话），核对下方映射即可直接导入'
+          '已自动识别大标题行与双行合并表头（如「住宿费 → 房型 / 金额」、「学生本人电话 / 家长电话」），核对下方映射即可直接导入'
         )
       : null;
 
@@ -204,32 +251,43 @@ export async function importStudents(m) {
         btn('重选文件', { size: 'sm', variant: 'outline', onClick: showStep1 })
       ),
       mergedNotice,
-      el('div', { class: 'muted-sm' }, '身份证号或手机号至少映射一列；无身份证时需同时有姓名、性别和手机号'),
+      el('div', { class: 'muted-sm' }, '身份证号或手机号至少映射一列；无身份证时需同时有姓名、性别和手机号（报到号将在报到时自动生成）'),
       el('div', { class: 'stack-sm' },
         el('div', { class: 'muted-sm', style: 'font-weight:600' }, '基础映射列'),
         el('div', { class: 'grid-3' },
           el('div', { class: 'field' }, el('label', {}, '姓名列（必填）'), sName),
-          el('div', { class: 'field' }, el('label', {}, '身份证号列（与手机至少选一）'), sId),
           el('div', { class: 'field' }, el('label', {}, '性别列（无身份证时必填）'), sSex),
           el('div', { class: 'field' }, el('label', {}, '学生手机号列（与身份证至少选一）'), sPhone),
+          el('div', { class: 'field' }, el('label', {}, '身份证号列（报到可补采）'), sId),
           el('div', { class: 'field' }, el('label', {}, '校区列（可选）'), sCampus),
           el('div', { class: 'field' }, el('label', {}, '班级列（可选）'), sCls),
           el('div', { class: 'field' }, el('label', {}, '重复处理策略'), dupSel)
         )
       ),
       el('details', { open: hasExtAuto ? true : undefined, style: 'border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px' },
-        el('summary', { class: 'muted-sm', style: 'cursor:pointer;font-weight:600' }, '扩展列映射（报到号 / 课型 / 民族 / 学校 / 年级 / 专业 / 家长电话 / 健康状况 / 报名时间）'),
+        el('summary', { class: 'muted-sm', style: 'cursor:pointer;font-weight:600' }, '住宿、缴费与学籍扩展列（学费 / 是否住宿 / 房型 / 住宿费金额 / 面授定金 / 面授审查 / 原专业 / 院校 / 课型 / 自定义字段）'),
         el('div', { class: 'grid-3 mt-2' },
-          el('div', { class: 'field' }, el('label', {}, '报到号列'), sReportNo),
+          el('div', { class: 'field' }, el('label', {}, '学费状态列（已交清/未交清）'), sTuition),
+          el('div', { class: 'field' }, el('label', {}, '是否住宿列（住宿/走读）'), sLodging),
+          el('div', { class: 'field' }, el('label', {}, '住宿费-房型列'), sRoomType),
+          el('div', { class: 'field' }, el('label', {}, '住宿费-金额列'), sLodgingFee),
+          el('div', { class: 'field' }, el('label', {}, '面授定金（元）列'), sFaceDeposit),
+          el('div', { class: 'field' }, el('label', {}, '面授审查列'), sFaceAudit),
           el('div', { class: 'field' }, el('label', {}, '课型列'), sCourseType),
           el('div', { class: 'field' }, el('label', {}, '民族列'), sEthnicity),
           el('div', { class: 'field' }, el('label', {}, '在读/毕业学校列'), sSchool),
+          el('div', { class: 'field' }, el('label', {}, '原专业列'), sOrigMajor),
           el('div', { class: 'field' }, el('label', {}, '年级列'), sGrade),
           el('div', { class: 'field' }, el('label', {}, '报考专业列'), sMajor),
           el('div', { class: 'field' }, el('label', {}, '家长电话/备用电话列'), sContact2Phone),
           el('div', { class: 'field' }, el('label', {}, '第二联系人姓名列'), sContact2Name),
-          el('div', { class: 'field' }, el('label', {}, '健康状况列'), sHealth),
-          el('div', { class: 'field' }, el('label', {}, '报名时间列'), sSignupAt)
+          el('div', { class: 'field' }, el('label', {}, '报名时间列'), sSignupAt),
+          el('div', { class: 'field' }, el('label', {}, '报到号列（留空报到时自动生成）'), sReportNo),
+          el('div', { class: 'field' }, el('label', {}, '健康状况列（报到可采集）'), sHealth),
+          ...customSelects.map(item => el('div', { class: 'field' },
+            el('label', {}, `${item.field.label}${item.field.rule === 'required' ? '（必填）' : '（自定义）'}`),
+            item.sel
+          ))
         )
       ),
       el('div', { class: 'grid-2', style: 'gap:10px;padding:12px;border-radius:var(--radius);background:var(--muted)' },
@@ -308,7 +366,7 @@ export async function importStudents(m) {
 
   const tplBtn = el('a', { href: '/api/students/template', class: 'btn', 'data-variant': 'outline', style: 'text-decoration:none' }, '下载 Excel 模板');
   m.append(
-    pageHeader('学生批量导入', '三步可视化向导：支持单班锁定与整体批量双模式、无身份证预建档、列映射预校验与导出错误行', tplBtn),
+    pageHeader('学生批量导入', '采集分离架构：先导学籍/缴费/住宿意向，报到现场再采身份证/健康/水卡并自动生成报到号', tplBtn),
     modeBanner,
     stepBar,
     stage
@@ -355,7 +413,9 @@ export async function scores(m) {
           return el('div', { class: 'row', style: 'gap:4px' }, inp, btn('保存', {
             size: 'sm', variant: 'outline',
             onClick: async (ev) => {
-              const res = await runAction(ev.currentTarget, () => api('/api/score/edit', { student_id: r.student_id, exam: r.exam, subject: r.subject, value: Number(inp.value) }), { okMsg: '已保存' });
+              const rawVal = inp.value.trim();
+              if (rawVal === '') { toast('请输入有效分数（不能留空）', 'warn'); return; }
+              const res = await runAction(ev.currentTarget, () => api('/api/score/edit', { student_id: r.student_id, exam: r.exam, subject: r.subject, value: Number(rawVal) }), { okMsg: '已保存' });
               if (res !== undefined) loadScores(activeExam, true);
             },
           }));

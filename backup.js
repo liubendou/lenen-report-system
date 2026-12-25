@@ -13,15 +13,22 @@ if (!fs.existsSync(dbFile)) {
 }
 
 const bakDir = path.join(DATA_DIR, 'backups');
-fs.mkdirSync(bakDir, { recursive: true });
+fs.mkdirSync(bakDir, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(dbFile, { readOnly: false });
 try {
   db.exec('PRAGMA busy_timeout=5000');
+  let keep = 30;
+  try {
+    const r = db.prepare("SELECT value FROM settings WHERE key='backup_keep'").get();
+    const n = r ? Math.trunc(Number(r.value)) : 30;
+    if (Number.isInteger(n) && n >= 5 && n <= 90) keep = n;
+  } catch {}
   const target = path.join(bakDir, `lenen-${shStamp()}.db`);
   db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
-  const files = fs.readdirSync(bakDir).filter(f => f.endsWith('.db')).sort();
-  while (files.length > 30) fs.unlinkSync(path.join(bakDir, files.shift()));
-  console.log('backup ->', target, `(${files.length} kept)`);
+  try { fs.chmodSync(target, 0o600); } catch {}
+  const files = fs.readdirSync(bakDir).filter(f => /^lenen-[\d-]+\.db$/.test(f)).sort();
+  while (files.length > keep) fs.unlinkSync(path.join(bakDir, files.shift()));
+  console.log('backup ->', target, `(${files.length}/${keep} kept)`);
 } finally {
   db.close();
 }

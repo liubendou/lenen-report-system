@@ -1,7 +1,7 @@
 // 应用入口：4 组可折叠侧栏、实时待办角标、SSE 状态指示、移动端底栏、命令面板与路由调度（零 innerHTML）
 import {
   api, state, has, navigate, applySettings, connectEvents, disconnectEvents, onDataChange, fmtBytes,
-  safeGet, safeSet, closeAllOverlays,
+  safeGet, safeSet, closeAllOverlays, clearRecentStudents, invalidateMetaCache,
 } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, $, $$, openCommandPalette, openDialog, toast } from './ui.js';
@@ -348,9 +348,7 @@ function buildLayout() {
           size: 'sm', variant: 'ghost', iconName: 'log-out',
           onClick: async () => {
             try { await api('/api/logout', {}); } catch {}
-            disconnectEvents();
-            closeDrawer();
-            state.me = null;
+            resetSessionState();
             showLogin();
           },
         })
@@ -581,11 +579,26 @@ state.onSseStatus = updateSseDot;
 state.onBranding = updateBranding;
 state.onUserUpdated = updateUserDisplay;
 state.refreshBadges = () => scheduleRefreshBadges(false);
-state.onUnauthorized = () => {
+function resetSessionState() {
   disconnectEvents();
   closeDrawer();
   closeAllOverlays();
+  clearRecentStudents();
+  invalidateMetaCache();
+  if (typeof badgeTimer !== 'undefined' && badgeTimer) {
+    clearTimeout(badgeTimer);
+    badgeTimer = null;
+  }
+  state.badges = {};
+  state.photoBust = '';
   state.me = null;
+  try {
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  } catch {}
+}
+
+state.onUnauthorized = () => {
+  resetSessionState();
   toast('登录已过期，请重新登录', 'warn');
   showLogin();
 };
@@ -595,6 +608,7 @@ onDataChange(['settings'], async () => {
   try {
     const r = await api('/api/settings', undefined, 'GET', { silent: true });
     if (r && r.settings) applySettings(r.settings);
+    if (r && Array.isArray(r.student_fields) && state.me) state.me.student_fields = r.student_fields;
   } catch {}
 });
 
@@ -629,6 +643,9 @@ async function boot() {
     state.version = j.version || '';
     if (j.settings) applySettings(j.settings);
     state.me = j.user || null;
+    if (state.me && Array.isArray(j.student_fields)) {
+      state.me.student_fields = j.student_fields;
+    }
     if (state.me) afterLogin();
     else showLogin();
   } catch (e) {

@@ -216,21 +216,21 @@ async function stopServer(srv) {
     const pidDormRo = pList.find(p => p.name === '宿舍只读').id;
     const pidOverride = pList.find(p => p.name === '特批主管').id;
 
-    await adm.call('POST', '/api/users/add', { name: '前台A', phone: '13800001001', position_id: pidFront });
-    await adm.call('POST', '/api/users/add', { name: '宿管只读', phone: '13800001002', position_id: pidDormRo });
-    await adm.call('POST', '/api/users/add', { name: '主管T', phone: '13800001003', position_id: pidOverride });
+    const pwFront = (await adm.call('POST', '/api/users/add', { name: '前台A', phone: '13800001001', position_id: pidFront })).j.initpass;
+    const pwDormRo = (await adm.call('POST', '/api/users/add', { name: '宿管只读', phone: '13800001002', position_id: pidDormRo })).j.initpass;
+    const pwOver = (await adm.call('POST', '/api/users/add', { name: '主管T', phone: '13800001003', position_id: pidOverride })).j.initpass;
     const users = (await adm.call('GET', '/api/users')).j.users;
     const uidTeacher = users.find(u => u.name === '前台A').id;
 
     const uFront = jar();
-    await uFront.call('POST', '/api/login', { username: '13800001001', password: '001001' });
-    await uFront.call('POST', '/api/my/password', { old: '001001', new: 'FrontV4Pass!' });
+    await uFront.call('POST', '/api/login', { username: '13800001001', password: pwFront });
+    await uFront.call('POST', '/api/my/password', { old: pwFront, new: 'FrontV4Pass!' });
     const uDormRo = jar();
-    await uDormRo.call('POST', '/api/login', { username: '13800001002', password: '001002' });
-    await uDormRo.call('POST', '/api/my/password', { old: '001002', new: 'DormRoV4Pass!' });
+    await uDormRo.call('POST', '/api/login', { username: '13800001002', password: pwDormRo });
+    await uDormRo.call('POST', '/api/my/password', { old: pwDormRo, new: 'DormRoV4Pass!' });
     const uOverride = jar();
-    await uOverride.call('POST', '/api/login', { username: '13800001003', password: '001003' });
-    await uOverride.call('POST', '/api/my/password', { old: '001003', new: 'OverV4Pass!' });
+    await uOverride.call('POST', '/api/login', { username: '13800001003', password: pwOver });
+    await uOverride.call('POST', '/api/my/password', { old: pwOver, new: 'OverV4Pass!' });
 
     // ================= 2. 班主任 + 班级分宿舍 + 楼层分男女 + 具体床铺 =================
     console.log('2. 班级班主任 + 专属宿舍 + 楼层分男女 + 床铺号');
@@ -325,6 +325,8 @@ async function stopServer(srv) {
       health_status: '过敏史',
       requests: '靠窗下铺',
       arrived_at: '2026-12-23T09:00:00Z',
+      override_fee: true,
+      override_reason: '测试前置放行',
     });
     const cfDet = (await adm.call('POST', '/api/student/detail', { id: pre1.j.student.id })).j.student;
     ok('报到现场补采身份证及扩展字段成功且零明文泄露',
@@ -447,10 +449,10 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: ['1号楼'], dorms: [] },
     });
     const pidTD = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达1楼宿管').id;
-    await adm.call('POST', '/api/users/add', { name: '通达宿管', phone: '13800001009', position_id: pidTD });
+    const pwTD = (await adm.call('POST', '/api/users/add', { name: '通达宿管', phone: '13800001009', position_id: pidTD })).j.initpass;
     const uTD = jar();
-    await uTD.call('POST', '/api/login', { username: '13800001009', password: '001009' });
-    await uTD.call('POST', '/api/my/password', { old: '001009', new: 'TdPassV4!' });
+    await uTD.call('POST', '/api/login', { username: '13800001009', password: pwTD });
+    await uTD.call('POST', '/api/my/password', { old: pwTD, new: 'TdPassV4!' });
 
     const bFloorMJ = await uTD.call('POST', '/api/dorms/floor-sex', { campus: '睦佳校区', building: '1号楼', floor: 1, sex: '女' });
     const bFloorTD2 = await uTD.call('POST', '/api/dorms/floor-sex', { campus: '通达校区', building: '2号楼', floor: 1, sex: '女' });

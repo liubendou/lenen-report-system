@@ -47,18 +47,20 @@ async function runWithTempServer(label, port, script) {
 }
 
 (async () => {
-  run('1/6 语法检查', ['test/check-syntax.js']);
-  await runWithTempServer('2/6 冒烟测试', 8791, 'test/smoke.js');
-  run('3/6 综合测试', ['test/full.js']);
-  run('4/6 全功能实操测试', ['test/audit.js']);
-  run('5/6 安全与一致性专项回归', ['test/security-regression.js']);
-  run('6/7 v3.0 新功能与边界回归', ['test/v3-regression.js']);
-  run('7/8 v4.0 Phase 1 专项回归', ['test/v4-phase1-regression.js']);
-  run('8/9 v4.1.0 Phase 2A 专项回归', ['test/v4-phase2a-regression.js']);
-  run('9/10 v4.2.0 Phase 2B 专项回归', ['test/v4-phase2b-regression.js']);
-  run('10/11 v4.3.0 Phase 3 专项回归', ['test/v4-phase3-regression.js']);
-  run('11/12 v4.4.0 Phase 4 专项回归', ['test/v4-phase4-regression.js']);
-  run('12/13 v4.4.1 盲测加固专项回归', ['test/v4-blind-hardening-regression.js']);
-  run('13/13 v4.5.0 教室按学校指定列排座专项回归', ['test/v4-school-seating-regression.js']);
+  run('1/15 语法检查', ['test/check-syntax.js']);
+  await runWithTempServer('2/15 冒烟测试', 8791, 'test/smoke.js');
+  run('3/15 综合测试', ['test/full.js']);
+  run('4/15 全功能实操测试', ['test/audit.js']);
+  run('5/15 安全与一致性专项回归', ['test/security-regression.js']);
+  run('6/15 v3.0 新功能与边界回归', ['test/v3-regression.js']);
+  run('7/15 v4.0 Phase 1 专项回归', ['test/v4-phase1-regression.js']);
+  run('8/15 v4.1.0 Phase 2A 专项回归', ['test/v4-phase2a-regression.js']);
+  run('9/15 v4.2.0 Phase 2B 专项回归', ['test/v4-phase2b-regression.js']);
+  run('10/15 v4.3.0 Phase 3 专项回归', ['test/v4-phase3-regression.js']);
+  run('11/15 v4.4.0 Phase 4 专项回归', ['test/v4-phase4-regression.js']);
+  run('12/15 v4.4.1 盲测加固专项回归', ['test/v4-blind-hardening-regression.js']);
+  run('13/15 v4.5.0 教室按学校指定列排座专项回归', ['test/v4-school-seating-regression.js']);
+  run('14/15 v4.5.1 盲审安全与一致性修复专项回归', ['test/v4-5-1-blind-review-regression.js']);
+  run('15/15 v5.0.0 自定义字段与流水线专岗专项回归', ['test/v5-custom-fields-pipeline-regression.js']);
   console.log('\nALL TEST SUITES PASSED ✓');
 })();

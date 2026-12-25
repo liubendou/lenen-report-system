@@ -7,3 +7,10 @@ docs
 .git
 .gitignore
 node_modules
+.env*
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+cloud.local.json

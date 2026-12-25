@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=43
+    // 1. 静态资源自动注入 ?v=45
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=43 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=43') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=45 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=45') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=43', mainJs.status === 200 && mainJs.text.includes("api.js?v=43"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=45', mainJs.status === 200 && mainJs.text.includes("api.js?v=45"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -137,10 +137,11 @@ function openSse(cookie) {
     });
     const pos = (await adm.call('GET', '/api/positions')).j.positions;
     const pid = pos.find(p => p.name === '受限前台').id;
-    await adm.call('POST', '/api/users/add', { name: '小前台', phone: '13800000111', position_id: pid });
+    const uStaffAdd = await adm.call('POST', '/api/users/add', { name: '小前台', phone: '13800000111', position_id: pid });
+    const pwStaff = uStaffAdd.j.initpass;
     const staff = jar();
-    await staff.call('POST', '/api/login', { username: '13800000111', password: '000111' });
-    await staff.call('POST', '/api/my/password', { old: '000111', new: 'StaffV3Pass!' });
+    await staff.call('POST', '/api/login', { username: '13800000111', password: pwStaff });
+    await staff.call('POST', '/api/my/password', { old: pwStaff, new: 'StaffV3Pass!' });
 
     // 3. 单个新增学生 + 撤销报到 + 安全删除 + SSE 事件验证
     const idA = makeId('13050320000101101'); // 男
@@ -291,7 +292,7 @@ function openSse(cookie) {
     const blkImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, default_campus: '石家庄总校', dup_mode: 'update' });
     const detABlk = (await adm.call('POST', '/api/student/detail', { id: sA })).j.student;
     ok('v3.4 在宿学生导入更换校区被记入 errors 且不篡改原校区',
-      blkImp.status === 200 && Array.isArray(blkImp.j.errors) && blkImp.j.errors.some(e => String(e.msg || e.reason || e).includes('未退床')) && (detABlk.campus || '') === '',
+      blkImp.status === 200 && Array.isArray(blkImp.j.errors) && blkImp.j.errors.some(e => /未退床|退床后再更换/.test(String(e.msg || e.reason || e))) && (detABlk.campus || '') === '',
       JSON.stringify({ errors: blkImp.j.errors, campus: detABlk.campus }));
     // 清理上一轮已导入的「新同学」，再给 sA 退床后重新完整测试导入更新与批量分校区
     for (const nid of (blkImp.j.importedIds || [])) {
@@ -441,8 +442,8 @@ function openSse(cookie) {
     for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js', '/js/pages/classrooms.js', '/js/pages/inventory_office_water.js', '/js/photo_uploader.js', '/js/pages/post_ops.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV43 = relImports.length > 0 && relImports.every(p => p.includes('?v=43'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=43`, mr.status === 200 && !mr.text.includes('__V__') && allV43, JSON.stringify(relImports));
+      const allV45 = relImports.length > 0 && relImports.every(p => p.includes('?v=45'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=45`, mr.status === 200 && !mr.text.includes('__V__') && allV45, JSON.stringify(relImports));
     }
 
     // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存

@@ -143,10 +143,11 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidView = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达纯查看岗').id;
-    await adm.call('POST', '/api/users/add', { name: '只读小张', phone: '13800006001', position_id: pidView });
+    const uViewAdd = await adm.call('POST', '/api/users/add', { name: '只读小张', phone: '13800006001', position_id: pidView });
+    const pwView = uViewAdd.j.initpass;
     const uView = jar();
-    await uView.call('POST', '/api/login', { username: '13800006001', password: '006001' });
-    await uView.call('POST', '/api/my/password', { old: '006001', new: 'ViewPassV441!' });
+    await uView.call('POST', '/api/login', { username: '13800006001', password: pwView });
+    await uView.call('POST', '/api/my/password', { old: pwView, new: 'ViewPassV441!' });
 
     // ================= 1. 敏感配置脱敏与宽松权限收紧 =================
     console.log('1. 敏感配置脱敏与宽松权限收紧');
@@ -160,7 +161,7 @@ async function stopServer(srv) {
     const rOff403 = await uView.call('GET', '/api/office/list');
     const rWc403 = await uView.call('GET', '/api/watercards/list');
     ok('未登录 /api/me 与低权 /api/settings 剔除 sms_*；低权 /api/classes 隐藏 teachers 且 4 列表不再对 student.view 放行',
-      meAnon.version === '4.5.0' && anonSmsKeys.length === 0 && lowSmsKeys.length === 0 &&
+      meAnon.version === '5.0.0' && anonSmsKeys.length === 0 && lowSmsKeys.length === 0 &&
       (!clsLow.teachers || clsLow.teachers.length === 0) &&
       (clsLow.classes || []).every(c => c !== '睦佳一班') &&
       [rCls403, rSms403, rOff403, rWc403].every(r => r.status === 403),
@@ -173,10 +174,11 @@ async function stopServer(srv) {
       scope: { type: 'all' },
     });
     const pidRep = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '维修师傅仅处理').id;
-    await adm.call('POST', '/api/users/add', { name: '李师傅', phone: '13800006003', position_id: pidRep });
+    const uRepAdd = await adm.call('POST', '/api/users/add', { name: '李师傅', phone: '13800006003', position_id: pidRep });
+    const pwRep = uRepAdd.j.initpass;
     const uRep = jar();
-    await uRep.call('POST', '/api/login', { username: '13800006003', password: '006003' });
-    await uRep.call('POST', '/api/my/password', { old: '006003', new: 'RepPassV441!' });
+    await uRep.call('POST', '/api/login', { username: '13800006003', password: pwRep });
+    await uRep.call('POST', '/api/my/password', { old: pwRep, new: 'RepPassV441!' });
     const repOne = await adm.call('POST', '/api/repairs/report', { campus: '通达校区', building: 'T1', room: '101', location_type: 'public', description: '门锁松动' });
     const repDelDeny = await uRep.call('POST', '/api/repairs/delete', { id: repOne.j.id });
 
@@ -187,10 +189,11 @@ async function stopServer(srv) {
       scope: { type: 'classes', classes: ['未分校区老班'] },
     });
     const pidLegacy = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '老班级前台').id;
-    await adm.call('POST', '/api/users/add', { name: '老前台', phone: '13800006004', position_id: pidLegacy });
+    const uLegacyAdd = await adm.call('POST', '/api/users/add', { name: '老前台', phone: '13800006004', position_id: pidLegacy });
+    const pwLegacy = uLegacyAdd.j.initpass;
     const uLegacy = jar();
-    await uLegacy.call('POST', '/api/login', { username: '13800006004', password: '006004' });
-    await uLegacy.call('POST', '/api/my/password', { old: '006004', new: 'LegPassV441!' });
+    await uLegacy.call('POST', '/api/login', { username: '13800006004', password: pwLegacy });
+    await uLegacy.call('POST', '/api/my/password', { old: pwLegacy, new: 'LegPassV441!' });
     const legCat = await uLegacy.call('GET', '/api/supplies/catalog');
     const legCross = await uLegacy.call('GET', '/api/supplies/catalog?campus=' + encodeURIComponent('通达校区'));
     ok('仅 repair.handle 删维修返 403；老无校区班级账号可读未归属物资 200 且拦截具名他校区 403',
@@ -205,10 +208,11 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidTD = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达教务管').id;
-    await adm.call('POST', '/api/users/add', { name: '通达王管', phone: '13800006002', position_id: pidTD });
+    const uTDAdd = await adm.call('POST', '/api/users/add', { name: '通达王管', phone: '13800006002', position_id: pidTD });
+    const pwTD = uTDAdd.j.initpass;
     const uTD = jar();
-    await uTD.call('POST', '/api/login', { username: '13800006002', password: '006002' });
-    await uTD.call('POST', '/api/my/password', { old: '006002', new: 'TdPassV441!' });
+    await uTD.call('POST', '/api/login', { username: '13800006002', password: pwTD });
+    await uTD.call('POST', '/api/my/password', { old: pwTD, new: 'TdPassV441!' });
 
     // ================= 2. 宿舍/教室/费用/导入基础数据 =================
     console.log('2. 隔离与门禁准备');

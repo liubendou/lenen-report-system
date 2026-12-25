@@ -182,8 +182,8 @@ async function stopServer(srv) {
     const oldEdit = JSON.parse(cdb.prepare('SELECT perms FROM positions WHERE id=3').get().perms);
     const oldAtt = JSON.parse(cdb.prepare('SELECT perms FROM positions WHERE id=4').get().perms);
     cdb.close();
-    ok('v19->v20 schema user_version === 20、老数据零丢失、7 张新表及关键索引全在位',
-      uv === 20 && s41 && s41.name === '老生V19' &&
+    ok('v19->v20+ schema user_version >= 20、老数据零丢失、7 张新表及关键索引全在位',
+      uv >= 20 && s41 && s41.name === '老生V19' &&
       ['media_files', 'repairs', 'patrol_tasks', 'patrol_logs', 'issues', 'att_reports', 'att_report_items'].every(t => tbls.has(t)) &&
       ['idx_media_campus', 'idx_repairs_campus_status', 'idx_ptasks_campus_date', 'idx_plogs_campus_at', 'idx_plogs_task', 'idx_issues_campus_status', 'idx_attrep_date_cls', 'idx_attitem_rep', 'idx_attitem_stu'].every(i => idxs.has(i)),
       JSON.stringify({ uv, s41 }));
@@ -222,10 +222,10 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidTD = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达后期员').id;
-    await adm.call('POST', '/api/users/add', { name: '通达张工', phone: '13800005001', position_id: pidTD });
+    const pwTD = (await adm.call('POST', '/api/users/add', { name: '通达张工', phone: '13800005001', position_id: pidTD })).j.initpass;
     const uTD = jar();
-    await uTD.call('POST', '/api/login', { username: '13800005001', password: '005001' });
-    await uTD.call('POST', '/api/my/password', { old: '005001', new: 'TdPassV44!' });
+    await uTD.call('POST', '/api/login', { username: '13800005001', password: pwTD });
+    await uTD.call('POST', '/api/my/password', { old: pwTD, new: 'TdPassV44!' });
 
     // 双校区受限账号（用于验证不传 campus 上传返回 403）
     await adm.call('POST', '/api/positions/save', {
@@ -234,10 +234,10 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区', '睦佳校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidDual = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '双校区后期员').id;
-    await adm.call('POST', '/api/users/add', { name: '双校李工', phone: '13800005002', position_id: pidDual });
+    const pwDual = (await adm.call('POST', '/api/users/add', { name: '双校李工', phone: '13800005002', position_id: pidDual })).j.initpass;
     const uDual = jar();
-    await uDual.call('POST', '/api/login', { username: '13800005002', password: '005002' });
-    await uDual.call('POST', '/api/my/password', { old: '005002', new: 'DualPassV44!' });
+    await uDual.call('POST', '/api/login', { username: '13800005002', password: pwDual });
+    await uDual.call('POST', '/api/my/password', { old: pwDual, new: 'DualPassV44!' });
 
     // ================= 2. 磁盘媒体引擎 =================
     console.log('2. 磁盘媒体引擎');

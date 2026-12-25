@@ -24,6 +24,10 @@ if (newPw.length < 8 || newPw.length > MAX_PW_LEN) {
   console.error(`密码长度需为 8-${MAX_PW_LEN} 位`);
   process.exit(1);
 }
+if (custom && custom.toLowerCase() === 'change-me-on-first-login') {
+  console.error('禁止将自定义密码设置为默认弱口令 change-me-on-first-login');
+  process.exit(1);
+}
 
 const db = new DatabaseSync(dbFile);
 try {
@@ -34,6 +38,10 @@ try {
   db.prepare('UPDATE users SET pass=?, must_change=?, status=?, position_id=COALESCE(?, position_id) WHERE id=?')
     .run(hashPasswordSync(newPw), custom ? 0 : 1, 'active', pos ? pos.id : null, u.id);
   db.prepare('DELETE FROM sessions WHERE uid=?').run(u.id);
+  try {
+    db.prepare('INSERT INTO audit(at,user,action,target,detail) VALUES(?,?,?,?,?)')
+      .run(new Date().toISOString(), 'cli:reset-admin', 'reset-admin', 'admin', custom ? '自定义新密码（已清空会话）' : '重置为初始密码待首登修改（已清空会话）');
+  } catch {}
   console.log('OK：admin 密码已重置为', custom ? '你指定的新密码' : 'change-me-on-first-login（首次登录需修改）');
   console.log('已清空旧会话（运行中的服务将在 5 秒内同步失效，建议必要时重启服务）。');
 } finally {

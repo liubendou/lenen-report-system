@@ -79,17 +79,17 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('GET', '/some/deep/route');
   ok('SPA 回退', r.status === 200 && /text\/html/.test(r.ct));
   // 性能：gzip + 分级缓存
-  let gz = await fetch(BASE + '/js/main.js?v=43', { headers: { 'Accept-Encoding': 'gzip' } });
+  let gz = await fetch(BASE + '/js/main.js?v=45', { headers: { 'Accept-Encoding': 'gzip' } });
   const rawLen = Number(gz.headers.get('content-length'));
   ok('静态 gzip 生效', gz.status === 200 && gz.headers.get('content-encoding') === 'gzip' && rawLen < 20000, rawLen + 'B');
   ok('带版本=长期缓存', /immutable/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
-  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=43', { headers: { 'Accept-Encoding': 'gzip' } });
+  gz = await fetch(BASE + '/vendor/basecoat-nova.min.css?v=45', { headers: { 'Accept-Encoding': 'gzip' } });
   ok('vendor 带版本 gzip+长期缓存', gz.headers.get('content-encoding') === 'gzip' && /immutable/.test(gz.headers.get('cache-control') || ''));
   gz = await fetch(BASE + '/vendor/basecoat-nova.min.css');
   ok('vendor 无版本=1h缓存(防坏文件锁死30天)', /max-age=3600/.test(gz.headers.get('cache-control') || ''), gz.headers.get('cache-control'));
   gz = await fetch(BASE + '/');
   ok('入口页 no-cache', (gz.headers.get('cache-control') || '') === 'no-cache', gz.headers.get('cache-control'));
-  ok('入口页 CSP 在位且不锁 iframe(手机经隧道/预览页访问)', /default-src/.test(gz.headers.get('content-security-policy') || '') && !/frame-ancestors/.test(gz.headers.get('content-security-policy') || ''), gz.headers.get('content-security-policy'));
+  ok('入口页 CSP 在位且默认防点击劫持', /default-src/.test(gz.headers.get('content-security-policy') || '') && /frame-ancestors 'none'/.test(gz.headers.get('content-security-policy') || ''), gz.headers.get('content-security-policy'));
 
   r = await admin.call('GET', '/..%2f..%2fetc%2fpasswd');
   ok('路径穿越不泄漏', r.status === 200 && !r.text.includes('root:'), r.status);
@@ -101,10 +101,10 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   }
   r = await admin.call('GET', '/api/me');
   ok('未登录 /api/me = user:null', r.status === 200 && r.j.user === null);
-  ok('/api/me 带版本号', r.j.version === '4.5.0', JSON.stringify(r.j));
-  ok('安全响应头 nosniff 在位且无 XFO(不拒 iframe)', r.headers.get('x-content-type-options') === 'nosniff' && !r.headers.get('x-frame-options'), String(r.headers.get('x-content-type-options')));
+  ok('/api/me 带版本号', r.j.version === '5.0.0', JSON.stringify(r.j));
+  ok('安全响应头 nosniff 与默认 X-Frame-Options: DENY 在位', r.headers.get('x-content-type-options') === 'nosniff' && r.headers.get('x-frame-options') === 'DENY', String(r.headers.get('x-content-type-options')));
   r = await client().call('GET', '/api/health');
-  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '4.5.0', JSON.stringify(r.j).slice(0, 120));
+  ok('健康检查免登录 /api/health', r.status === 200 && r.j.ok === true && r.j.version === '5.0.0', JSON.stringify(r.j).slice(0, 120));
   r = await admin.call('GET', '/api/photo?sid=1');
   ok('未登录照片 401', r.status === 401);
 
@@ -213,7 +213,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('GET', '/api/students');
   ok('students 表仍在(注入无效)', r.status === 200);
   const xssId = xEndingId();
-  r = await admin.call('POST', '/api/checkin/confirm', { idcard: xssId, phone: '13800000777', name: '<img src=x onerror=alert(1)>', class_name: '一班' });
+  r = await admin.call('POST', '/api/checkin/confirm', { idcard: xssId, phone: '13800000777', name: '<img src=x onerror=alert(1)>', class_name: '一班', override_fee: true, override_reason: '测试前置放行' });
   ok('XSS 载荷建档不炸(200)', r.status === 200, JSON.stringify(r.j).slice(0, 100));
   r = await admin.call('GET', '/api/students?q=%3Cimg');
   ok('XSS 载荷查询可读回(前端转义责任)', r.status === 200 && r.j.students.length === 1);
@@ -257,7 +257,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('编辑学生', r.status === 200);
   r = await admin.call('POST', '/api/student/edit', { id: S.S1.id, name: '' });
   ok('姓名清空被拒 400', r.status === 400);
-  r = await admin.call('POST', '/api/checkin/confirm', { idcard: S.S1.idcard, phone: '123' });
+  r = await admin.call('POST', '/api/checkin/confirm', { idcard: S.S1.idcard, phone: '123', override_fee: true, override_reason: '测试前置放行' });
   ok('报到手机号格式 400', r.status === 400);
 
   // ================= F2. 缴费规则 =================
@@ -311,7 +311,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('重复分配同宿舍 400', r.status === 400);
   r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S2.id });
   ok('同宿舍调换 400', r.status === 400);
-  r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S3.id });
+  r = await admin.call('POST', '/api/dorm/swap', { a: S.S1.id, b: S.S3.id, override_fee: true, override_reason: '测试特批' });
   ok('互换成功', r.status === 200);
   let occ = (await admin.call('GET', '/api/dorms')).j.occupants;
   ok('互换后床位对调', occ.find(o => o.student_id === S.S1.id).dorm_id === dM2.id && occ.find(o => o.student_id === S.S3.id).dorm_id === dM1.id);
@@ -329,7 +329,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/dorms/delete', { id: dM1.id });
   ok('有人住不能删', r.status === 400);
   // 自动分配：S7 未缴费跳过 → 缴费后分入
-  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S7.idcard, phone: '13970000001' });
+  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S7.idcard, phone: '13970000001', override_fee: true, override_reason: '测试前置放行' });
   r = await admin.call('POST', '/api/dorm/auto', {});
   ok('未缴费自动分配跳过', r.j.skipped.some(x => x.id === S.S7.id && x.why === '缴费未齐'), JSON.stringify(r.j));
   for (const it of ['报名费', '住宿费', '书费', '学费']) await admin.call('POST', '/api/fees/set', { student_id: S.S7.id, item: it, amount: 100, paid: true });
@@ -340,7 +340,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   // 女生满床：S4 已在 T201，S10 补满，S11 无床可分
   r = await admin.call('POST', '/api/dorm/assign', { student_id: S.S10.id, dorm_id: dF1.id, override_fee: true, override_reason: '测试特批' });
   ok('分配 S10→T201(满)', r.status === 200);
-  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S11.idcard, phone: '13911000001' });
+  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S11.idcard, phone: '13911000001', override_fee: true, override_reason: '测试前置放行' });
   for (const it of ['报名费', '住宿费', '书费', '学费']) await admin.call('POST', '/api/fees/set', { student_id: S.S11.id, item: it, amount: 100, paid: true });
   r = await admin.call('POST', '/api/dorm/auto', {});
   ok('女生无空床跳过', r.j.skipped.some(x => x.id === S.S11.id && /没有.*空.*床/.test(x.why)), JSON.stringify(r.j));
@@ -416,25 +416,27 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   // 学生模板也应是 xlsx
   r = await admin.call('GET', '/api/students/template');
   ok('学生模板 xlsx 下载', r.status === 200 && r.buf.slice(0, 2).toString() === 'PK' && r.disp.includes('.xlsx'), r.status + r.disp);
-  { // 正确性：模板示例行本身必须能通过导入（原来示例身份证校验码就是错的，照抄必报错）
+  { // 正确性：模板示例行本身必须能通过导入（v5.0 模板含住宿+走读 2 条示例行）
     const rr2 = await admin.call('POST', '/api/students/import', { filename: 'tpl.xlsx', b64: r.buf.toString('base64') });
-    ok('模板示例行可直接导入(校验码正确)', rr2.status === 200 && rr2.j.ok === 1 && rr2.j.errors.length === 0, JSON.stringify(rr2.j));
+    ok('模板示例行可直接导入(校验码正确)', rr2.status === 200 && rr2.j.ok === 2 && rr2.j.errors.length === 0, JSON.stringify(rr2.j));
   }
   // 单个新增：无岗位→待激活
   r = await admin.call('POST', '/api/users/add', { name: '赵员工', phone: '13600001234' });
-  ok('新增员工(待激活)', r.status === 200 && r.j.username === '13600001234' && r.j.initpass === '001234', JSON.stringify(r.j));
+  ok('新增员工(待激活)', r.status === 200 && r.j.username === '13600001234' && typeof r.j.initpass === 'string' && r.j.initpass.length >= 12 && r.j.initpass !== '001234', JSON.stringify(r.j));
   r = await admin.call('POST', '/api/users/add', { name: '赵员工', phone: '13600001234' });
   ok('重复手机号 409', r.status === 409);
   r = await admin.call('POST', '/api/users/add', { name: '钱员工', phone: '12345' });
   ok('手机号格式 400', r.status === 400);
   r = await admin.call('POST', '/api/users/add', { name: '孙假员工', phone: '13600005678', position_id: 1 });
   ok('加成校长岗位 400', r.status === 400, JSON.stringify(r.j));
-  // 带岗位新增→直接激活→手机号+后6位登录→强制改密
+  // 带岗位新增→直接激活→随机强初始密码登录→强制改密
   r = await admin.call('POST', '/api/users/add', { name: '周前台', phone: '13500009999', position_id: tmpPos.id });
-  ok('新增员工(带岗位激活)', r.status === 200);
+  ok('新增员工(带岗位激活)', r.status === 200 && typeof r.j.initpass === 'string' && r.j.initpass.length >= 12);
   const zc = client();
-  r = await zc.call('POST', '/api/login', { username: '13500009999', password: '009999' });
-  ok('手机号+后6位登录', r.status === 200 && r.j.user.must_change === true, JSON.stringify(r.j).slice(0, 120));
+  const zcWeak = await zc.call('POST', '/api/login', { username: '13500009999', password: '009999' });
+  ok('弱口令(手机号后6位)无法登录', zcWeak.status === 401, zcWeak.status);
+  r = await zc.call('POST', '/api/login', { username: '13500009999', password: r.j.initpass });
+  ok('随机强初始密码登录', r.status === 200 && r.j.user.must_change === true, JSON.stringify(r.j).slice(0, 120));
   // 批量导入（真 xlsx 往返）：2 正常（1 带岗位）+1 重复+1 坏手机号+1 岗位不存在
   const { makeXlsx } = require(path.join(ROOT, 'lib', 'xlsxmini'));
   const uimp = makeXlsx([
@@ -450,7 +452,10 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('批量导入激活=1', r.j.activated === 1, JSON.stringify(r.j));
   ok('批量导入错误行 4/5(重复/坏号)', JSON.stringify(r.j.errors.map(e => e.row)) === '[4,5]', JSON.stringify(r.j.errors));
   ok('批量导入提示行 6(岗位不存在入待激活)', JSON.stringify((r.j.warnings || []).map(e => e.row)) === '[6]', JSON.stringify(r.j.warnings));
-  r = await client().call('POST', '/api/login', { username: '13400001111', password: '001111' });
+  const impPw1 = (r.j.passwords || []).find(x => x.username === '13400001111');
+  const rImpWeak = await client().call('POST', '/api/login', { username: '13400001111', password: '001111' });
+  ok('批量导入弱口令(后6位)无法登录', rImpWeak.status === 401, rImpWeak.status);
+  r = await client().call('POST', '/api/login', { username: '13400001111', password: impPw1 ? impPw1.initpass : '' });
   ok('批量导入账号可登录', r.status === 200 && r.j.user.must_change === true);
   // 激活/改岗到系统岗位被拒
   const uu2 = (await admin.call('GET', '/api/users')).j.users.find(u => u.username === '13400002222');
@@ -467,7 +472,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   r = await admin.call('POST', '/api/att/tap', { idcard: 'bad-id' });
   ok('非法身份证打卡 400', r.status === 400);
   // 照片流（S6：尚未报到，已导入状态）
-  r = await admin.call('POST', '/api/checkin/confirm', { idcard: S.S6.idcard, phone: '13900000006', photo_b64: TINY_JPEG_B64 });
+  r = await admin.call('POST', '/api/checkin/confirm', { idcard: S.S6.idcard, phone: '13900000006', photo_b64: TINY_JPEG_B64, override_fee: true, override_reason: '测试前置放行' });
   ok('报到+拍照', r.status === 200);
   r = await admin.call('POST', '/api/att/tap', { idcard: S.S6.idcard });
   ok('打卡带照片核验', r.j.known === true && r.j.has_photo === true, JSON.stringify(r.j).slice(0, 120));
@@ -475,7 +480,7 @@ function stopServer() { return new Promise(r => { if (!srv) return r(); srv.on('
   ok('重复打卡提示', r.j.duplicate === true);
   r = await admin.call('GET', '/api/photo?sid=' + S.S6.id);
   ok('照片读取 JPEG', r.status === 200 && /image\/jpeg/.test(r.ct) && r.buf.length > 0);
-  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S8.idcard, phone: '13980000008', photo_b64: TINY_JPEG_B64 }); // S8 二班补照片
+  await admin.call('POST', '/api/checkin/confirm', { idcard: S.S8.idcard, phone: '13980000008', photo_b64: TINY_JPEG_B64, override_fee: true, override_reason: '测试前置放行' }); // S8 二班补照片
   r = await sct.call('GET', '/api/photo?sid=' + S.S8.id);
   ok('范围外学生照片 403(照片范围审查)', r.status === 403, r.status);
   r = await admin.call('GET', '/api/photo?sid=' + S.S8.id);

@@ -70,7 +70,7 @@ function jar(base = BASE) {
 function startServer(port, dataDir) {
   const srv = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
-    env: { ...process.env, LENEN_PORT: String(port), LENEN_DATA: dataDir },
+    env: { ...process.env, LENEN_PORT: String(port), LENEN_DATA: dataDir, LENEN_ALLOW_LOCAL_WEBHOOK: '1' },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
@@ -204,10 +204,10 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidTD = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达教务').id;
-    await adm.call('POST', '/api/users/add', { name: '通达老师', phone: '13800003001', position_id: pidTD });
+    const pwTD = (await adm.call('POST', '/api/users/add', { name: '通达老师', phone: '13800003001', position_id: pidTD })).j.initpass;
     const uTD = jar();
-    await uTD.call('POST', '/api/login', { username: '13800003001', password: '003001' });
-    await uTD.call('POST', '/api/my/password', { old: '003001', new: 'TdPassV42!' });
+    await uTD.call('POST', '/api/login', { username: '13800003001', password: pwTD });
+    await uTD.call('POST', '/api/my/password', { old: pwTD, new: 'TdPassV42!' });
 
     // ================= 2. 教室 CRUD、画笔编排与缩容/占位保护 =================
     console.log('2. 教室 CRUD 与画笔编排');
