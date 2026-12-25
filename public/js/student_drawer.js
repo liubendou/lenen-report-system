@@ -391,9 +391,11 @@ export async function openStudentDrawer(studentId, opts = {}) {
     const cTypeF = bindField('course_type', '课型', s.course_type || '', { placeholder: '课型' });
     const ethF = bindField('ethnicity', '民族', s.ethnicity || '', { placeholder: '民族' });
     const schF = bindField('school', '学校', s.school || '', { placeholder: '学校' });
+    const srcClsF = bindField('source_class', '班级（生源学校）', s.source_class || '', { placeholder: '如 23级护理1班' });
     const origMajF = bindField('orig_major', '原专业', s.orig_major || '', { placeholder: '原专业' });
     const grdF = bindField('grade', '年级', s.grade || '', { placeholder: '年级' });
     const majF = bindField('major', '报考专业', s.major || '', { placeholder: '报考专业' });
+    const recDirF = bindField('recruit_director', '招生主管', s.recruit_director || '', { placeholder: '招生主管姓名' });
     const c2pF = bindField('contact2_phone', '第二联系人电话', s.contact2_phone || '', { placeholder: '第二联系人电话', className: 'input num' });
     const lodgingF = bindField('lodging', '是否住宿', s.lodging || '', {
       placeholder: '请选择住宿 / 走读',
@@ -472,8 +474,9 @@ export async function openStudentDrawer(studentId, opts = {}) {
           cTypeF && cTypeF.node
         ),
         pairRow(ethF && ethF.node, schF && schF.node),
-        pairRow(origMajF && origMajF.node, grdF && grdF.node),
-        pairRow(majF && majF.node, lodgingF && lodgingF.node),
+        pairRow(srcClsF && srcClsF.node, origMajF && origMajF.node),
+        pairRow(grdF && grdF.node, majF && majF.node),
+        pairRow(recDirF && recDirF.node, lodgingF && lodgingF.node),
         pairRow(
           roomTypeF && roomTypeF.node,
           lodgingFeeInp ? el('div', { class: 'field' }, el('label', {}, '住宿费应收（元）'), lodgingFeeInp) : null
@@ -531,8 +534,10 @@ export async function openStudentDrawer(studentId, opts = {}) {
               course_type: cTypeF ? cTypeF.ctrl.value.trim() : (s.course_type || ''),
               ethnicity: ethF ? ethF.ctrl.value.trim() : (s.ethnicity || ''),
               school: schF ? schF.ctrl.value.trim() : (s.school || ''),
+              source_class: srcClsF ? srcClsF.ctrl.value.trim() : (s.source_class || ''),
               orig_major: origMajF ? origMajF.ctrl.value.trim() : (s.orig_major || ''),
               grade: grdF ? grdF.ctrl.value.trim() : (s.grade || ''),
+              recruit_director: recDirF ? recDirF.ctrl.value.trim() : (s.recruit_director || ''),
               receipts: {
                 deposit_receipt: rcDep.checked,
                 dorm_receipt: rcDorm.checked,
@@ -634,8 +639,10 @@ export async function openStudentDrawer(studentId, opts = {}) {
                 !isFieldClosed('phone') ? el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')) : null,
                 el('div', {}, el('div', { class: 'muted' }, '报到号 / 课型'), el('div', { class: 'num' }, `${s.report_no || '—'} · ${s.course_type || '—'}`)),
                 el('div', {}, el('div', { class: 'muted' }, '民族 / 学校 / 年级'), el('div', {}, `${s.ethnicity || '—'} · ${s.school || '—'} · ${s.grade || '—'}`)),
+                !isFieldClosed('source_class') ? el('div', {}, el('div', { class: 'muted' }, '班级（生源学校）'), el('div', {}, s.source_class || '—')) : null,
                 !isFieldClosed('orig_major') ? el('div', {}, el('div', { class: 'muted' }, '原专业'), el('div', {}, s.orig_major || '—')) : null,
                 !isFieldClosed('major') ? el('div', {}, el('div', { class: 'muted' }, '报考专业'), el('div', {}, s.major || '—')) : null,
+                !isFieldClosed('recruit_director') ? el('div', {}, el('div', { class: 'muted' }, '招生主管'), el('div', {}, s.recruit_director || '—')) : null,
                 !isFieldClosed('lodging') ? el('div', {}, el('div', { class: 'muted' }, '是否住宿'),
                   s.lodging === '走读'
                     ? el('span', { class: 'badge-walkin' }, '走读')

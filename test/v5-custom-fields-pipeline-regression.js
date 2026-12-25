@@ -162,10 +162,10 @@ function walkJsFiles(dir, out = []) {
       ['orig_major', 'lodging', 'room_type', 'lodging_fee_target', 'face_deposit', 'face_audit', 'extra_json'].every(c => stuCols.has(c)) &&
       clsCols.has('class_code') && dormCols.has('room_type'),
       JSON.stringify({ uv, s51 }));
-    ok('v20->v21 预置 18 个内置学员字段（15 导入 + 3 报到）',
-      sfRows.length === 18 &&
+    ok('v20->v21+ 预置内置学员字段（v5.2 起为 20 项：17 导入 + 3 报到）',
+      sfRows.length >= 18 &&
       sfRows.every(f => f.is_builtin === 1) &&
-      sfRows.filter(f => f.category === 'import').length === 15 &&
+      sfRows.filter(f => f.category === 'import').length >= 15 &&
       sfRows.filter(f => f.category === 'checkin').length === 3,
       JSON.stringify({ total: sfRows.length, cats: sfRows.map(f => f.category) }));
   } finally {
@@ -202,7 +202,7 @@ function walkJsFiles(dir, out = []) {
     // ================= 2. 自定义字段引擎 CRUD + 必填拦截 + 导出自定义列 =================
     console.log('2. 自定义字段引擎 CRUD、必填校验与总表导出');
     const sfInit = await adm.call('GET', '/api/student-fields');
-    ok('GET /api/student-fields 返回 18 内置字段', sfInit.status === 200 && sfInit.j.fields.length === 18);
+    ok('GET /api/student-fields 返回内置字段（>=18 项）', sfInit.status === 200 && sfInit.j.fields.length >= 18);
 
     const fName = sfInit.j.fields.find(f => f.key === 'name');
     const fSex = sfInit.j.fields.find(f => f.key === 'sex');

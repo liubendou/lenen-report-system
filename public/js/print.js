@@ -621,22 +621,46 @@ export function printDepartureReceipt(detail) {
   triggerPrint(sheet, 'a4', 'portrait');
 }
 
-// 5. 横向 A4 教室座位表（支持学生视角 / 老师讲台镜像视角 + 学校指定列 + 坏座/墙体无座双态）
-export function printClassroomSeatChart(classroom, seats, perspective = 'student', colSchools = null) {
-  const room = classroom || {};
-  const list = Array.isArray(seats) ? seats : [];
-  const rowsCount = Math.max(Number(room.rows) || 0, ...list.map(x => Number(x.r) || 0), 1);
-  const colsCount = Math.max(Number(room.cols) || 0, ...list.map(x => Number(x.c) || 0), 1);
-  const isTeacher = perspective === 'teacher';
+// 5. 横向 A4 教室座位表（支持多分区表头 A/B/C区 + 过道窄灰条 + 连续逻辑列号 + 不可用座标注 + 附按排座位名单对照表）
+export function printClassroomSeatChart(classroom, seats, perspective = 'student', colSchoolsOrOpts = null, colMetaArg = null) {
+  // 兼容：既支持位置参数 (room, seats, perspective, colSchools, colMeta)，也支持传完整 layout 对象或 options 对象
+  let room = classroom || {};
+  let list = Array.isArray(seats) ? seats : [];
+  let persp = perspective || 'student';
+  let colSchools = null;
+  let rawColMeta = Array.isArray(colMetaArg) ? colMetaArg : null;
+  let explicitZones = null;
 
-  const resolveColSchool = (c) => {
-    if (colSchools && colSchools[c]) return colSchools[c];
-    if (Array.isArray(room.zones)) {
-      const hit = room.zones.find(z => z && Array.isArray(z.cols) && z.cols.map(Number).includes(Number(c)));
-      if (hit) return { name: hit.name, school: hit.school || hit.name, color: hit.color || 'teal' };
-    }
-    return null;
-  };
+  if (room && typeof room === 'object' && (room.classroom || room.room) && !Array.isArray(seats)) {
+    const lay = room;
+    room = lay.classroom || lay.room || {};
+    list = Array.isArray(lay.seats) ? lay.seats : [];
+    persp = lay.perspective || (typeof seats === 'string' ? seats : 'student');
+    colSchools = lay.col_schools || lay.colSchools || null;
+    rawColMeta = Array.isArray(lay.col_meta) ? lay.col_meta : (Array.isArray(lay.colMeta) ? lay.colMeta : rawColMeta);
+    explicitZones = Array.isArray(lay.zones) ? lay.zones : null;
+  } else if (colSchoolsOrOpts && typeof colSchoolsOrOpts === 'object' && (
+    Array.isArray(colSchoolsOrOpts.col_meta) || Array.isArray(colSchoolsOrOpts.colMeta) ||
+    colSchoolsOrOpts.col_schools || colSchoolsOrOpts.colSchools || Array.isArray(colSchoolsOrOpts.zones)
+  )) {
+    colSchools = colSchoolsOrOpts.col_schools || colSchoolsOrOpts.colSchools || null;
+    rawColMeta = Array.isArray(colSchoolsOrOpts.col_meta) ? colSchoolsOrOpts.col_meta : (Array.isArray(colSchoolsOrOpts.colMeta) ? colSchoolsOrOpts.colMeta : rawColMeta);
+    explicitZones = Array.isArray(colSchoolsOrOpts.zones) ? colSchoolsOrOpts.zones : null;
+    if (colSchoolsOrOpts.perspective) persp = colSchoolsOrOpts.perspective;
+  } else {
+    colSchools = colSchoolsOrOpts || null;
+  }
+
+  if (!rawColMeta && Array.isArray(room.col_meta)) rawColMeta = room.col_meta;
+  const zones = explicitZones || (Array.isArray(room.zones) ? room.zones : []);
+  const rowsCount = Math.max(Number(room.rows) || 0, ...list.map(x => Number(x.r) || 0), 1);
+  const colsCount = Math.max(
+    Number(room.cols) || 0,
+    ...list.map(x => Number(x.c) || 0),
+    ...(rawColMeta || []).map(x => Number(x.c) || 0),
+    1
+  );
+  const isTeacher = persp === 'teacher';
 
   const seatMap = new Map();
   let usableCount = 0;
@@ -660,6 +684,66 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
     }
   }
 
+  // 构建/补全每列元数据（连续逻辑列号 1..N 跳过过道列）
+  const colMetaMap = new Map();
+  if (Array.isArray(rawColMeta) && rawColMeta.length) {
+    for (const cm of rawColMeta) {
+      if (cm && Number(cm.c) > 0) colMetaMap.set(Number(cm.c), cm);
+    }
+  }
+  if (colMetaMap.size < colsCount) {
+    const colZoneMap = new Map();
+    const colZoneIdxMap = new Map();
+    for (const z of zones) {
+      if (!z || !Array.isArray(z.cols)) continue;
+      z.cols.forEach((col, idx) => {
+        colZoneMap.set(Number(col), z.name || '');
+        colZoneIdxMap.set(Number(col), idx + 1);
+      });
+    }
+    let dispCol = 0;
+    for (let c = 1; c <= colsCount; c++) {
+      if (colMetaMap.has(c)) {
+        const existing = colMetaMap.get(c);
+        if (!existing.is_aisle && Number(existing.display_col) > dispCol) dispCol = Number(existing.display_col);
+        continue;
+      }
+      const colSeats = [];
+      for (let r = 1; r <= rowsCount; r++) {
+        const st = seatMap.get(`${r}-${c}`);
+        if (st) colSeats.push(st);
+      }
+      const isAisle = colSeats.length > 0 && colSeats.every(st => st.status === 'aisle');
+      if (isAisle) {
+        colMetaMap.set(c, { c, is_aisle: true, zone_name: '', display_col: 0, zone_col_index: 0, label: '过道' });
+      } else {
+        dispCol += 1;
+        let zName = colZoneMap.get(c) || '';
+        if (!zName) {
+          const zs = [...new Set(colSeats.filter(st => st.status === 'seat' && st.zone).map(st => st.zone))];
+          if (zs.length === 1) zName = zs[0];
+        }
+        colMetaMap.set(c, {
+          c,
+          is_aisle: false,
+          zone_name: zName,
+          display_col: dispCol,
+          zone_col_index: colZoneIdxMap.get(c) || 0,
+          label: zName ? `${zName}${dispCol}列` : `${dispCol}列`,
+        });
+      }
+    }
+  }
+
+  const getColMeta = (c) => colMetaMap.get(Number(c)) || { c: Number(c), is_aisle: false, zone_name: '', display_col: Number(c), zone_col_index: 0, label: `${c}列` };
+
+  const resolveColSchool = (c) => {
+    if (colSchools && (colSchools[c] || colSchools[String(c)])) return colSchools[c] || colSchools[String(c)];
+    const hit = zones.find(z => z && Array.isArray(z.cols) && z.cols.map(Number).includes(Number(c)));
+    if (hit && hit.school) return { name: hit.name, school: hit.school, color: hit.color || 'teal' };
+    return null;
+  };
+
   const rowNums = [];
   for (let r = 1; r <= rowsCount; r++) rowNums.push(r);
   if (isTeacher) rowNums.reverse();
@@ -668,83 +752,218 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
   for (let c = 1; c <= colsCount; c++) colNums.push(c);
   if (isTeacher) colNums.reverse();
 
+  const hasZoneBand = colNums.some(c => {
+    const cm = getColMeta(c);
+    return Boolean(cm.zone_name || cm.is_aisle);
+  });
+
+  // 合并相邻同分区/过道形成顶部区间带
+  const zoneRuns = [];
+  for (const c of colNums) {
+    const cm = getColMeta(c);
+    const kind = cm.is_aisle ? 'aisle' : 'zone';
+    const label = cm.is_aisle ? '过道' : (cm.zone_name || '座位区');
+    const prev = zoneRuns[zoneRuns.length - 1];
+    if (prev && prev.kind === kind && prev.label === label) {
+      prev.span += 1;
+    } else {
+      zoneRuns.push({ kind, label, span: 1 });
+    }
+  }
+
   const cells = [];
+  const appendZoneBandRow = () => {
+    if (!hasZoneBand) return;
+    cells.push(el('div', {
+      class: 'pr-seat-cell pr-seat-col-head pr-seat-zone-head',
+      style: 'background:#e2e8f0;font-size:8px;font-weight:700;color:#334155;padding:3px 2px',
+    }, '分区'));
+    for (const run of zoneRuns) {
+      if (run.kind === 'aisle') {
+        cells.push(el('div', {
+          class: 'pr-seat-cell is-aisle pr-seat-zone-aisle',
+          style: `grid-column:span ${run.span};background:#e2e8f0;color:#64748b;font-size:7.5px;font-weight:600;padding:3px 1px;border:1px dashed #cbd5e1`,
+        }, '过道'));
+      } else {
+        cells.push(el('div', {
+          class: 'pr-seat-cell pr-seat-col-head pr-seat-zone-head pr-seat-zone-band',
+          style: `grid-column:span ${run.span};background:#eff6ff;color:#1e3a8a;font-size:9.5px;font-weight:800;padding:4px 2px;border:1.5px solid #93c5fd`,
+        }, run.label));
+      }
+    }
+  };
+
   const appendColHeaderRow = () => {
+    cells.push(el('div', {
+      class: 'pr-seat-cell pr-seat-col-head',
+      style: 'background:#f1f5f9;font-size:8px;font-weight:700;color:#334155;padding:3px 2px',
+    }, '排\\列'));
     for (const c of colNums) {
+      const cm = getColMeta(c);
       const colSeats = rowNums.map(r => seatMap.get(`${r}-${c}`));
-      const allAisle = colSeats.length > 0 && colSeats.every(st => !st || st.status === 'aisle');
+      const allAisle = cm.is_aisle || (colSeats.length > 0 && colSeats.every(st => !st || st.status === 'aisle'));
+      if (allAisle) {
+        cells.push(el('div', {
+          class: 'pr-seat-cell is-aisle pr-seat-col-head',
+          style: 'background:#e2e8f0;color:#64748b;font-size:7px;font-weight:600;padding:3px 1px;border:1px dashed #cbd5e1',
+        }, '过道'));
+        continue;
+      }
       const noUsable = colSeats.length > 0 && !colSeats.some(st => st && st.status === 'seat');
-      const cs = (!allAisle && !noUsable) ? resolveColSchool(c) : null;
-      const sch = cs ? (cs.school || cs.name || '') : '';
-      const subLbl = allAisle ? '过道' : (noUsable ? '无座' : (sch || '公共列'));
+      const cs = !noUsable ? resolveColSchool(c) : null;
+      const sch = cs && cs.school && cs.school !== cm.zone_name ? cs.school : '';
+      const dispCol = cm.display_col || c;
+      const subLbl = noUsable ? '无座' : sch;
       cells.push(el('div', {
         class: 'pr-seat-cell pr-seat-col-head',
-        style: 'background:#f1f5f9;font-size:8px;line-height:1.15;padding:3px 2px;font-weight:700;color:#0f172a',
+        style: 'background:#f1f5f9;font-size:8.5px;line-height:1.15;padding:3px 2px;font-weight:700;color:#0f172a',
       },
-        el('div', {}, `${c}列`),
-        el('div', { style: 'font-weight:500;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%' }, subLbl)
+        el('div', {}, `${dispCol}列`),
+        subLbl ? el('div', { style: 'font-size:7.5px;font-weight:500;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%' }, subLbl) : null
       ));
     }
   };
 
-  if (!isTeacher) appendColHeaderRow();
+  if (!isTeacher) {
+    appendZoneBandRow();
+    appendColHeaderRow();
+  }
 
   for (const r of rowNums) {
+    cells.push(el('div', {
+      class: 'pr-seat-cell pr-seat-col-head',
+      style: 'background:#f8fafc;font-size:8px;font-weight:700;color:#334155;padding:2px',
+    }, `${r}排`));
     for (const c of colNums) {
+      const cm = getColMeta(c);
       const st = seatMap.get(`${r}-${c}`);
-      if (!st || st.status === 'aisle') {
-        cells.push(el('div', { class: 'pr-seat-cell is-aisle' }));
+      if (cm.is_aisle || !st || st.status === 'aisle') {
+        cells.push(el('div', {
+          class: 'pr-seat-cell is-aisle',
+          style: cm.is_aisle ? 'background:#f1f5f9;border:1px dashed #cbd5e1;color:#94a3b8;font-size:7px' : '',
+        }, cm.is_aisle ? '│' : ''));
       } else if (st.status === 'broken') {
-        cells.push(el('div', { class: 'pr-seat-cell is-broken' },
-          el('strong', { style: 'font-size:9px;line-height:1.15' }, '坏座'),
-          st.note ? el('div', { style: 'font-size:7.5px;line-height:1.1' }, String(st.note).slice(0, 6)) : null
+        cells.push(el('div', {
+          class: 'pr-seat-cell is-broken',
+          style: 'background:repeating-linear-gradient(-45deg,#f8fafc,#f8fafc 4px,#e2e8f0 4px,#e2e8f0 8px);color:#64748b',
+        },
+          el('strong', { style: 'font-size:8px;line-height:1.15' }, '[不可用]'),
+          el('div', { style: 'font-size:7px;line-height:1.1' }, st.note ? String(st.note).slice(0, 6) : '坏座')
         ));
       } else if (st.status === 'wall') {
-        cells.push(el('div', { class: 'pr-seat-cell is-wall' },
-          el('strong', { style: 'font-size:9px;line-height:1.15' }, '墙体/无座'),
-          st.note ? el('div', { style: 'font-size:7.5px;line-height:1.1' }, String(st.note).slice(0, 6)) : null
+        cells.push(el('div', {
+          class: 'pr-seat-cell is-wall',
+          style: 'background:repeating-linear-gradient(-45deg,#e2e8f0,#e2e8f0 4px,#cbd5e1 4px,#cbd5e1 8px);color:#475569',
+        },
+          el('strong', { style: 'font-size:8px;line-height:1.15' }, '[不可用]'),
+          el('div', { style: 'font-size:7px;line-height:1.1' }, st.note ? String(st.note).slice(0, 6) : '无此座')
         ));
       } else if (st.status === 'disabled') {
-        cells.push(el('div', { class: 'pr-seat-cell is-disabled' }, st.note || '不可用'));
+        cells.push(el('div', {
+          class: 'pr-seat-cell is-disabled',
+          style: 'background:repeating-linear-gradient(-45deg,#f1f5f9,#f1f5f9 4px,#e2e8f0 4px,#e2e8f0 8px);color:#64748b',
+        },
+          el('strong', { style: 'font-size:8px;line-height:1.15' }, '[不可用]'),
+          st.note ? el('div', { style: 'font-size:7px;line-height:1.1' }, String(st.note).slice(0, 6)) : null
+        ));
       } else {
         const occ = st.occupant;
-        const occName = occ ? (occ.masked ? '已占' : (occ.name || '')) : (st.student_name || st.name || '');
+        const masked = Boolean(occ && occ.masked);
+        const occName = occ ? (masked ? '已占' : (occ.name || '')) : (st.student_name || st.name || '');
+        const occSchool = !masked ? ((occ && occ.school) || st.school || '') : '';
+        const occMajor = !masked ? ((occ && occ.major) || st.major || '') : '';
+        const subMeta = [occSchool, occMajor].filter(Boolean).join('/');
+        const dispNo = st.seat_no || `${r}-${cm.display_col || c}`;
         cells.push(el('div', { class: 'pr-seat-cell' },
-          el('div', { style: 'font-size:8.5px;color:#475569;line-height:1.15' },
-            `${st.seat_no || `${r}-${c}`}${st.zone ? ` · ${st.zone}` : ''}`
-          ),
-          el('strong', { style: 'font-size:10.5px;line-height:1.25' }, occName || '')
+          el('div', { style: 'font-size:7.5px;color:#475569;line-height:1.1' }, dispNo),
+          el('strong', { style: 'font-size:10px;line-height:1.2;color:#0f172a' }, occName || ''),
+          subMeta ? el('div', { style: 'font-size:7px;color:#475569;line-height:1.1;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, subMeta) : null
         ));
       }
     }
   }
 
-  if (isTeacher) appendColHeaderRow();
+  if (isTeacher) {
+    appendColHeaderRow();
+    appendZoneBandRow();
+  }
 
+  // 生成平面图下方按排/按列简明座位名单对照表（方便贴教室门口与讲台）
+  const occupiedRows = [];
+  for (let r = 1; r <= rowsCount; r++) {
+    for (let c = 1; c <= colsCount; c++) {
+      const st = seatMap.get(`${r}-${c}`);
+      if (!st || st.status !== 'seat') continue;
+      const occ = st.occupant;
+      const occName = occ ? (occ.masked ? '他班学员' : (occ.name || '')) : (st.student_name || st.name || '');
+      if (!occName) continue;
+      const cm = getColMeta(c);
+      const masked = Boolean(occ && occ.masked);
+      occupiedRows.push({
+        seat_no: st.seat_no || `${r}-${cm.display_col || c}`,
+        pos: `${cm.zone_name ? `${cm.zone_name} · ` : ''}${r}排${cm.display_col || c}列`,
+        name: occName,
+        report_no: !masked ? ((occ && occ.report_no) || st.report_no || '—') : '—',
+        school: !masked ? ((occ && occ.school) || st.school || '—') : '—',
+        major: !masked ? ((occ && occ.major) || st.major || '—') : '—',
+        class_name: !masked ? ((occ && occ.class_name) || st.class_name || '—') : '—',
+      });
+    }
+  }
+
+  const colTemplate = ['26px', ...colNums.map(c => (getColMeta(c).is_aisle ? '22px' : 'minmax(0,1fr)'))].join(' ');
   const metaParts = [
     room.campus || '',
     room.location || '',
     room.class_name ? `绑定班级：${room.class_name}` : '',
     `可用 ${usableCount} 座 · 已排 ${usedCount}`,
     brokenCount ? `坏座 ${brokenCount}` : '',
-    wallCount ? `墙体无座 ${wallCount}` : '',
-    disabledCount ? `旧禁用 ${disabledCount}` : '',
+    wallCount ? `无此座 ${wallCount}` : '',
+    disabledCount ? `不可用 ${disabledCount}` : '',
     isTeacher ? '视角：老师讲台视角（讲台在下）' : '视角：学生视角（讲台在上）',
   ].filter(Boolean);
 
   const stageNode = el('div', { class: 'pr-seat-stage' },
-    isTeacher ? '讲 台 / 黑 板（当前视角：老师站在讲台面向学生）' : '讲 台 / 黑 板（当前视角：面向讲台）'
+    isTeacher ? '【 讲 台 】（老师视角 · 面向学生）' : '【 讲 台 】（学生视角 · 面向讲台）'
   );
-  const gridNode = el('div', { class: 'pr-seat-grid', style: `--seat-cols:${colsCount}` }, ...cells);
+  const gridNode = el('div', {
+    class: 'pr-seat-grid',
+    style: `--seat-cols:${colsCount + 1};grid-template-columns:${colTemplate}`,
+  }, ...cells);
 
   const legendNode = el('div', {
     style: 'display:flex;gap:14px;flex-wrap:wrap;font-size:8.5px;color:#475569;margin-top:6px',
   },
-    el('span', {}, '□ 正常座（座号 + 姓名）'),
-    el('span', {}, '▨ 坏座（损坏不可用，修好可恢复）'),
-    el('span', {}, '■ 墙体/无座（无此座位，不计座号）'),
-    el('span', {}, '　 过道留白')
+    el('span', {}, '□ 正常座（座号 + 姓名 + 学校/专业）'),
+    el('span', {}, '▨ [不可用]（坏座 / 无此座，自动跳过）'),
+    el('span', {}, '┆ 过道（窄条灰底，逻辑列号跳过过道连续编号）')
   );
+
+  const rosterSection = occupiedRows.length ? el('div', { class: 'pr-seat-roster', style: 'margin-top:12px' },
+    el('div', { style: 'font-size:11px;font-weight:700;color:#0f172a;margin-bottom:4px' },
+      `座位名单对照表（共 ${occupiedRows.length} 人 · 按排从前到后）`
+    ),
+    el('table', { class: 'pr-tbl', style: 'font-size:9.5px' },
+      el('thead', {}, el('tr', {},
+        el('th', { style: 'width:10%' }, '座位号'),
+        el('th', { style: 'width:15%' }, '分区·排列'),
+        el('th', { style: 'width:12%' }, '姓名'),
+        el('th', { style: 'width:13%' }, '报到号'),
+        el('th', { style: 'width:22%' }, '生源学校'),
+        el('th', { style: 'width:16%' }, '报考专业'),
+        el('th', { style: 'width:12%' }, '班级')
+      )),
+      el('tbody', {}, ...occupiedRows.map(item => el('tr', {},
+        el('td', {}, item.seat_no),
+        el('td', {}, item.pos),
+        el('td', { style: 'font-weight:700' }, item.name),
+        el('td', {}, item.report_no),
+        el('td', {}, item.school),
+        el('td', {}, item.major),
+        el('td', {}, item.class_name)
+      )))
+    )
+  ) : null;
 
   const sheet = el('div', { class: 'pr-seat-sheet' },
     el('div', { class: 'pr-sheet-head' },
@@ -757,6 +976,7 @@ export function printClassroomSeatChart(classroom, seats, perspective = 'student
     isTeacher ? gridNode : stageNode,
     isTeacher ? stageNode : gridNode,
     legendNode,
+    rosterSection,
     room.note ? el('div', { class: 'pr-foot', style: 'margin-top:6px' }, `备注：${room.note}`) : null
   );
 
