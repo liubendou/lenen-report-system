@@ -165,8 +165,8 @@ function walkJsFiles(dir, out = []) {
     const oldTask = cdb.prepare('SELECT id, patrol_type, class_name, location FROM patrol_tasks WHERE id=7').get();
     const oldDep = cdb.prepare('SELECT student_id, deduct_hygiene, refund FROM departures WHERE student_id=99').get();
     cdb.close();
-    ok('v21->v22 user_version===22、新列与联合索引全在位且老记录默认回填无损',
-      uv === 22 &&
+    ok('v21->v22+ user_version>=22、新列与联合索引全在位且老记录默认回填无损',
+      uv >= 22 &&
       ptCols.has('patrol_type') && ptCols.has('class_name') &&
       plCols.has('patrol_type') && plCols.has('class_name') &&
       depCols.has('deduct_hygiene') &&
@@ -184,8 +184,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.1.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.1.0 与 169 条路由',
-      proc.getStdout().includes('路由 169 条') && proc.getStdout().includes('5.1.0'),
+    ok('服务启动日志确认版本 5.2.0 与 170 条路由',
+      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.2.0'),
       proc.getStdout().trim());
 
     const adm = jar();

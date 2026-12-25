@@ -7,8 +7,9 @@ import {
 } from '../api.js';
 import {
   el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, askConfirm, toast,
-  STUDENT_STATUSES, fillSelect, quickPillsBar, classCombo, idcardStatusHint, runAction,
+  STUDENT_STATUSES, fillSelect, quickPillsBar, classCombo, idcardStatusHint, runAction, matchKw,
 } from '../ui.js';
+import { icon } from '../icons.js';
 import { densityButton } from '../table.js';
 
 const PAGE_SIZE = 50;
@@ -74,7 +75,7 @@ export async function students(m) {
     type: 'search',
     value: hp.get('q') || '',
     class: 'input input-sm filter-kw',
-    placeholder: '支持空格多词：姓名 / 报到号 / 校园卡号 / 院校 / 原专业 / 房型 / 手机 / 身份证 / 校区 / 班级…',
+    placeholder: '支持空格多词：姓名 / 报到号 / 校园卡号 / 院校 / 生源班 / 原专业 / 招生主管 / 房型 / 手机 / 校区 / 班级…',
     'aria-label': '搜索学生',
   });
   const assignSchoolInp = el('input', {
@@ -134,6 +135,7 @@ export async function students(m) {
 
   const viewTabsHost = el('div', { class: 'stu-view-tabs', role: 'tablist', 'aria-label': '学员管理工作流视图' });
   const assignBarHost = el('div');
+  const assignTreePanel = el('section', { class: 'stack-sm', hidden: true });
   const rosterPanel = el('section', { class: 'panel' });
   const reportNoPanel = el('section', { class: 'report-no-panel', hidden: true });
   const qpHost = el('div');
@@ -239,6 +241,10 @@ export async function students(m) {
         render: (s) => el('td', { class: 'nowrap' }, s.school || el('span', { class: 'muted' }, '—')),
       },
       {
+        key: 'source_class', label: '班级（生源学校）',
+        render: (s) => el('td', { class: 'nowrap' }, s.source_class || el('span', { class: 'muted' }, '—')),
+      },
+      {
         key: 'orig_major', label: '原专业',
         render: (s) => el('td', { class: 'nowrap' }, s.orig_major || el('span', { class: 'muted' }, '—')),
       },
@@ -249,6 +255,10 @@ export async function students(m) {
       {
         key: 'major', label: '报考专业',
         render: (s) => el('td', { class: 'nowrap' }, s.major || el('span', { class: 'muted' }, '—')),
+      },
+      {
+        key: 'recruit_director', label: '招生主管',
+        render: (s) => el('td', { class: 'nowrap' }, s.recruit_director || el('span', { class: 'muted' }, '—')),
       },
       {
         key: 'course_type', label: '课型',
@@ -778,9 +788,11 @@ export async function students(m) {
     const cTypeF = bindField('course_type', '课型', { placeholder: '如全程班 / 冲刺班' });
     const ethF = bindField('ethnicity', '民族', { placeholder: '如汉族' });
     const schF = bindField('school', '学校', { placeholder: '就读院校' });
+    const srcClsF = bindField('source_class', '班级（生源学校）', { placeholder: '如 23级护理1班' });
     const origMajF = bindField('orig_major', '原专业', { placeholder: '专科/本科原专业' });
     const grdF = bindField('grade', '年级', { placeholder: '如 2026 届' });
     const majF = bindField('major', '报考专业', { placeholder: '报考专业' });
+    const recDirF = bindField('recruit_director', '招生主管', { placeholder: '招生主管姓名' });
     const c2pF = bindField('contact2_phone', '第二联系人电话', { placeholder: '备用联系电话', className: 'input num' });
     const lodgingF = bindField('lodging', '是否住宿', { placeholder: '请选择住宿 / 走读', defaultOpts: DEFAULT_LODGING_OPTS });
     const roomTypeF = bindField('room_type', '意向房型', { placeholder: '请选择意向房型', defaultOpts: DEFAULT_ROOM_TYPES });
@@ -851,8 +863,9 @@ export async function students(m) {
           cTypeF && cTypeF.node
         ),
         pairRow(ethF && ethF.node, schF && schF.node),
-        pairRow(origMajF && origMajF.node, grdF && grdF.node),
-        pairRow(majF && majF.node, lodgingF && lodgingF.node),
+        pairRow(srcClsF && srcClsF.node, origMajF && origMajF.node),
+        pairRow(grdF && grdF.node, majF && majF.node),
+        pairRow(recDirF && recDirF.node, lodgingF && lodgingF.node),
         pairRow(
           roomTypeF && roomTypeF.node,
           lodgingFeeInp ? el('div', { class: 'field' }, fieldLabel('住宿费应收（元）', false), lodgingFeeInp) : null
@@ -911,8 +924,10 @@ export async function students(m) {
               course_type: cTypeF ? cTypeF.ctrl.value.trim() : '',
               ethnicity: ethF ? ethF.ctrl.value.trim() : '',
               school: schF ? schF.ctrl.value.trim() : '',
+              source_class: srcClsF ? srcClsF.ctrl.value.trim() : '',
               orig_major: origMajF ? origMajF.ctrl.value.trim() : '',
               grade: grdF ? grdF.ctrl.value.trim() : '',
+              recruit_director: recDirF ? recDirF.ctrl.value.trim() : '',
               contact2_name: c2nInp.value.trim(),
               contact2_phone: c2pF ? c2pF.ctrl.value.trim() : '',
               major: majF ? majF.ctrl.value.trim() : '',
@@ -1003,17 +1018,524 @@ export async function students(m) {
     return qs;
   }
 
-  // 快捷分校区 / 分班级顶部栏（.stu-assign-bar）
+  // 快捷分校区 / 分班级：四级树形钻取全选工作台（默认）+ 平铺列表切换
+  let assignDisplayMode = 'tree'; // 'tree' | 'list'
   let assignTargetCampus = '';
   let assignTargetClass = '';
+  let assignTreeScope = 'unassigned'; // 'unassigned' | 'assigned' | 'all'
+  let assignLv2Dim = 'room_type'; // 'room_type' | 'major'
+  let assignTreeCampusFilter = hp.get('campus') && hp.get('campus') !== '__none__' ? hp.get('campus') : '';
+  let assignTreeAllRows = [];
+  let assignTreeSeq = 0;
+  const treeSelected = new Set();
+  const treeExpanded = new Set();
+  const treeLv4Toggled = new Map(); // key -> boolean override
+
+  const treeKwInp = el('input', {
+    type: 'search',
+    class: 'input input-sm',
+    style: 'width:210px',
+    placeholder: '筛选学校 / 房型 / 招生主管 / 生源班 / 姓名…',
+    'aria-label': '树形视图关键词筛选',
+  });
+  let treeKwTimer = null;
+  treeKwInp.addEventListener('input', () => {
+    clearTimeout(treeKwTimer);
+    treeKwTimer = setTimeout(() => renderAssignTree(), 140);
+  });
+
+  async function batchAssignChunked(ids, extraPayload) {
+    const uniq = [...new Set(ids.map(Number).filter(Boolean))];
+    let totalUpdated = 0;
+    for (let i = 0; i < uniq.length; i += 500) {
+      const chunk = uniq.slice(i, i + 500);
+      const res = await api('/api/students/batch-assign', { ids: chunk, ...extraPayload });
+      totalUpdated += Number(res && res.updated) || 0;
+    }
+    return { ok: true, updated: totalUpdated };
+  }
+
+  function formatRoomTierLabel(s) {
+    if (String(s.lodging || '').trim() === '走读') return '走读（不住宿）';
+    const feeNum = Number(s.lodging_fee_target) || 0;
+    const rt = String(s.room_type || '').trim();
+    if (feeNum > 0 && rt) return `${feeNum}元房型（${rt}）`;
+    if (feeNum > 0) return `${feeNum}元房型`;
+    if (rt) return rt;
+    return '未指定房型';
+  }
+
+  function getLv2Label(s) {
+    if (assignLv2Dim === 'major') return String(s.major || '').trim() || '未填报考专业';
+    return formatRoomTierLabel(s);
+  }
+
+  function sortTreeGroups(entries, fallbackPrefix = '未') {
+    return entries.sort((a, b) => {
+      const aEmpty = a[0].startsWith(fallbackPrefix);
+      const bEmpty = b[0].startsWith(fallbackPrefix);
+      if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+      if (b[1].ids.length !== a[1].ids.length) return b[1].ids.length - a[1].ids.length;
+      return a[0].localeCompare(b[0], 'zh-CN');
+    });
+  }
+
+  function isAssignTreeActive() {
+    return (activeView === 'assign_campus' || activeView === 'assign_class') && assignDisplayMode === 'tree';
+  }
+
+  function getAssignTreeScopedRows() {
+    const isCampusView = activeView === 'assign_campus';
+    const activeRows = assignTreeAllRows.filter(s => s.status !== '已离校');
+    const campusFiltered = (!isCampusView && assignTreeCampusFilter)
+      ? activeRows.filter(s => String(s.campus || '').trim() === assignTreeCampusFilter)
+      : activeRows;
+    const unassignedCnt = campusFiltered.filter(s => !(isCampusView ? String(s.campus || '').trim() : String(s.class_name || '').trim())).length;
+    const assignedCnt = campusFiltered.length - unassignedCnt;
+    const allCnt = campusFiltered.length;
+
+    let scoped = campusFiltered;
+    if (assignTreeScope === 'unassigned') {
+      scoped = campusFiltered.filter(s => !(isCampusView ? String(s.campus || '').trim() : String(s.class_name || '').trim()));
+    } else if (assignTreeScope === 'assigned') {
+      scoped = campusFiltered.filter(s => Boolean(isCampusView ? String(s.campus || '').trim() : String(s.class_name || '').trim()));
+    }
+    const kw = treeKwInp.value.trim();
+    if (kw) {
+      scoped = scoped.filter(s => matchKw(
+        kw,
+        s.school, formatRoomTierLabel(s), s.room_type, s.lodging,
+        s.major, s.orig_major, s.recruit_director, s.source_class,
+        s.name, s.phone, s.report_no, s.campus, s.class_name
+      ));
+    }
+    return { scoped, unassignedCnt, assignedCnt, allCnt };
+  }
+
+  function buildAssignTreeData(rows) {
+    const lv1Map = new Map();
+    for (const s of rows) {
+      const k1 = String(s.school || '').trim() || '未填生源学校';
+      const k2 = getLv2Label(s);
+      const k3 = String(s.recruit_director || '').trim() || '未填招生主管';
+      const k4 = String(s.source_class || '').trim() || '未填生源校班级';
+
+      if (!lv1Map.has(k1)) lv1Map.set(k1, { ids: [], children: new Map() });
+      const n1 = lv1Map.get(k1);
+      n1.ids.push(s.id);
+
+      if (!n1.children.has(k2)) n1.children.set(k2, { ids: [], children: new Map() });
+      const n2 = n1.children.get(k2);
+      n2.ids.push(s.id);
+
+      if (!n2.children.has(k3)) n2.children.set(k3, { ids: [], children: new Map() });
+      const n3 = n2.children.get(k3);
+      n3.ids.push(s.id);
+
+      if (!n3.children.has(k4)) n3.children.set(k4, { ids: [], students: [] });
+      const n4 = n3.children.get(k4);
+      n4.ids.push(s.id);
+      n4.students.push(s);
+    }
+    return lv1Map;
+  }
+
+  function renderAssignTree() {
+    if (!isAssignTreeActive()) return;
+    const isCampusView = activeView === 'assign_campus';
+    const { scoped, unassignedCnt, assignedCnt, allCnt } = getAssignTreeScopedRows();
+    const visibleIdSet = new Set(scoped.map(s => s.id));
+    for (const id of [...treeSelected]) {
+      if (!visibleIdSet.has(id)) treeSelected.delete(id);
+    }
+
+    const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name), ...cachedClassItems.map(x => x.campus_name).filter(Boolean)])]
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const classChoices = cachedClassItems.length
+      ? cachedClassItems.filter(cl => !assignTreeCampusFilter || !cl.campus_name || cl.campus_name === assignTreeCampusFilter)
+      : cachedClasses.map(name => ({ name, campus_name: '' }));
+    const extraClsNames = cachedClasses.filter(n => !classChoices.some(x => x.name === n)).map(name => ({ name, campus_name: '' }));
+    const allClsChoices = [...classChoices, ...extraClsNames];
+
+    const lv1Map = buildAssignTreeData(scoped);
+
+    const expandAllTree = () => {
+      for (const [k1, n1] of lv1Map) {
+        const p1 = `1|${k1}`;
+        treeExpanded.add(p1);
+        for (const [k2, n2] of n1.children) {
+          const p2 = `${p1}|2|${k2}`;
+          treeExpanded.add(p2);
+          for (const [k3, n3] of n2.children) {
+            const p3 = `${p2}|3|${k3}`;
+            treeExpanded.add(p3);
+            for (const [k4] of n3.children) {
+              treeLv4Toggled.set(`${p3}|4|${k4}`, true);
+            }
+          }
+        }
+      }
+      renderAssignTree();
+    };
+    const collapseAllTree = () => {
+      treeExpanded.clear();
+      treeLv4Toggled.clear();
+      renderAssignTree();
+    };
+
+    const modeSwitch = el('div', { class: 'row', style: 'gap:4px' },
+      el('button', { type: 'button', class: 'qp-btn is-active', onclick: () => {} }, '四级树形'),
+      el('button', {
+        type: 'button',
+        class: 'qp-btn',
+        onclick: () => {
+          assignDisplayMode = 'list';
+          renderViewTabs(false);
+          renderAssignBar();
+          reload(false);
+        },
+      }, '平铺列表')
+    );
+
+    const scopeBar = el('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' },
+      el('button', {
+        type: 'button',
+        class: assignTreeScope === 'unassigned' ? 'qp-btn is-active' : 'qp-btn',
+        'data-tone': 'warn',
+        onclick: () => { assignTreeScope = 'unassigned'; treeSelected.clear(); renderAssignTree(); },
+      }, `${isCampusView ? '仅看未分校区' : '仅看未分班'}（${unassignedCnt}）`),
+      el('button', {
+        type: 'button',
+        class: assignTreeScope === 'assigned' ? 'qp-btn is-active' : 'qp-btn',
+        onclick: () => { assignTreeScope = 'assigned'; treeSelected.clear(); renderAssignTree(); },
+      }, `已分配（${assignedCnt}）`),
+      el('button', {
+        type: 'button',
+        class: assignTreeScope === 'all' ? 'qp-btn is-active' : 'qp-btn',
+        onclick: () => { assignTreeScope = 'all'; treeSelected.clear(); renderAssignTree(); },
+      }, `全部在读（${allCnt}）`)
+    );
+
+    const cpFilterSel = !isCampusView ? el('select', {
+      class: 'select select-sm',
+      'aria-label': '所属校区筛选',
+      onchange: () => {
+        assignTreeCampusFilter = cpFilterSel.value;
+        assignTargetClass = '';
+        treeSelected.clear();
+        renderAssignTree();
+      },
+    },
+      el('option', { value: '' }, '全部校区'),
+      ...cpNames.map(c => el('option', { value: c, selected: c === assignTreeCampusFilter }, c))
+    ) : null;
+
+    const lv2Switch = el('div', { class: 'row', style: 'gap:4px' },
+      el('button', {
+        type: 'button',
+        class: assignLv2Dim === 'room_type' ? 'qp-btn is-active' : 'qp-btn',
+        onclick: () => { if (assignLv2Dim !== 'room_type') { assignLv2Dim = 'room_type'; treeExpanded.clear(); renderAssignTree(); } },
+      }, '第二级：按房型'),
+      el('button', {
+        type: 'button',
+        class: assignLv2Dim === 'major' ? 'qp-btn is-active' : 'qp-btn',
+        onclick: () => { if (assignLv2Dim !== 'major') { assignLv2Dim = 'major'; treeExpanded.clear(); renderAssignTree(); } },
+      }, '第二级：按报考专业')
+    );
+
+    const targetSel = isCampusView
+      ? el('select', {
+          class: 'select select-sm',
+          'aria-label': '选择目标校区',
+          onchange: () => { assignTargetCampus = targetSel.value; },
+        },
+          el('option', { value: '' }, '选择目标校区…'),
+          ...cpNames.map(c => el('option', { value: c, selected: c === assignTargetCampus }, c))
+        )
+      : el('select', {
+          class: 'select select-sm',
+          'aria-label': '选择目标班级',
+          onchange: () => { assignTargetClass = targetSel.value; },
+        },
+          el('option', { value: '' }, '选择目标班级…'),
+          ...allClsChoices.map(cl => el('option', { value: cl.name, selected: cl.name === assignTargetClass }, cl.campus_name ? `${cl.name}（${cl.campus_name}）` : cl.name))
+        );
+
+    const confirmBtn = canEdit ? btn('确认分配', {
+      size: 'sm',
+      variant: 'primary',
+      iconName: 'check',
+      disabled: treeSelected.size === 0,
+      onClick: async (e) => {
+        const ids = [...treeSelected];
+        if (!ids.length) { toast('请先勾选需要分配的学员或学校/房型/主管节点', 'warn'); return; }
+        const val = targetSel.value.trim();
+        if (!val) {
+          toast(isCampusView ? '请先选择目标校区' : '请先选择目标班级', 'warn');
+          targetSel.focus();
+          return;
+        }
+        const extraPayload = isCampusView
+          ? { campus: val }
+          : (() => {
+              const clObj = cachedClassItems.find(x => x.name === val);
+              return clObj && clObj.campus_name ? { class_name: val, campus: clObj.campus_name } : { class_name: val };
+            })();
+        const r = await runAction(e && e.currentTarget, () => batchAssignChunked(ids, extraPayload), {
+          okMsg: (res) => `已将 ${res.updated} 名学员分配至「${val}」`,
+        });
+        if (r === undefined) return;
+        invalidateMetaCache('campuses');
+        invalidateMetaCache('classes');
+        treeSelected.clear();
+        await loadAssignTreeData(true);
+      },
+    }) : null;
+
+    const controlBar = el('div', { class: 'stu-assign-bar', style: 'margin-bottom:0' },
+      modeSwitch,
+      cpFilterSel,
+      scopeBar,
+      lv2Switch,
+      treeKwInp,
+      el('div', { class: 'row', style: 'gap:4px' },
+        btn('全部展开', { size: 'sm', variant: 'ghost', onClick: expandAllTree }),
+        btn('全部收起', { size: 'sm', variant: 'ghost', onClick: collapseAllTree })
+      ),
+      canEdit ? el('div', { class: 'row', style: 'gap:8px;margin-left:auto;flex-wrap:wrap;align-items:center' },
+        el('strong', { class: 'num' }, `已勾选 ${treeSelected.size} 人`),
+        treeSelected.size > 0 ? btn('清空', { size: 'sm', variant: 'ghost', onClick: () => { treeSelected.clear(); renderAssignTree(); } }) : null,
+        targetSel,
+        confirmBtn
+      ) : null
+    );
+
+    const makeTriCheckbox = (ids) => {
+      const selN = ids.filter(id => treeSelected.has(id)).length;
+      const allSel = ids.length > 0 && selN === ids.length;
+      const partSel = selN > 0 && selN < ids.length;
+      const chk = el('input', {
+        type: 'checkbox',
+        class: 'assign-node-chk',
+        checked: allSel,
+        disabled: !canEdit,
+        onclick: (e) => { e.stopPropagation(); },
+        onchange: (e) => {
+          e.stopPropagation();
+          if (chk.checked) ids.forEach(id => treeSelected.add(id));
+          else ids.forEach(id => treeSelected.delete(id));
+          renderAssignTree();
+        },
+      });
+      chk.indeterminate = partSel;
+      return { chk, selN, allSel, partSel };
+    };
+
+    const countBadgeText = (selN, total) => {
+      if (selN > 0 && selN < total) return `已选 ${selN}/${total} 人`;
+      if (selN === total && total > 0) return `已全选 ${total}人`;
+      return `${total}人`;
+    };
+
+    let treeBody;
+    if (!scoped.length) {
+      treeBody = el('section', { class: 'panel' }, emptyState(
+        'users',
+        assignTreeScope === 'unassigned'
+          ? (isCampusView ? '当前没有未分配校区的在读学员' : '当前没有未分班的在读学员')
+          : '没有符合筛选条件的学员',
+        '可切换上方「已分配 / 全部在读」查看，或清空筛选关键词'
+      ));
+    } else {
+      const lv1Nodes = sortTreeGroups([...lv1Map.entries()]).map(([k1, n1]) => {
+        const p1 = `1|${k1}`;
+        const open1 = treeExpanded.has(p1);
+        const tri1 = makeTriCheckbox(n1.ids);
+
+        const lv2Nodes = open1 ? sortTreeGroups([...n1.children.entries()]).map(([k2, n2]) => {
+          const p2 = `${p1}|2|${k2}`;
+          const open2 = treeExpanded.has(p2);
+          const tri2 = makeTriCheckbox(n2.ids);
+
+          const lv3Nodes = open2 ? sortTreeGroups([...n2.children.entries()]).map(([k3, n3]) => {
+            const p3 = `${p2}|3|${k3}`;
+            const open3 = treeExpanded.has(p3);
+            const tri3 = makeTriCheckbox(n3.ids);
+
+            const lv4Nodes = open3 ? sortTreeGroups([...n3.children.entries()]).map(([k4, n4]) => {
+              const p4 = `${p3}|4|${k4}`;
+              const open4 = treeLv4Toggled.has(p4) ? treeLv4Toggled.get(p4) : n4.students.length <= 20;
+              const tri4 = makeTriCheckbox(n4.ids);
+
+              const leafGrid = open4 ? el('div', { class: 'assign-leaf-grid' },
+                ...n4.students.map(s => {
+                  const isChk = treeSelected.has(s.id);
+                  const phoneTail = s.phone && s.phone.length >= 4 ? s.phone.slice(-4) : '';
+                  const subInfo = [s.sex, s.major, phoneTail ? `尾号${phoneTail}` : ''].filter(Boolean).join(' · ');
+                  const curTag = isCampusView ? s.campus : s.class_name;
+                  return el('label', { class: isChk ? 'assign-leaf-item is-checked' : 'assign-leaf-item' },
+                    el('input', {
+                      type: 'checkbox',
+                      checked: isChk,
+                      disabled: !canEdit,
+                      onchange: (e) => {
+                        if (e.target.checked) treeSelected.add(s.id);
+                        else treeSelected.delete(s.id);
+                        renderAssignTree();
+                      },
+                    }),
+                    el('div', { style: 'min-width:0;flex:1' },
+                      el('div', { class: 'row', style: 'gap:4px;align-items:center;flex-wrap:wrap' },
+                        el('span', { style: 'font-weight:600' }, `${k4 === '未填生源校班级' ? '' : `${k4}：`}${s.name}`),
+                        curTag ? pill(curTag, 'info') : null
+                      ),
+                      subInfo ? el('div', { class: 'muted fs-xs', style: 'margin-top:1px' }, subInfo) : null
+                    ),
+                    el('button', {
+                      type: 'button',
+                      class: 'link-btn fs-xs',
+                      style: 'flex-shrink:0',
+                      onclick: (e) => { e.preventDefault(); e.stopPropagation(); openStu(s.id); },
+                    }, '档案')
+                  );
+                })
+              ) : null;
+
+              return el('div', { class: open4 ? 'assign-tree-lv4 is-open' : 'assign-tree-lv4' },
+                el('div', {
+                  class: tri4.allSel ? 'assign-node-head is-checked' : 'assign-node-head',
+                  onclick: () => { treeLv4Toggled.set(p4, !open4); renderAssignTree(); },
+                },
+                  tri4.chk,
+                  el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 14)),
+                  el('span', { class: 'assign-node-title' }, `${k4}`),
+                  el('span', { class: tri4.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri4.selN, n4.ids.length))
+                ),
+                leafGrid
+              );
+            }) : [];
+
+            return el('div', { class: open3 ? 'assign-tree-lv3 is-open' : 'assign-tree-lv3' },
+              el('div', {
+                class: tri3.allSel ? 'assign-node-head is-checked' : 'assign-node-head',
+                onclick: () => {
+                  if (open3) treeExpanded.delete(p3);
+                  else treeExpanded.add(p3);
+                  renderAssignTree();
+                },
+              },
+                tri3.chk,
+                el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 14)),
+                el('span', { class: 'assign-node-title' }, k3),
+                el('span', { class: tri3.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri3.selN, n3.ids.length))
+              ),
+              ...lv4Nodes
+            );
+          }) : [];
+
+          return el('div', { class: open2 ? 'assign-tree-lv2 is-open' : 'assign-tree-lv2' },
+            el('div', {
+              class: tri2.allSel ? 'assign-node-head is-checked' : 'assign-node-head',
+              onclick: () => {
+                if (open2) treeExpanded.delete(p2);
+                else treeExpanded.add(p2);
+                renderAssignTree();
+              },
+            },
+              tri2.chk,
+              el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 14)),
+              el('span', { class: 'assign-node-title' }, k2),
+              el('span', { class: tri2.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri2.selN, n2.ids.length))
+            ),
+            ...lv3Nodes
+          );
+        }) : [];
+
+        const lv1Cls = ['assign-tree-lv1'];
+        if (open1) lv1Cls.push('is-open');
+        if (tri1.allSel) lv1Cls.push('is-checked');
+        else if (tri1.partSel) lv1Cls.push('is-partial');
+
+        return el('div', { class: lv1Cls.join(' ') },
+          el('div', {
+            class: tri1.allSel ? 'assign-node-head is-checked' : 'assign-node-head',
+            onclick: () => {
+              if (open1) treeExpanded.delete(p1);
+              else treeExpanded.add(p1);
+              renderAssignTree();
+            },
+          },
+            tri1.chk,
+            el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 15)),
+            el('span', { class: 'assign-node-title' }, k1),
+            el('span', { class: tri1.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri1.selN, n1.ids.length))
+          ),
+          ...lv2Nodes
+        );
+      });
+
+      const hintText = `层级结构：生源学校 → ${assignLv2Dim === 'room_type' ? '房型档位' : '报考专业'} → 招生主管 → 生源校班级与个人（点左侧复选框一键全选整组，点行主体展开细分）`;
+      treeBody = el('div', { class: 'assign-tree-hub' },
+        el('div', { class: 'muted-sm', style: 'padding:0 2px' }, `${hintText} · 当前共 ${lv1Nodes.length} 所学校，${scoped.length} 名学员`),
+        ...lv1Nodes
+      );
+    }
+
+    const hadKwFocus = document.activeElement === treeKwInp;
+    const kwStart = hadKwFocus ? treeKwInp.selectionStart : null;
+    const kwEnd = hadKwFocus ? treeKwInp.selectionEnd : null;
+    assignTreePanel.replaceChildren(controlBar, treeBody);
+    if (hadKwFocus) {
+      treeKwInp.focus();
+      if (kwStart !== null && kwEnd !== null) {
+        try { treeKwInp.setSelectionRange(kwStart, kwEnd); } catch {}
+      }
+    }
+  }
+
+  async function loadAssignTreeData(silent = false) {
+    const my = ++assignTreeSeq;
+    if (!silent) assignTreePanel.replaceChildren(skeletonRows(5));
+    try {
+      const [j, cpItems, clItems] = await Promise.all([
+        api('/api/students?limit=2000&offset=0&sort=id_desc', undefined, 'GET', { silent }),
+        getCampusItems(true).catch(() => cachedCampusItems),
+        getClassItems(true).catch(() => cachedClassItems),
+      ]);
+      if (my !== assignTreeSeq) return;
+      cachedCampuses = j.campuses || cachedCampuses;
+      cachedClasses = j.classes || cachedClasses;
+      cachedCampusItems = cpItems || cachedCampusItems;
+      cachedClassItems = clItems || cachedClassItems;
+      assignTreeAllRows = j.students || [];
+      renderAssignTree();
+    } catch (e) {
+      if (my !== assignTreeSeq) return;
+      assignTreePanel.replaceChildren(el('div', { class: 'panel text-danger' }, e.message));
+    }
+  }
+
   function renderAssignBar() {
     if (activeView !== 'assign_campus' && activeView !== 'assign_class') {
+      assignBarHost.replaceChildren();
+      return;
+    }
+    if (assignDisplayMode === 'tree') {
       assignBarHost.replaceChildren();
       return;
     }
     const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const curCpVal = initCampus || campusSel.value;
     const curClVal = initCls || clsSel.value;
+    const backTreeBtn = el('button', {
+      type: 'button',
+      class: 'qp-btn',
+      onclick: async () => {
+        assignDisplayMode = 'tree';
+        renderViewTabs(false);
+        await loadAssignTreeData(false);
+      },
+    }, '切回四级树形');
 
     if (activeView === 'assign_campus') {
       const targetCpSel = el('select', {
@@ -1027,6 +1549,7 @@ export async function students(m) {
       const isUnassigned = curCpVal === '__none__';
       assignBarHost.replaceChildren(
         el('div', { class: 'stu-assign-bar' },
+          backTreeBtn,
           el('strong', {}, '批量分配校区'),
           el('div', { class: 'row', style: 'gap:4px' },
             el('button', {
@@ -1053,8 +1576,7 @@ export async function students(m) {
               onClick: async (e) => {
                 const cpVal = targetCpSel.value.trim();
                 if (!cpVal) { toast('请先选择目标校区', 'warn'); targetCpSel.focus(); return; }
-                const r = await runAction(e && e.currentTarget, () => api('/api/students/batch-assign', {
-                  ids: [...selected],
+                const r = await runAction(e && e.currentTarget, () => batchAssignChunked([...selected], {
                   campus: cpVal,
                 }), { okMsg: (res) => `已将 ${res.updated} 名学员分配至「${cpVal}」` });
                 if (r === undefined) return;
@@ -1069,7 +1591,7 @@ export async function students(m) {
       return;
     }
 
-    // activeView === 'assign_class'
+    // activeView === 'assign_class' (list mode)
     const filterCp = curCpVal && curCpVal !== '__none__' ? curCpVal : '';
     const cpFilterSel = el('select', {
       class: 'select select-sm',
@@ -1102,6 +1624,7 @@ export async function students(m) {
     const isUnassignedCl = curClVal === '__none__';
     assignBarHost.replaceChildren(
       el('div', { class: 'stu-assign-bar' },
+        backTreeBtn,
         el('strong', {}, '批量分配班级'),
         cpFilterSel,
         el('div', { class: 'row', style: 'gap:4px' },
@@ -1130,9 +1653,9 @@ export async function students(m) {
               const clVal = targetClSel.value.trim();
               if (!clVal) { toast('请先选择目标班级', 'warn'); targetClSel.focus(); return; }
               const clObj = cachedClassItems.find(x => x.name === clVal);
-              const payload = { ids: [...selected], class_name: clVal };
+              const payload = { class_name: clVal };
               if (clObj && clObj.campus_name) payload.campus = clObj.campus_name;
-              const r = await runAction(e && e.currentTarget, () => api('/api/students/batch-assign', payload), {
+              const r = await runAction(e && e.currentTarget, () => batchAssignChunked([...selected], payload), {
                 okMsg: (res) => `已将 ${res.updated} 名学员分配至「${clVal}」`,
               });
               if (r === undefined) return;
@@ -1490,12 +2013,17 @@ export async function students(m) {
         if (activeView === t.key) return;
         activeView = t.key;
         selected.clear();
+        treeSelected.clear();
         if (activeView === 'assign_campus') {
+          assignDisplayMode = 'tree';
+          assignTreeScope = 'unassigned';
           initCampus = '';
           campusSel.value = '__none__';
           initCls = '';
           clsSel.value = '';
         } else if (activeView === 'assign_class') {
+          assignDisplayMode = 'tree';
+          assignTreeScope = 'unassigned';
           if (campusSel.value === '__none__') campusSel.value = '';
           initCls = '';
           clsSel.value = '__none__';
@@ -1506,6 +2034,8 @@ export async function students(m) {
         renderViewTabs(true);
         if (activeView === 'report_no') {
           await loadReportNoClass(false);
+        } else if (isAssignTreeActive()) {
+          await loadAssignTreeData(false);
         } else {
           renderAssignBar();
           await reload(true);
@@ -1513,7 +2043,9 @@ export async function students(m) {
       },
     }, t.label)));
 
-    rosterPanel.hidden = activeView === 'report_no';
+    const showTree = isAssignTreeActive();
+    assignTreePanel.hidden = !showTree;
+    rosterPanel.hidden = activeView === 'report_no' || showTree;
     reportNoPanel.hidden = activeView !== 'report_no';
 
     if (pushUrl) {
@@ -1528,7 +2060,14 @@ export async function students(m) {
 
   function openStu(id) {
     if (state.openStudentDrawer) {
-      state.openStudentDrawer(id, { listIds: currentRows.map(x => x.id), onChanged: () => reload(false, true) });
+      state.openStudentDrawer(id, {
+        listIds: isAssignTreeActive() ? assignTreeAllRows.map(x => x.id) : currentRows.map(x => x.id),
+        onChanged: () => {
+          if (isAssignTreeActive()) loadAssignTreeData(true);
+          else if (activeView === 'report_no') loadReportNoClass(true);
+          else reload(false, true);
+        },
+      });
     }
   }
 
@@ -1655,10 +2194,15 @@ export async function students(m) {
       if (rnEdits.size === 0) loadReportNoClass(true);
       return;
     }
+    if (isAssignTreeActive()) {
+      loadAssignTreeData(true);
+      return;
+    }
     reload(false, true);
   });
   state.cleanup = () => {
     clearTimeout(timer);
+    clearTimeout(treeKwTimer);
     unsub();
     document.removeEventListener('click', onDocClick);
     document.removeEventListener('keydown', onDocKey);
@@ -1702,8 +2246,9 @@ export async function students(m) {
   );
 
   m.append(
-    pageHeader('学员管理', '四步工作流：学员导入建档 → 分配校区 → 分配班级 → 报到号编排；点击任意行滑出 360° 档案抽屉', right),
+    pageHeader('学员管理', '四步工作流：学员导入建档 → 四级树形分配校区 → 四级树形分配班级 → 报到号编排；点击任意行滑出 360° 档案抽屉', right),
     viewTabsHost,
+    assignTreePanel,
     rosterPanel,
     reportNoPanel
   );
@@ -1717,6 +2262,8 @@ export async function students(m) {
   renderViewTabs(false);
   if (activeView === 'report_no') {
     await loadReportNoClass(false);
+  } else if (isAssignTreeActive()) {
+    await loadAssignTreeData(false);
   } else {
     renderAssignBar();
     await reload(false);

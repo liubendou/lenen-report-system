@@ -1,6 +1,6 @@
-// 教室排座管理工作台（v4.5.0：按学校指定列排座 + 报名先后顺排 + 坏座/墙体无座双态 + 双视角 + 横向 A4 打印）
+// 教室排座管理工作台（v5.2.0：多分区自动留过道 + 生源学校→报考专业树形勾选 + 指定列按报名序一条龙接排 + 双Sheet导出）
 import {
-  api, state, has, fmtDT, getCampusItems, getClassItems,
+  api, state, has, fmtDT, downloadFile, getCampusItems, getClassItems,
   getHashParams, setHashParams, onDataChange,
 } from '../api.js';
 import {
@@ -57,11 +57,76 @@ function normCols(cols, maxCols) {
   return [...set].sort((a, b) => a - b);
 }
 
+const DEFAULT_ZONE_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+
+function buildFallbackColMeta(cr, seats, zones) {
+  const colsCount = Number(cr && cr.cols) || 0;
+  const byCol = new Map();
+  for (const st of (seats || [])) {
+    const c = Number(st.c);
+    if (!byCol.has(c)) byCol.set(c, []);
+    byCol.get(c).push(st);
+  }
+  const colZoneMap = new Map();
+  const colZoneIdxMap = new Map();
+  for (const z of (zones || [])) {
+    (z.cols || []).forEach((col, i) => {
+      colZoneMap.set(Number(col), z.name);
+      colZoneIdxMap.set(Number(col), i + 1);
+    });
+  }
+  const out = [];
+  let displayCol = 0;
+  for (let c = 1; c <= colsCount; c++) {
+    const colSeats = byCol.get(c) || [];
+    const isAisle = colSeats.length > 0 && colSeats.every(s => s.status === 'aisle');
+    if (isAisle) {
+      out.push({ c, is_aisle: true, zone_name: '', display_col: 0, zone_col_index: 0, label: '过道' });
+      continue;
+    }
+    displayCol += 1;
+    const zoneName = colZoneMap.get(c) || '';
+    const zoneColIdx = colZoneIdxMap.get(c) || 0;
+    out.push({
+      c,
+      is_aisle: false,
+      zone_name: zoneName,
+      display_col: displayCol,
+      zone_col_index: zoneColIdx,
+      label: zoneName ? `${zoneName}${displayCol}列` : `${displayCol}列`,
+    });
+  }
+  return out;
+}
+
+function inferZoneDefsFromClassroom(existing) {
+  if (!existing || !Array.isArray(existing.zones) || !existing.zones.length) return null;
+  const valid = existing.zones.filter(z => z && z.name && Array.isArray(z.cols) && z.cols.length > 0);
+  if (!valid.length) return null;
+  const sorted = valid.slice().sort((a, b) => (Number(a.cols[0]) || 0) - (Number(b.cols[0]) || 0));
+  let hasAisles = false;
+  for (let i = 1; i < sorted.length; i++) {
+    const prevEnd = Number(sorted[i - 1].cols[sorted[i - 1].cols.length - 1]) || 0;
+    const curStart = Number(sorted[i].cols[0]) || 0;
+    if (curStart - prevEnd > 1) hasAisles = true;
+  }
+  return {
+    insertAisles: sorted.length > 1 ? hasAisles : true,
+    defs: sorted.map((z, i) => ({
+      name: String(z.name || `${DEFAULT_ZONE_LETTERS[i] || (i + 1)}区`),
+      cols: z.cols.length,
+      color: z.color || ZONE_COLORS[i % ZONE_COLORS.length].key,
+      school: String(z.school || ''),
+    })),
+  };
+}
+
 export async function classrooms(m) {
   const hp = getHashParams();
   const canManage = has('classroom.manage');
   const canAssign = has('classroom.assign');
   const canViewStu = has('student.view');
+  const canExportSeat = has(['classroom.view', 'classroom.assign', 'classroom.manage', 'report.export']);
 
   let activeCampus = hp.get('campus') || ''; // '' | '__none__' | campusName
   const targetClass = hp.get('class_name') || '';
@@ -73,6 +138,12 @@ export async function classrooms(m) {
   let pendingKw = '';
   let pickedPending = null;
   let highlightOccSid = initialSid || 0;
+  let quickBrush = ''; // '' | 'broken' | 'wall' | 'seat'
+  let snakeOnlyPaid = !state.settings || state.settings.fee_gate_strict !== '0';
+  const selectedStudentIds = new Set();
+  const selectedCols = new Set();
+  const expandedSchools = new Set();
+  const expandedMajors = new Set();
 
   let campusItems = [];
   let classItems = [];
@@ -83,6 +154,7 @@ export async function classrooms(m) {
     seats: [],
     pending_students: [],
     col_schools: {},
+    col_meta: [],
     schools: [],
     stats: { seat: 0, occupied: 0, free: 0, broken: 0, wall: 0, aisle: 0, disabled: 0 },
   };
@@ -243,6 +315,9 @@ export async function classrooms(m) {
           if (!(await confirmDiscardDirty())) return;
           activeCid = cr.id;
           pickedPending = null;
+          selectedCols.clear();
+          selectedStudentIds.clear();
+          quickBrush = '';
           allCampusFlag = 0;
           syncHash();
           renderStrip();
@@ -267,7 +342,7 @@ export async function classrooms(m) {
     })));
   }
 
-  /* ---- 教室新建 / 编辑弹窗 ---- */
+  /* ---- 教室新建 / 编辑弹窗（多分区自动留过道构建器） ---- */
   async function openClassroomModal(existing = null, defaults = {}) {
     if (!campusItems.length || !classItems.length) {
       const [cps, cls] = await Promise.all([
@@ -292,7 +367,7 @@ export async function classrooms(m) {
     );
     const nameInp = el('input', { class: 'input', maxlength: 40, value: existing ? existing.name : '', placeholder: '如 大教室101 / A302' });
     const locInp = el('input', { class: 'input', maxlength: 60, value: existing ? (existing.location || '') : '', placeholder: '如 教学楼 3 楼西侧' });
-    const rowsInp = el('input', { class: 'input num', type: 'number', min: '1', max: '30', value: String(existing ? existing.rows : 8) });
+    const rowsInp = el('input', { class: 'input num', type: 'number', min: '1', max: '30', value: String(existing ? existing.rows : 10) });
     const colsInp = el('input', { class: 'input num', type: 'number', min: '1', max: '30', value: String(existing ? existing.cols : 10) });
     const mgrSel = el('select', { class: 'select' },
       el('option', { value: '' }, '暂不指定负责人'),
@@ -319,19 +394,147 @@ export async function classrooms(m) {
 
     const noteInp = el('input', { class: 'input', maxlength: 120, value: existing ? (existing.note || '') : '', placeholder: '可选备注（如 配投影仪与空调）' });
 
+    // 分区布局构建器状态
+    const inferred = inferZoneDefsFromClassroom(existing);
+    let layoutMode = (existing && !inferred) ? 'plain' : 'zones';
+    let zoneDefs = inferred
+      ? inferred.defs
+      : [
+          { name: 'A区', cols: 3, color: 'teal', school: '' },
+          { name: 'B区', cols: 2, color: 'blue', school: '' },
+          { name: 'C区', cols: 4, color: 'amber', school: '' },
+        ];
+    const insertAislesChk = el('input', { type: 'checkbox', checked: inferred ? inferred.insertAisles : true });
+    const zoneListHost = el('div', { class: 'zone-builder-list' });
+    const zonePreviewHost = el('div', { class: 'muted-sm num' });
+    const zoneModeBox = el('div', { class: 'stack-sm', hidden: layoutMode !== 'zones' });
+    const plainModeBox = el('div', { class: 'field', hidden: layoutMode !== 'plain' }, el('label', {}, '列数（1–30）'), colsInp);
+
+    const updateZonePreview = () => {
+      const rCnt = Math.max(1, Math.min(30, Math.trunc(Number(rowsInp.value) || 10)));
+      const withAisle = insertAislesChk.checked;
+      let logCol = 0;
+      let physCol = 0;
+      const parts = [];
+      for (let i = 0; i < zoneDefs.length; i++) {
+        const z = zoneDefs[i];
+        const cNum = Math.max(1, Math.min(20, Math.trunc(Number(z.cols) || 1)));
+        if (i > 0 && withAisle) {
+          physCol += 1;
+          parts.push('过道');
+        }
+        const startLog = logCol + 1;
+        logCol += cNum;
+        physCol += cNum;
+        const rangeTxt = startLog === logCol ? `${startLog}列` : `${startLog}~${logCol}列`;
+        parts.push(`${(z.name || `区${i + 1}`).trim()}(${rangeTxt})`);
+      }
+      const seatCnt = logCol * rCnt;
+      const over = physCol > 30;
+      zonePreviewHost.className = over ? 'muted-sm num text-danger' : 'muted-sm num';
+      zonePreviewHost.textContent = over
+        ? `${parts.join(' | ')} · 物理总列数 ${physCol} 列超出上限 30 列，请减少分区列数`
+        : `${parts.join(' | ')} · 共 ${rCnt} 排 · 可用座位 ${seatCnt} 个`;
+    };
+
+    const renderZoneRows = () => {
+      const rowsNodes = zoneDefs.map((z, idx) => {
+        const zNameInp = el('input', {
+          class: 'input input-sm',
+          maxlength: 20,
+          value: z.name,
+          placeholder: '如 A区',
+          style: 'width:110px',
+          oninput: () => { z.name = zNameInp.value; updateZonePreview(); },
+        });
+        const zColsInp = el('input', {
+          class: 'input input-sm num',
+          type: 'number',
+          min: '1',
+          max: '20',
+          value: String(z.cols),
+          style: 'width:76px',
+          oninput: () => { z.cols = Math.max(1, Math.min(20, Math.trunc(Number(zColsInp.value) || 1))); updateZonePreview(); },
+        });
+        const zColorSel = el('select', {
+          class: 'select select-sm',
+          style: 'width:82px',
+          onchange: () => { z.color = zColorSel.value; },
+        }, ...ZONE_COLORS.map(c => el('option', { value: c.key, selected: c.key === z.color }, c.label)));
+        const delBtn = btn('删除', {
+          size: 'sm',
+          variant: 'ghost',
+          disabled: zoneDefs.length <= 1,
+          onClick: () => {
+            if (zoneDefs.length <= 1) return;
+            zoneDefs.splice(idx, 1);
+            renderZoneRows();
+          },
+        });
+        return el('div', { class: 'zone-builder-row' },
+          el('span', { class: 'muted-sm num' }, `#${idx + 1}`),
+          zNameInp,
+          el('span', { class: 'muted-sm' }, '列数'),
+          zColsInp,
+          zColorSel,
+          delBtn
+        );
+      });
+      zoneListHost.replaceChildren(...rowsNodes);
+      updateZonePreview();
+    };
+
+    rowsInp.addEventListener('input', updateZonePreview);
+    insertAislesChk.addEventListener('change', updateZonePreview);
+
+    const addZoneBtn = btn('+ 新增分区', {
+      size: 'sm',
+      variant: 'outline',
+      iconName: 'plus',
+      onClick: () => {
+        if (zoneDefs.length >= 10) { toast('最多支持 10 个分区', 'warn'); return; }
+        const idx = zoneDefs.length;
+        const letter = DEFAULT_ZONE_LETTERS[idx] || String(idx + 1);
+        zoneDefs.push({ name: `${letter}区`, cols: 2, color: ZONE_COLORS[idx % ZONE_COLORS.length].key, school: '' });
+        renderZoneRows();
+      },
+    });
+
+    zoneModeBox.append(
+      el('div', { class: 'row-between gap-2', style: 'align-items:center;flex-wrap:wrap' },
+        el('label', { class: 'check-label', style: 'font-size:13px' }, insertAislesChk, '区与区之间自动插入过道'),
+        addZoneBtn
+      ),
+      zoneListHost,
+      zonePreviewHost
+    );
+    renderZoneRows();
+
+    const layoutModeSeg = segControl([
+      { value: 'zones', label: '分区布局（自动留过道）' },
+      { value: 'plain', label: '自定义行列' },
+    ], layoutMode, (v) => {
+      layoutMode = v;
+      zoneModeBox.hidden = v !== 'zones';
+      plainModeBox.hidden = v !== 'plain';
+    }, 'seg-sm');
+
     openDialog({
       title: existing ? `编辑教室：${existing.name}` : '新建教室',
-      description: '设置排数与列数生成教室网格，随后可在「画笔与学校列编排」中标坏座/墙体无座并给各学校指定列。',
+      description: '支持按 A区/B区/C区 多分区自动插过道建教室，也可按行列直接创建。',
+      size: 'lg',
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'grid-2' },
           el('div', { class: 'field' }, el('label', {}, '归属校区'), cpSel),
           el('div', { class: 'field' }, el('label', {}, '教室名称（必填）'), nameInp)
         ),
-        el('div', { class: 'field' }, el('label', {}, '所在位置'), locInp),
         el('div', { class: 'grid-2' },
-          el('div', { class: 'field' }, el('label', {}, '排数 / 行数（1–30）'), rowsInp),
-          el('div', { class: 'field' }, el('label', {}, '列数（1–30）'), colsInp)
+          el('div', { class: 'field' }, el('label', {}, '所在位置'), locInp),
+          el('div', { class: 'field' }, el('label', {}, '排数 / 行数（1–30）'), rowsInp)
         ),
+        el('div', { class: 'field' }, el('label', {}, '教室布局模式'), layoutModeSeg),
+        zoneModeBox,
+        plainModeBox,
         el('div', { class: 'grid-2' },
           el('div', { class: 'field' }, el('label', {}, '教室负责人'), mgrSel),
           el('div', { class: 'field' }, el('label', {}, '绑定班级'), clsSel)
@@ -344,27 +547,52 @@ export async function classrooms(m) {
           label: existing ? '保存修改' : '创建教室',
           variant: 'primary',
           onClick: async ({ event }) => {
+            const target = event && event.currentTarget;
             const nm = nameInp.value.trim();
             const rows = Math.trunc(Number(rowsInp.value));
-            const cols = Math.trunc(Number(colsInp.value));
             if (!nm) { toast('请填写教室名称', 'warn'); nameInp.focus(); return false; }
             if (!Number.isInteger(rows) || rows < 1 || rows > 30) { toast('排数须为 1–30 整数', 'warn'); return false; }
-            if (!Number.isInteger(cols) || cols < 1 || cols > 30) { toast('列数须为 1–30 整数', 'warn'); return false; }
-            const r = await runAction(event && event.currentTarget, () => api('/api/classrooms/save', {
+            const payload = {
               id: existing ? existing.id : undefined,
               campus: existing && Number(existing.used_seats) > 0 ? String(existing.campus || '') : cpSel.value,
               name: nm,
               location: locInp.value.trim(),
               rows,
-              cols,
               manager_id: mgrSel.value ? Number(mgrSel.value) : null,
               class_id: clsSel.value ? Number(clsSel.value) : null,
               note: noteInp.value.trim(),
-            }), { okMsg: existing ? '教室信息已更新' : '教室已创建' });
+            };
+            if (layoutMode === 'zones') {
+              const cleaned = [];
+              const seen = new Set();
+              for (const z of zoneDefs) {
+                const zn = String(z.name || '').trim();
+                const cn = Math.trunc(Number(z.cols));
+                if (!zn) { toast('每个分区名称不能为空', 'warn'); return false; }
+                if (seen.has(zn)) { toast(`分区名称「${zn}」重复`, 'warn'); return false; }
+                seen.add(zn);
+                if (!Number.isInteger(cn) || cn < 1 || cn > 20) { toast(`分区「${zn}」列数须为 1–20 整数`, 'warn'); return false; }
+                cleaned.push({ name: zn, cols: cn, color: z.color, school: z.school || '' });
+              }
+              const withAisles = insertAislesChk.checked;
+              const totCols = cleaned.reduce((a, b) => a + b.cols, 0) + (withAisles ? Math.max(0, cleaned.length - 1) : 0);
+              if (totCols < 1 || totCols > 30) { toast(`总列数（${totCols}）超出 1–30 上限`, 'warn'); return false; }
+              payload.zone_defs = cleaned;
+              payload.insert_aisles = withAisles;
+              payload.cols = totCols;
+            } else {
+              const cols = Math.trunc(Number(colsInp.value));
+              if (!Number.isInteger(cols) || cols < 1 || cols > 30) { toast('列数须为 1–30 整数', 'warn'); return false; }
+              payload.cols = cols;
+            }
+            const r = await runAction(target, () => api('/api/classrooms/save', payload), {
+              okMsg: existing ? '教室信息已更新' : '教室已创建',
+            });
             if (r === undefined) return false;
             sfx('ok');
             if (!existing && r && r.id) activeCid = r.id;
             else if (!existing && r && r.classroom && r.classroom.id) activeCid = r.classroom.id;
+            selectedCols.clear();
             syncHash();
             await loadList(true);
           },
@@ -974,6 +1202,23 @@ export async function classrooms(m) {
       colsArr.reverse();
     }
 
+    const colMetaList = (Array.isArray(layout.col_meta) && layout.col_meta.length === cr.cols)
+      ? layout.col_meta
+      : buildFallbackColMeta(cr, seats, cr.zones || []);
+    const colMetaMap = new Map(colMetaList.map(cm => [Number(cm.c), cm]));
+    const nonAisleCols = colMetaList.filter(cm => !cm.is_aisle);
+
+    // 清理已经不在当前教室的选列
+    for (const c of [...selectedCols]) {
+      const cm = colMetaMap.get(Number(c));
+      if (!cm || cm.is_aisle) selectedCols.delete(c);
+    }
+    // 清理已不再待排的选中学生
+    const pendIdSet = new Set((layout.pending_students || []).map(p => Number(p.id)));
+    for (const sid of [...selectedStudentIds]) {
+      if (!pendIdSet.has(Number(sid))) selectedStudentIds.delete(sid);
+    }
+
     const perspSeg = segControl([
       { value: 'student', label: '讲台在上（学生视角）' },
       { value: 'teacher', label: '讲台在下（老师视角）' },
@@ -986,8 +1231,18 @@ export async function classrooms(m) {
         perspSeg
       ),
       el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
-        canAssign ? btn('一键按学校自动排座', { size: 'sm', variant: 'primary', iconName: 'sparkles', onClick: openAutoSeatDialog }) : null,
-        btn('打印座位表', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printClassroomSeatChart(cr, seats, perspective, layout.col_schools) }),
+        canAssign ? btn('高级自动排座', { size: 'sm', variant: 'outline', iconName: 'sparkles', onClick: openAutoSeatDialog }) : null,
+        canExportSeat ? btn('📥 导出座位表 Excel', {
+          size: 'sm', variant: 'outline',
+          onClick: (e) => runAction(e && e.currentTarget, () => downloadFile(
+            `/api/classroom/export?classroom_id=${encodeURIComponent(cr.id)}`,
+            `${cr.name}_座位表.xlsx`
+          ), { okMsg: '已开始下载座位表 Excel' }),
+        }) : null,
+        btn('🖨️ 打印座位图', {
+          size: 'sm', variant: 'outline',
+          onClick: () => printClassroomSeatChart({ ...cr, col_meta: colMetaList }, seats, perspective, layout.col_schools, colMetaList),
+        }),
         canManage ? btn('编辑教室', { size: 'sm', variant: 'outline', iconName: 'pencil', onClick: () => openClassroomModal(cr) }) : null,
         canManage ? btn('删除教室', {
           size: 'sm',
@@ -1001,6 +1256,8 @@ export async function classrooms(m) {
             const r = await runAction(target, () => api('/api/classrooms/delete', { id: cr.id }), { okMsg: '教室已删除' });
             if (r === undefined) return;
             activeCid = 0;
+            selectedCols.clear();
+            selectedStudentIds.clear();
             syncHash();
             await loadList(true);
           },
@@ -1008,24 +1265,195 @@ export async function classrooms(m) {
       )
     );
 
-    // 学校余缺概览条
-    const schoolsMeta = (layout.schools || []).filter(s => s.school);
-    const schoolBar = schoolsMeta.length ? el('div', { class: 'school-col-bar' },
-      el('span', { class: 'muted-sm', style: 'margin-right:4px' }, '生源学校：'),
-      ...schoolsMeta.map(sm => {
-        const hasCols = Array.isArray(sm.assigned_cols) && sm.assigned_cols.length > 0;
-        const ok = hasCols && sm.available_seats >= sm.unseated;
-        const chipCls = ['school-col-chip', hasCols ? (ok ? 'is-ok' : 'is-shortage') : ''].filter(Boolean).join(' ');
-        const desc = hasCols
-          ? `${sm.assigned_cols.join(',')}列 · 待排${sm.unseated}/空${sm.available_seats}${ok ? ' ✓' : ` 缺${sm.unseated - sm.available_seats}`}`
-          : `${sm.total}人（未指定列）`;
-        return el('span', { class: chipCls }, el('strong', {}, sm.school), el('span', { class: 'muted-sm num' }, ` ${desc}`));
-      })
+    // 教室平面图上方快捷不可用座位标注画笔工具条
+    const quickBrushBar = canManage ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+      el('span', { class: 'muted-sm', style: 'font-weight:600' }, '快捷标座画笔：'),
+      segControl([
+        { value: '', label: '正常排座 / 选座' },
+        { value: 'broken', label: '损坏不可用', tone: 'danger' },
+        { value: 'wall', label: '无此座位', tone: 'warn' },
+        { value: 'seat', label: '恢复可用', tone: 'ok' },
+      ], quickBrush, (v) => {
+        quickBrush = v;
+        renderGridOnly();
+      }, 'seg-sm'),
+      el('span', { class: 'muted-sm' }, quickBrush ? '点击下方任意空座位格即可一键标注并保存' : '勾选左侧学员与上方目标列，一键按报名序一条龙排座')
     ) : null;
 
-    // 左侧待排座队列
-    const pSearch = el('input', { type: 'search', class: 'input input-sm', value: pendingKw, placeholder: '搜姓名/手机/学校/班级…', style: 'width:100%' });
-    const pListHost = el('div', { class: 'pend-list' });
+    async function applyQuickBrushToSeat(seat) {
+      if (!canManage || !quickBrush) return;
+      if (seat.status === 'aisle') return;
+      if (seat.occupant && quickBrush !== 'seat') {
+        toast(`该座已排「${seat.occupant.name}」，请先取消座位再标为不可用`, 'warn');
+        return;
+      }
+      const nextStatus = quickBrush;
+      const nextNote = nextStatus === 'broken' ? '桌椅损坏' : (nextStatus === 'wall' ? '无此座位' : '');
+      const r = await runAction(null, () => api('/api/classroom/seats/batch-update', {
+        classroom_id: cr.id,
+        updates: [{
+          seat_id: seat.id || undefined,
+          r: seat.r,
+          c: seat.c,
+          status: nextStatus,
+          zone: nextStatus === 'seat' ? (seat.zone || '') : '',
+          seat_no: seat.seat_no || '',
+          note: nextNote,
+        }],
+      }), {
+        okMsg: nextStatus === 'seat' ? '座位已恢复可用' : (nextStatus === 'broken' ? '已标为损坏不可用' : '已标为无此座位'),
+      });
+      if (r === undefined) return;
+      sfx('ok');
+      await loadList(true);
+    }
+
+    // 执行「按报名顺序一条龙分配座位」
+    async function runSelectedToCols(btnEl, overrideExtra = {}) {
+      const stuIds = [...selectedStudentIds];
+      const cols = [...selectedCols].sort((a, b) => a - b);
+      if (!stuIds.length) { toast('请先在左侧勾选要排座的学员（可按学校或专业勾选）', 'warn'); return false; }
+      if (!cols.length) { toast('请先在座位图列头或操作栏勾选至少 1 个目标列', 'warn'); return false; }
+      if (btnEl) {
+        if (btnEl.disabled) return false;
+        btnEl.disabled = true;
+        btnEl.classList.add('is-loading');
+      }
+      try {
+        const ret = await api('/api/classroom/auto-seat', {
+          classroom_id: cr.id,
+          mode: 'selected_to_cols',
+          student_ids: stuIds,
+          cols,
+          only_paid: snakeOnlyPaid,
+          ...overrideExtra,
+        });
+        const assignedN = Number(ret.assigned) || 0;
+        const unseatedList = Array.isArray(ret.unseated_students) ? ret.unseated_students : [];
+        const skippedUnpaid = Number(ret.skipped_unpaid) || 0;
+        if (assignedN > 0) {
+          celebrate();
+          sfx('ok');
+        }
+        const parts = [`已按报名顺序一条龙排入 ${assignedN} 人`];
+        if (skippedUnpaid > 0) parts.push(`跳过未交费 ${skippedUnpaid} 人`);
+        if (unseatedList.length > 0) parts.push(`剩余 ${unseatedList.length} 人未排入（已保留勾选，请继续勾选下一列接排）`);
+        toast(parts.join('，'), assignedN > 0 ? 'ok' : 'warn', { duration: 4800 });
+
+        selectedStudentIds.clear();
+        for (const u of unseatedList) {
+          if (u && u.student_id) selectedStudentIds.add(Number(u.student_id));
+        }
+        selectedCols.clear();
+        await loadList(true);
+        return true;
+      } catch (err) {
+        const msg = (err && err.message) || '一条龙排座失败';
+        if (!overrideExtra.override_fee && !snakeOnlyPaid && /缴费门禁|未缴|交费/.test(msg)) {
+          if (has('fee.override')) {
+            const reasonInp = el('input', { class: 'input', maxlength: 120, placeholder: '请填写特批原因（必填）' });
+            openDialog({
+              title: '缴费门禁提醒（一条龙排座）',
+              description: `${msg}；可勾选「仅排已交费学员」，或由具权限者填因特批放行。`,
+              content: el('div', { class: 'field' }, el('label', {}, '特批放行原因（必填）'), reasonInp),
+              actions: [
+                { label: '取消', variant: 'outline' },
+                {
+                  label: '特批放行并排座',
+                  variant: 'primary',
+                  onClick: async ({ event }) => {
+                    const reason = reasonInp.value.trim();
+                    if (!reason) { toast('请填写特批原因', 'warn'); reasonInp.focus(); return false; }
+                    return runSelectedToCols(event && event.currentTarget, { override_fee: true, override_reason: reason });
+                  },
+                },
+              ],
+            });
+            setTimeout(() => reasonInp.focus(), 30);
+          } else {
+            toast(msg, 'warn', { duration: 4500 });
+          }
+          return false;
+        }
+        toast(msg, 'err');
+        return false;
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.classList.remove('is-loading');
+        }
+      }
+    }
+
+    // 「指定列 + 按报名顺序一条龙排座」操作栏
+    const snakeBarHost = el('div');
+    const renderSnakeBar = () => {
+      const selStuCount = selectedStudentIds.size;
+      const pickedColsSorted = [...selectedCols].sort((a, b) => a - b);
+      const pickedLabels = pickedColsSorted.map(c => {
+        const cm = colMetaMap.get(Number(c));
+        return cm ? cm.label : `${c}列`;
+      });
+      const pickedColSet = new Set(pickedColsSorted);
+      const freeInPicked = seats.filter(s => s.status === 'seat' && !s.occupant && pickedColSet.has(Number(s.c))).length;
+
+      const onlyPaidChk = el('input', {
+        type: 'checkbox',
+        checked: snakeOnlyPaid,
+        onchange: () => { snakeOnlyPaid = onlyPaidChk.checked; },
+      });
+
+      const quickColBtns = nonAisleCols.map(cm => {
+        const isPicked = selectedCols.has(cm.c);
+        const freeN = seats.filter(s => s.status === 'seat' && !s.occupant && Number(s.c) === Number(cm.c)).length;
+        const zCls = cm.zone_name ? getZoneCls(cm.zone_name, cr.zones) : '';
+        return el('button', {
+          type: 'button',
+          class: ['qp-btn', isPicked ? 'is-active' : '', zCls].filter(Boolean).join(' '),
+          style: 'padding:2px 8px;font-size:12px',
+          title: `${cm.label}（空座 ${freeN}）`,
+          onclick: () => {
+            if (selectedCols.has(cm.c)) selectedCols.delete(cm.c);
+            else selectedCols.add(cm.c);
+            renderSnakeBar();
+            renderGridOnly();
+          },
+        }, `${isPicked ? '☑ ' : ''}${cm.label}(${freeN})`);
+      });
+
+      const barChildren = [
+        el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
+          el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+            el('span', { class: 'num', style: 'font-weight:600;font-size:var(--text-sm)' }, `已选待排学员 `, el('strong', { style: 'color:var(--primary)' }, String(selStuCount)), ` 人`),
+            el('span', { class: 'muted-sm num' }, pickedLabels.length
+              ? `已指定列：${pickedLabels.join('、')}（剩余空座 ${freeInPicked} 个）`
+              : '尚未指定目标列（请点下方胶囊或座位图列头勾选）')
+          ),
+          el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+            el('label', { class: 'check-label', style: 'font-size:12.5px' }, onlyPaidChk, '仅排已交费学员'),
+            selectedCols.size ? btn('清空选列', { size: 'sm', variant: 'ghost', onClick: () => { selectedCols.clear(); renderSnakeBar(); renderGridOnly(); } }) : null,
+            selectedStudentIds.size ? btn('清空选人', { size: 'sm', variant: 'ghost', onClick: () => { selectedStudentIds.clear(); renderPendingList(); renderSnakeBar(); } }) : null,
+            canAssign ? btn('⚡ 按报名顺序一条龙分配座位', {
+              size: 'sm',
+              variant: 'primary',
+              disabled: !selStuCount || !pickedColsSorted.length,
+              onClick: (e) => runSelectedToCols(e && e.currentTarget),
+            }) : null
+          )
+        ),
+        quickColBtns.length ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+          el('span', { class: 'muted-sm' }, '快捷选列：'),
+          ...quickColBtns
+        ) : null,
+        el('div', { class: 'muted-sm', style: 'font-size:12px' }, '按报名时间先后顺序，在所选列内从第 1 排往后横向逐排一条龙依次接排（自动跳过不可用座与已占座）'),
+      ].filter(Boolean);
+
+      snakeBarHost.replaceChildren(el('div', { class: 'seat-snake-bar stack-sm' }, ...barChildren));
+    };
+
+    // 左侧待排座学员面板：生源学校 → 报考专业人数 → 学员名单三层树形勾选
+    const pSearch = el('input', { type: 'search', class: 'input input-sm', value: pendingKw, placeholder: '搜学校 / 报考专业 / 姓名 / 手机…', style: 'width:100%' });
+    const pListHost = el('div', { class: 'seat-pending-tree' });
     const pNoticeHost = el('div');
 
     const renderPendingList = () => {
@@ -1035,39 +1463,160 @@ export async function classrooms(m) {
       }
       if (pickedPending) {
         pNoticeHost.replaceChildren(el('div', { class: 'notice', 'data-tone': 'info', style: 'padding:6px 10px;font-size:12px' },
-          el('span', {}, '已选 ', el('strong', {}, pickedPending.name), pickedPending.school ? `（${pickedPending.school}）` : '', '，点右侧空座安排落座'),
+          el('span', {}, '单人落座模式：已选 ', el('strong', {}, pickedPending.name), pickedPending.school ? `（${pickedPending.school}）` : '', '，点右侧空座即可落座'),
           btn('取消', { size: 'sm', variant: 'ghost', onClick: () => { pickedPending = null; renderPendingList(); renderGridOnly(); } })
         ));
       } else {
         pNoticeHost.replaceChildren();
       }
-      const filtered = allPending.filter(p => matchKw(pendingKw, p.name, p.phone, p.school, p.class_name, p.report_no, p.major));
+      const filtered = allPending.filter(p => matchKw(pendingKw, p.name, p.phone, p.school, p.major, p.class_name, p.source_class, p.report_no));
       if (!filtered.length) {
         pListHost.replaceChildren(el('p', { class: 'muted', style: 'text-align:center;padding:18px 0' }, allPending.length ? '无匹配待排座学员' : '当前范围学员均已排座'));
         return;
       }
-      pListHost.replaceChildren(...filtered.map(p => {
-        const isPicked = pickedPending && Number(pickedPending.id) === Number(p.id);
-        return el('button', {
-          type: 'button',
-          class: isPicked ? 'pend-item is-picked' : 'pend-item',
-          onclick: () => {
-            if (!canAssign) { toast('当前为只读查看权限，无法分配座位', 'warn'); return; }
-            pickedPending = isPicked ? null : p;
+
+      // 按 生源学校 → 报考专业 分组并按人数降序
+      const schoolMap = new Map();
+      for (const p of filtered) {
+        const sch = String(p.school || '').trim() || '未填生源学校';
+        const maj = String(p.major || '').trim() || '未填报考专业';
+        if (!schoolMap.has(sch)) schoolMap.set(sch, { school: sch, students: [], majorMap: new Map() });
+        const sNode = schoolMap.get(sch);
+        sNode.students.push(p);
+        if (!sNode.majorMap.has(maj)) sNode.majorMap.set(maj, { major: maj, students: [] });
+        sNode.majorMap.get(maj).students.push(p);
+      }
+      const schoolGroups = [...schoolMap.values()].sort((a, b) => {
+        if ((a.school === '未填生源学校') !== (b.school === '未填生源学校')) return a.school === '未填生源学校' ? 1 : -1;
+        if (b.students.length !== a.students.length) return b.students.length - a.students.length;
+        return a.school.localeCompare(b.school, 'zh-CN');
+      });
+
+      const treeNodes = schoolGroups.map(sg => {
+        const sIds = sg.students.map(x => Number(x.id));
+        const sSelCnt = sIds.filter(id => selectedStudentIds.has(id)).length;
+        const sAll = sSelCnt > 0 && sSelCnt === sIds.length;
+        const sPart = sSelCnt > 0 && sSelCnt < sIds.length;
+        const isSchOpen = expandedSchools.has(sg.school) || Boolean(pendingKw.trim());
+
+        const schChk = el('input', {
+          type: 'checkbox',
+          class: 'assign-node-chk',
+          checked: sAll,
+          'aria-label': `全选 ${sg.school}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            if (sAll) sIds.forEach(id => selectedStudentIds.delete(id));
+            else sIds.forEach(id => selectedStudentIds.add(id));
             renderPendingList();
-            renderGridOnly();
+            renderSnakeBar();
           },
-        },
-          el('div', { class: 'row-between gap-1', style: 'align-items:center' },
-            el('div', { class: 'row gap-1', style: 'align-items:center;min-width:0' },
-              el('span', { class: 'seat-order-badge num' }, `#${p.rank || '—'}`),
-              el('strong', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.name)
+        });
+        schChk.indeterminate = sPart;
+
+        const majorGroups = [...sg.majorMap.values()].sort((a, b) => {
+          if (b.students.length !== a.students.length) return b.students.length - a.students.length;
+          return a.major.localeCompare(b.major, 'zh-CN');
+        });
+
+        const majorListNode = isSchOpen ? el('div', { class: 'seat-major-list' }, ...majorGroups.map(mg => {
+          const mKey = `${sg.school}\x00${mg.major}`;
+          const mIds = mg.students.map(x => Number(x.id));
+          const mSelCnt = mIds.filter(id => selectedStudentIds.has(id)).length;
+          const mAll = mSelCnt > 0 && mSelCnt === mIds.length;
+          const mPart = mSelCnt > 0 && mSelCnt < mIds.length;
+          const isMajOpen = expandedMajors.has(mKey) || Boolean(pendingKw.trim());
+
+          const majChk = el('input', {
+            type: 'checkbox',
+            class: 'assign-node-chk',
+            checked: mAll,
+            'aria-label': `全选 ${sg.school} ${mg.major}`,
+            onclick: (e) => {
+              e.stopPropagation();
+              if (mAll) mIds.forEach(id => selectedStudentIds.delete(id));
+              else mIds.forEach(id => selectedStudentIds.add(id));
+              renderPendingList();
+              renderSnakeBar();
+            },
+          });
+          majChk.indeterminate = mPart;
+
+          const stuNodes = isMajOpen ? el('div', { class: 'stack-sm', style: 'gap:4px;padding:4px 0 4px 18px' }, ...mg.students.map(p => {
+            const sid = Number(p.id);
+            const checked = selectedStudentIds.has(sid);
+            const isSingle = pickedPending && Number(pickedPending.id) === sid;
+            return el('div', {
+              class: ['row-between gap-1', isSingle ? 'pend-item is-picked' : ''].filter(Boolean).join(' '),
+              style: 'align-items:center;padding:4px 6px;border-radius:var(--radius-sm);font-size:12.5px',
+            },
+              el('label', { class: 'row gap-1', style: 'align-items:center;cursor:pointer;min-width:0;flex:1' },
+                el('input', {
+                  type: 'checkbox',
+                  class: 'assign-node-chk',
+                  checked,
+                  onchange: () => {
+                    if (selectedStudentIds.has(sid)) selectedStudentIds.delete(sid);
+                    else selectedStudentIds.add(sid);
+                    renderPendingList();
+                    renderSnakeBar();
+                  },
+                }),
+                el('span', { class: 'seat-order-badge num' }, `#${p.rank || '—'}`),
+                el('strong', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, p.name),
+                p.fee_ok === false ? pill('未缴', 'warn') : null
+              ),
+              canAssign ? btn(isSingle ? '已点' : '单排', {
+                size: 'sm',
+                variant: isSingle ? 'primary' : 'ghost',
+                onClick: () => {
+                  pickedPending = isSingle ? null : p;
+                  renderPendingList();
+                  renderGridOnly();
+                },
+              }) : null
+            );
+          })) : null;
+
+          return el('div', { class: 'stack-sm', style: 'gap:2px' },
+            el('div', {
+              class: 'assign-node-head',
+              style: 'cursor:pointer',
+              onclick: () => {
+                if (expandedMajors.has(mKey)) expandedMajors.delete(mKey);
+                else expandedMajors.add(mKey);
+                renderPendingList();
+              },
+            },
+              majChk,
+              el('span', { class: 'assign-node-chevron' }, isMajOpen ? '▾' : '▸'),
+              el('span', { class: 'assign-node-title' }, mg.major),
+              el('span', { class: 'assign-node-count num' }, mSelCnt > 0 ? `已选 ${mSelCnt}/${mg.students.length}人` : `${mg.students.length}人`)
             ),
-            pill(p.order_source || '建档顺序', ORDER_SOURCE_TONE[p.order_source] || 'neutral')
+            stuNodes
+          );
+        })) : null;
+
+        return el('div', { class: 'assign-tree-lv1' },
+          el('div', {
+            class: 'assign-node-head',
+            style: 'cursor:pointer',
+            onclick: () => {
+              if (expandedSchools.has(sg.school)) expandedSchools.delete(sg.school);
+              else expandedSchools.add(sg.school);
+              renderPendingList();
+            },
+          },
+            schChk,
+            el('span', { class: 'assign-node-chevron' }, isSchOpen ? '▾' : '▸'),
+            el('span', { class: 'assign-node-title' }, sg.school),
+            el('span', { class: 'assign-node-count num' }, sSelCnt > 0 ? `已选 ${sSelCnt}/${sg.students.length}人` : `${sg.students.length}人`)
           ),
-          el('div', { class: 'muted-sm', style: 'margin-top:2px' }, [p.school || '未填学校', p.class_name || '未分班', p.fee_ok === false ? '未缴齐' : ''].filter(Boolean).join(' · '))
+          majorListNode
         );
-      }));
+      });
+
+      pListHost.replaceChildren(...treeNodes);
     };
 
     const scopeSeg = cr.class_id ? segControl([
@@ -1075,60 +1624,138 @@ export async function classrooms(m) {
       { value: '1', label: '全校区未排' },
     ], String(allCampusFlag), async (v) => {
       allCampusFlag = Number(v);
+      selectedStudentIds.clear();
       await loadLayout(false);
     }, 'seg-sm') : null;
 
     pSearch.addEventListener('input', () => { pendingKw = pSearch.value; renderPendingList(); });
 
-    // 右侧教室网格
+    // 右侧教室网格（顶部分区带 + 逻辑列号勾选头 + 目标列高亮）
     const gridHost = el('div', { class: 'seat-canvas-wrap' });
     const renderGridOnly = () => {
       const cells = [];
+
+      // 计算沿 colsArr 排列的分区连续段
+      const buildZoneRuns = () => {
+        const runs = [];
+        for (const c of colsArr) {
+          const cm = colMetaMap.get(Number(c)) || { c, is_aisle: false, zone_name: '', display_col: c, label: `${c}列` };
+          const key = cm.is_aisle ? '__aisle__' : (cm.zone_name || '__public__');
+          const last = runs[runs.length - 1];
+          if (last && last.key === key) {
+            last.cols.push(c);
+          } else {
+            runs.push({ key, isAisle: !!cm.is_aisle, zoneName: cm.zone_name || '', cols: [c] });
+          }
+        }
+        return runs;
+      };
+
+      const appendZoneBandRow = () => {
+        const runs = buildZoneRuns();
+        const hasNamedZones = runs.some(rn => rn.zoneName || rn.isAisle);
+        if (!hasNamedZones) return;
+        cells.push(el('div', { class: 'seat-row-label muted-sm', style: 'font-size:10px' }, '分区'));
+        for (const rn of runs) {
+          if (rn.isAisle) {
+            cells.push(el('div', {
+              class: 'seat-zone-band is-aisle',
+              style: `grid-column:span ${rn.cols.length}`,
+            }, '过道'));
+          } else {
+            const allPicked = rn.cols.every(col => selectedCols.has(col));
+            const somePicked = rn.cols.some(col => selectedCols.has(col));
+            const zCls = rn.zoneName ? getZoneCls(rn.zoneName, cr.zones) : '';
+            const label = rn.zoneName || '公共区';
+            cells.push(el('button', {
+              type: 'button',
+              class: ['seat-zone-band', zCls, allPicked ? 'is-picked' : ''].filter(Boolean).join(' '),
+              style: `grid-column:span ${rn.cols.length}`,
+              title: `点击一键${allPicked ? '取消选中' : '全选'}「${label}」的 ${rn.cols.length} 列`,
+              onclick: () => {
+                if (allPicked) rn.cols.forEach(col => selectedCols.delete(col));
+                else rn.cols.forEach(col => selectedCols.add(col));
+                renderSnakeBar();
+                renderGridOnly();
+              },
+            }, `${allPicked ? '☑ ' : (somePicked ? '◐ ' : '')}${label}`));
+          }
+        }
+      };
+
       const appendColHeadRow = () => {
         cells.push(el('div', { class: 'seat-row-label muted-sm', style: 'font-size:10px' }, '列'));
         for (const c of colsArr) {
-          const colSeats = rowsArr.map(r => byKey.get(getSeatKey(r, c)) || { status: 'aisle' });
-          const allAisle = colSeats.length > 0 && colSeats.every(s => s.status === 'aisle');
-          const noUsableSeat = colSeats.length > 0 && !colSeats.some(s => s.status === 'seat');
-          const cs = (!allAisle && !noUsableSeat) ? resolveViewColSchool(c) : null;
-          const subLbl = allAisle ? '过道' : (noUsableSeat ? '无座' : (cs ? (cs.school || cs.name) : '公共列'));
-          const titleTxt = allAisle ? `${c}列 · 过道` : (noUsableSeat ? `${c}列 · 无座` : (cs ? `${c}列 · ${cs.school || cs.name}指定列` : `${c}列 · 公共列`));
-          const cls = ['seat-col-head', cs ? 'is-assigned' : '', cs ? getColorCls(cs.color) : ''].filter(Boolean).join(' ');
-          cells.push(el('div', { class: cls, title: titleTxt },
-            el('div', { class: 'num', style: 'font-weight:700;font-size:11px;line-height:1.1' }, `${c}列`),
-            el('div', { style: 'font-size:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, subLbl)
+          const cm = colMetaMap.get(Number(c)) || { c, is_aisle: false, zone_name: '', display_col: c, label: `${c}列` };
+          if (cm.is_aisle) {
+            cells.push(el('div', { class: 'seat-col-head is-aisle', title: '过道列' },
+              el('div', { class: 'muted-sm', style: 'font-size:10px' }, '过道')
+            ));
+            continue;
+          }
+          const isPicked = selectedCols.has(c);
+          const cs = resolveViewColSchool(c);
+          const zCls = cm.zone_name ? getZoneCls(cm.zone_name, cr.zones) : (cs ? getColorCls(cs.color) : '');
+          const freeN = seats.filter(s => s.status === 'seat' && !s.occupant && Number(s.c) === Number(c)).length;
+          const titleTxt = `${cm.label}（空座 ${freeN} 个，点击${isPicked ? '取消指定' : '指定为排座目标列'}）`;
+          cells.push(el('button', {
+            type: 'button',
+            class: ['seat-col-check', zCls, isPicked ? 'is-picked' : ''].filter(Boolean).join(' '),
+            title: titleTxt,
+            onclick: () => {
+              if (selectedCols.has(c)) selectedCols.delete(c);
+              else selectedCols.add(c);
+              renderSnakeBar();
+              renderGridOnly();
+            },
+          },
+            el('span', { class: 'num', style: 'font-weight:700;font-size:11px;line-height:1.1' }, `${isPicked ? '☑' : '☐'} ${cm.display_col}列`),
+            el('span', { style: 'font-size:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, `空${freeN}`)
           ));
         }
       };
 
-      if (perspective === 'student') appendColHeadRow();
+      if (perspective === 'student') {
+        appendZoneBandRow();
+        appendColHeadRow();
+      }
 
       for (const r of rowsArr) {
         cells.push(el('div', { class: 'seat-row-label num' }, `${r}排`));
         for (const c of colsArr) {
           const seat = byKey.get(getSeatKey(r, c)) || { r, c, status: 'aisle', zone: '', seat_no: '', note: '', occupant: null };
-          const zCls = getZoneCls(seat.zone, cr.zones);
+          const cm = colMetaMap.get(Number(c));
+          const colLabel = cm && !cm.is_aisle ? cm.label : `${c}列`;
+          const inPickedCol = selectedCols.has(c);
+          const zCls = getZoneCls(seat.zone || (cm && cm.zone_name), cr.zones);
+
           if (seat.status === 'aisle') {
             cells.push(el('div', { class: 'seat-cell is-aisle', 'aria-hidden': 'true' }));
           } else if (seat.status === 'broken') {
-            cells.push(el('div', {
+            cells.push(el(quickBrush ? 'button' : 'div', {
+              type: quickBrush ? 'button' : undefined,
               class: 'seat-cell is-broken',
-              title: `损坏不可用${seat.note ? `：${seat.note}` : ''}（修好后可在编排模式恢复）`,
+              title: `损坏不可用${seat.note ? `：${seat.note}` : ''}${quickBrush ? '（点击应用画笔）' : ''}`,
+              onclick: quickBrush ? () => applyQuickBrushToSeat(seat) : undefined,
             },
-              el('span', { style: 'font-weight:600;font-size:11px' }, '坏座'),
+              el('span', { style: 'font-weight:600;font-size:11px' }, '不可用'),
               seat.note ? el('span', { class: 'muted-sm', style: 'font-size:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, seat.note.slice(0, 4)) : null
             ));
           } else if (seat.status === 'wall') {
-            cells.push(el('div', {
+            cells.push(el(quickBrush ? 'button' : 'div', {
+              type: quickBrush ? 'button' : undefined,
               class: 'seat-cell is-wall',
-              title: `墙体/无此座${seat.note ? `：${seat.note}` : ''}`,
+              title: `无此座位${seat.note ? `：${seat.note}` : ''}${quickBrush ? '（点击应用画笔）' : ''}`,
+              onclick: quickBrush ? () => applyQuickBrushToSeat(seat) : undefined,
             },
-              el('span', { style: 'font-weight:600;font-size:11px' }, seat.note ? seat.note.slice(0, 3) : '墙体')
+              el('span', { style: 'font-weight:600;font-size:11px' }, seat.note ? seat.note.slice(0, 4) : '无此座')
             ));
           } else if (seat.status === 'disabled') {
-            cells.push(el('div', {
+            cells.push(el(quickBrush ? 'button' : 'div', {
+              type: quickBrush ? 'button' : undefined,
               class: 'seat-cell is-disabled',
               title: `不可用${seat.note ? `：${seat.note}` : ''}`,
+              onclick: quickBrush ? () => applyQuickBrushToSeat(seat) : undefined,
             }, el('span', { class: 'muted-sm', style: 'font-size:11px' }, seat.note ? seat.note.slice(0, 3) : '禁用')));
           } else if (seat.occupant) {
             const occ = seat.occupant;
@@ -1137,7 +1764,7 @@ export async function classrooms(m) {
                 type: 'button',
                 class: ['seat-cell is-used', zCls].filter(Boolean).join(' '),
                 style: 'opacity:.72;cursor:not-allowed',
-                title: `${shortSeatText(seat)}号座 · 已占（数据范围外学员，无权操作）`,
+                title: `${shortSeatText(seat)} · 已占（数据范围外学员，无权操作）`,
                 onclick: () => toast('该座位由数据范围外学员占用，无权操作', 'warn'),
               },
                 el('span', { class: 'muted-sm num', style: 'font-size:10.5px;line-height:1.1' }, shortSeatText(seat)),
@@ -1149,8 +1776,9 @@ export async function classrooms(m) {
             cells.push(el('button', {
               type: 'button',
               class: ['seat-cell is-used', zCls, isSel ? 'is-selected' : ''].filter(Boolean).join(' '),
-              title: `${c}列${r}排 · ${shortSeatText(seat)}号 · ${occ.name}${occ.school ? `（${occ.school}）` : ''}`,
+              title: `${r}排${colLabel} · ${shortSeatText(seat)} · ${occ.name}${occ.school ? `（${occ.school}）` : ''}`,
               onclick: () => {
+                if (quickBrush) { applyQuickBrushToSeat(seat); return; }
                 highlightOccSid = occ.student_id;
                 openSeatDetailDialog(seat);
               },
@@ -1164,9 +1792,10 @@ export async function classrooms(m) {
             const isHl = !!(pickedPending && canAssign && (!colSch || matchPicked));
             cells.push(el('button', {
               type: 'button',
-              class: ['seat-cell is-free', zCls, isHl ? 'is-highlight' : ''].filter(Boolean).join(' '),
-              title: `${c}列${r}排 · ${shortSeatText(seat)}号空座${colSch ? `（${colSch.school || colSch.name}指定列）` : '（公共列）'}`,
+              class: ['seat-cell is-free', zCls, isHl ? 'is-highlight' : '', inPickedCol ? 'in-picked-col' : ''].filter(Boolean).join(' '),
+              title: `${r}排${colLabel} · ${shortSeatText(seat)} 空座${inPickedCol ? '（已选为目标列）' : ''}`,
               onclick: async () => {
+                if (quickBrush) { await applyQuickBrushToSeat(seat); return; }
                 if (!canAssign) { toast('当前为只读查看权限', 'warn'); return; }
                 if (pickedPending) {
                   await tryAssignToSeat(seat, pickedPending);
@@ -1176,38 +1805,47 @@ export async function classrooms(m) {
               },
             },
               el('span', { class: 'muted-sm num', style: 'font-size:11px;line-height:1.1' }, shortSeatText(seat)),
-              el('span', { class: 'muted-sm', style: 'font-size:10.5px' }, seat.zone ? seat.zone.slice(0, 3) : '空')
+              el('span', { class: 'muted-sm', style: 'font-size:10.5px' }, inPickedCol ? '目标' : (seat.zone ? seat.zone.slice(0, 3) : '空'))
             ));
           }
         }
       }
 
-      if (perspective === 'teacher') appendColHeadRow();
+      if (perspective === 'teacher') {
+        appendColHeadRow();
+        appendZoneBandRow();
+      }
 
       gridHost.replaceChildren(el('div', { class: 'seat-grid', style: `--seat-cols:${cr.cols}` }, ...cells));
     };
 
-    const stageBar = el('div', { class: 'seat-stage' }, perspective === 'teacher' ? '讲 台 / 黑 板（老师讲台视角）' : '讲 台 / 黑 板');
+    const stageBar = el('div', { class: 'seat-stage' }, perspective === 'teacher' ? '【 讲 台 】（老师讲台视角）' : '【 讲 台 】');
     renderPendingList();
+    renderSnakeBar();
     renderGridOnly();
 
+    const headerPanelNodes = [toolbar, quickBrushBar, buildLegend(cr.zones, layout.stats)].filter(Boolean);
+    const rightPanelNodes = [];
+    if (perspective === 'student') rightPanelNodes.push(stageBar);
+    rightPanelNodes.push(gridHost);
+    if (perspective === 'teacher') rightPanelNodes.push(stageBar);
+
+    const leftHeadNodes = [
+      el('h3', { class: 'panel-title', style: 'margin:0;font-size:var(--text-sm)' }, `待排座学员（${(layout.pending_students || []).length}）`),
+    ];
+    if (scopeSeg) leftHeadNodes.push(scopeSeg);
+
     stageHost.replaceChildren(
-      el('section', { class: 'panel stack-sm' }, toolbar, schoolBar, buildLegend(cr.zones, layout.stats)),
+      el('section', { class: 'panel stack-sm' }, ...headerPanelNodes),
+      snakeBarHost,
       el('div', { class: 'classroom-shell' },
         el('section', { class: 'panel stack-sm' },
-          el('div', { class: 'row-between', style: 'align-items:center' },
-            el('h3', { class: 'panel-title', style: 'margin:0;font-size:var(--text-sm)' }, `待排座学员（${(layout.pending_students || []).length}）`),
-            scopeSeg
-          ),
+          el('div', { class: 'row-between', style: 'align-items:center' }, ...leftHeadNodes),
           pSearch,
           pNoticeHost,
           pListHost
         ),
-        el('section', { class: 'panel stack-sm' },
-          perspective === 'student' ? stageBar : null,
-          gridHost,
-          perspective === 'teacher' ? stageBar : null
-        )
+        el('section', { class: 'panel stack-sm' }, ...rightPanelNodes)
       )
     );
   }
@@ -1591,6 +2229,7 @@ export async function classrooms(m) {
         seats: [],
         pending_students: [],
         col_schools: {},
+        col_meta: [],
         schools: [],
         stats: { seat: 0, occupied: 0, free: 0, broken: 0, wall: 0, aisle: 0, disabled: 0 },
       };
@@ -1607,6 +2246,7 @@ export async function classrooms(m) {
         seats: r.seats || [],
         pending_students: r.pending_students || [],
         col_schools: r.col_schools || {},
+        col_meta: Array.isArray(r.col_meta) ? r.col_meta : [],
         schools: r.schools || [],
         stats: r.stats || { seat: 0, occupied: 0, free: 0, broken: 0, wall: 0, aisle: 0, disabled: 0 },
       };

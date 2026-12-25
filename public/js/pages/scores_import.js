@@ -101,7 +101,7 @@ export async function importStudents(m) {
       el('div', { class: 'notice', 'data-tone': 'info' },
         el('div', { class: 'stack-sm', style: 'gap:4px' },
           el('strong', {}, 'v5.0 采集分离与报到号生成说明'),
-          el('div', { class: 'muted-sm' }, '① 前半段导入信息（本页）：姓名、课型、性别、民族、学校、原专业、年级、报考专业、本人/家长电话、学费、报名时间、面授定金、是否住宿、房型、住宿费金额、面授审查、班级及已启用的自定义导入字段；'),
+          el('div', { class: 'muted-sm' }, '① 前半段导入信息（本页）：姓名、课型、性别、民族、学校、班级（生源学校）、原专业、年级、报考专业、招生主管、本人/家长电话、学费、报名时间、面授定金、是否住宿、房型、住宿费金额、面授审查、班级及已启用的自定义导入字段；'),
           el('div', { class: 'muted-sm' }, '② 后半段报到现场采集（报到台）：身份证号、拍照、健康状况、水卡、其它说明；报到号由系统在学员到校确认报到时按「班级编号 + 序号 + 姓氏」自动生成（如 01001张），Excel 无需填写！')
         )
       ),
@@ -132,9 +132,11 @@ export async function importStudents(m) {
     const sCourseType = colSelect(headers, autoMap.course_type ?? -1, true);
     const sEthnicity = colSelect(headers, autoMap.ethnicity ?? -1, true);
     const sSchool = colSelect(headers, autoMap.school ?? -1, true);
+    const sSourceClass = colSelect(headers, autoMap.source_class ?? -1, true);
     const sOrigMajor = colSelect(headers, autoMap.orig_major ?? -1, true);
     const sGrade = colSelect(headers, autoMap.grade ?? -1, true);
     const sMajor = colSelect(headers, autoMap.major ?? -1, true);
+    const sRecruitDirector = colSelect(headers, autoMap.recruit_director ?? -1, true);
     const sContact2Phone = colSelect(headers, autoMap.contact2_phone ?? -1, true);
     const sContact2Name = colSelect(headers, autoMap.contact2_name ?? -1, true);
     const sTuition = colSelect(headers, autoMap.tuition ?? -1, true);
@@ -153,8 +155,8 @@ export async function importStudents(m) {
     });
 
     const hasExtAuto = [
-      autoMap.report_no, autoMap.course_type, autoMap.ethnicity, autoMap.school, autoMap.orig_major,
-      autoMap.grade, autoMap.major, autoMap.contact2_phone, autoMap.contact2_name,
+      autoMap.report_no, autoMap.course_type, autoMap.ethnicity, autoMap.school, autoMap.source_class, autoMap.orig_major,
+      autoMap.grade, autoMap.major, autoMap.recruit_director, autoMap.contact2_phone, autoMap.contact2_name,
       autoMap.tuition, autoMap.lodging, autoMap.room_type, autoMap.lodging_fee_target,
       autoMap.face_deposit, autoMap.face_audit, autoMap.health_status, autoMap.signup_at,
       ...customSelects.map(x => Number(x.sel.value)),
@@ -183,9 +185,11 @@ export async function importStudents(m) {
         course_type: Number(sCourseType.value),
         ethnicity: Number(sEthnicity.value),
         school: Number(sSchool.value),
+        source_class: Number(sSourceClass.value),
         orig_major: Number(sOrigMajor.value),
         grade: Number(sGrade.value),
         major: Number(sMajor.value),
+        recruit_director: Number(sRecruitDirector.value),
         contact2_name: Number(sContact2Name.value),
         contact2_phone: Number(sContact2Phone.value),
         tuition: Number(sTuition.value),
@@ -265,7 +269,7 @@ export async function importStudents(m) {
         )
       ),
       el('details', { open: hasExtAuto ? true : undefined, style: 'border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px' },
-        el('summary', { class: 'muted-sm', style: 'cursor:pointer;font-weight:600' }, '住宿、缴费与学籍扩展列（学费 / 是否住宿 / 房型 / 住宿费金额 / 面授定金 / 面授审查 / 原专业 / 院校 / 课型 / 自定义字段）'),
+        el('summary', { class: 'muted-sm', style: 'cursor:pointer;font-weight:600' }, '住宿、缴费与学籍扩展列（学费 / 是否住宿 / 房型 / 住宿费金额 / 面授定金 / 面授审查 / 生源校班级 / 招生主管 / 原专业 / 院校 / 课型 / 自定义字段）'),
         el('div', { class: 'grid-3 mt-2' },
           el('div', { class: 'field' }, el('label', {}, '学费状态列（已交清/未交清）'), sTuition),
           el('div', { class: 'field' }, el('label', {}, '是否住宿列（住宿/走读）'), sLodging),
@@ -276,9 +280,11 @@ export async function importStudents(m) {
           el('div', { class: 'field' }, el('label', {}, '课型列'), sCourseType),
           el('div', { class: 'field' }, el('label', {}, '民族列'), sEthnicity),
           el('div', { class: 'field' }, el('label', {}, '在读/毕业学校列'), sSchool),
+          el('div', { class: 'field' }, el('label', {}, '班级（生源学校）列'), sSourceClass),
           el('div', { class: 'field' }, el('label', {}, '原专业列'), sOrigMajor),
           el('div', { class: 'field' }, el('label', {}, '年级列'), sGrade),
           el('div', { class: 'field' }, el('label', {}, '报考专业列'), sMajor),
+          el('div', { class: 'field' }, el('label', {}, '招生主管列'), sRecruitDirector),
           el('div', { class: 'field' }, el('label', {}, '家长电话/备用电话列'), sContact2Phone),
           el('div', { class: 'field' }, el('label', {}, '第二联系人姓名列'), sContact2Name),
           el('div', { class: 'field' }, el('label', {}, '报名时间列'), sSignupAt),
