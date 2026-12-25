@@ -55,7 +55,8 @@ const NAV_DOMAINS = [
     ico: 'building-2',
     children: [
       { key: 'campus-select', label: '校区选择', href: '#campus-hub?tab=campuses', route: 'campus-hub', param: ['tab', 'campuses'], isDefault: true, perm: CAMPUS_ANY_PERM },
-      { key: 'campus-dorm', label: '宿舍管理', href: '#campus-hub?tab=dorm', route: 'campus-hub', param: ['tab', 'dorm'], perm: ['dorm.view', 'dorm.assign', 'dorm.manage'] },
+      { key: 'campus-dorm-male', label: '男生宿舍', href: '#campus-hub?tab=dorm&sub=male', route: 'campus-hub', param: ['tab', 'dorm'], subParam: ['sub', 'male'], isDefaultSub: true, perm: ['dorm.view', 'dorm.assign', 'dorm.manage'] },
+      { key: 'campus-dorm-female', label: '女生宿舍', href: '#campus-hub?tab=dorm&sub=female', route: 'campus-hub', param: ['tab', 'dorm'], subParam: ['sub', 'female'], perm: ['dorm.view', 'dorm.assign', 'dorm.manage'] },
       { key: 'campus-classrooms', label: '教室管理', href: '#campus-hub?tab=classrooms', route: 'campus-hub', param: ['tab', 'classrooms'], perm: ['classroom.view', 'classroom.manage', 'classroom.assign'] },
       { key: 'campus-supplies', label: '物资管理', href: '#campus-hub?tab=supplies', route: 'campus-hub', param: ['tab', 'supplies'], perm: ['student.view', 'supply.record', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue'] },
       { key: 'campus-books', label: '教材管理', href: '#campus-hub?tab=books', route: 'campus-hub', param: ['tab', 'books'], perm: ['student.view', 'book.give'] },
@@ -376,6 +377,10 @@ function buildQuickActions() {
   if (has(['student.view', 'student.import'])) list.push({ ico: 'users', label: '学员管理 / 学员导入', keywords: 'xueyuan xuesheng student dangan daoru', run: () => navigate('#students', { view: 'all' }) });
   if (has(['student.view', 'student.edit'])) list.push({ ico: 'tag', label: '报到号批量管理', keywords: 'baodaohao report no bianhao', run: () => navigate('#students', { view: 'report_no' }) });
   if (has(CAMPUS_ANY_PERM)) list.push({ ico: 'building-2', label: '校区管理（宿舍/教室/物资/教材）', keywords: 'xiaoqu campus sushe jiaoshi wuzi', run: () => navigate('#campus-hub', { tab: 'campuses' }) });
+  if (has(['dorm.view', 'dorm.assign', 'dorm.manage'])) {
+    list.push({ ico: 'bed-double', label: '男生宿舍管理', keywords: 'nansheng sushe dorm male', run: () => navigate('#campus-hub', { tab: 'dorm', sub: 'male' }) });
+    list.push({ ico: 'bed-double', label: '女生宿舍管理', keywords: 'nvsheng sushe dorm female', run: () => navigate('#campus-hub', { tab: 'dorm', sub: 'female' }) });
+  }
   if (has(CLASS_ANY_PERM)) list.push({ ico: 'clipboard-list', label: '班级管理（选班/排座/考勤/巡查）', keywords: 'banji class zuowei kaoqin xuncha', run: () => navigate('#class-hub', { tab: 'classes' }) });
   if (has(['classroom.view', 'classroom.manage', 'classroom.assign'])) list.push({ ico: 'grid', label: '打开班级指排座位', keywords: 'jiaoshi zuowei classroom seat paizuo', run: () => navigate('#class-hub', { tab: 'seats' }) });
   if (has(['att.view', 'att.manual'])) list.push({ ico: 'maximize-2', label: '进入全屏考勤打卡模式', keywords: 'kiosk att kaoqin', hint: '大屏打卡', run: () => navigate('#attendance', { kiosk: '1' }) });
@@ -456,6 +461,11 @@ function syncNavHighlight() {
         else if (child.route === 'checkin' && pKey === 'station') {
           const legacyStep = qs.get('step') || '';
           if (legacyStep && (legacyStep === pVal || (pVal === 'card' && legacyStep === 'watercard'))) matched = true;
+        }
+        if (matched && child.subParam) {
+          const [spKey, spVal] = child.subParam;
+          const spActual = qs.get(spKey) || '';
+          matched = spActual === spVal || (!spActual && !!child.isDefaultSub);
         }
       }
     }

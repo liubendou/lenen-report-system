@@ -88,7 +88,7 @@ function findFloorSex(floors, dorms, campusVal, building, floorNum, excludeDormI
 }
 
 /* ---- 单个新建 / 编辑宿舍 ---- */
-export async function openDormModal({ existing = null, activeBuilding = '', campus = '', floors = [], dorms = [], onSaved, onDone } = {}) {
+export async function openDormModal({ existing = null, activeBuilding = '', campus = '', defaultSex = '男', floors = [], dorms = [], onSaved, onDone } = {}) {
   const [campusItems, classItems] = await Promise.all([
     getCampusItems().catch(() => []),
     getClassItems().catch(() => []),
@@ -106,9 +106,10 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
   const b = el('input', { class: 'input', value: existing ? existing.building : activeBuilding, placeholder: '如 1号楼' });
   const f = el('input', { class: 'input num', type: 'number', min: '1', max: '200', value: existing ? existing.floor : '1' });
   const r = el('input', { class: 'input', value: existing ? existing.room : '', placeholder: '如 101' });
+  const initSex = existing ? existing.sex : (defaultSex === '女' ? '女' : '男');
   const sx = el('select', { class: 'select' },
-    el('option', { value: '男', selected: !existing || existing.sex === '男' }, '男'),
-    el('option', { value: '女', selected: existing && existing.sex === '女' }, '女')
+    el('option', { value: '男', selected: initSex === '男' }, '男'),
+    el('option', { value: '女', selected: initSex === '女' }, '女')
   );
   const beds = el('input', { class: 'input num', type: 'number', min: '1', max: '20', value: existing ? existing.beds : '4' });
   const initRoomType = existing ? (existing.room_type || '') : defaultRoomTypeForBeds(4);
@@ -274,7 +275,7 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
 }
 
 /* ---- 智能新建宿舍（楼层独立分男女 + 默认床铺模板 + 专属/混合归属 + 标不可用/跳过） ---- */
-export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuilding = '', campus = '', onCreated, onSingleCreate } = {}) {
+export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuilding = '', campus = '', defaultSex = '男', onCreated, onSingleCreate } = {}) {
   const [campusItems, classItems] = await Promise.all([
     getCampusItems().catch(() => []),
     getClassItems().catch(() => []),
@@ -293,8 +294,8 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
   const numEnd = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '999', value: '12' });
   const prefix = el('input', { class: 'input input-sm', value: '', placeholder: '可选前缀如 A' });
   const defSex = el('select', { class: 'select input-sm' },
-    el('option', { value: '男' }, '男生层'),
-    el('option', { value: '女' }, '女生层')
+    el('option', { value: '男', selected: defaultSex !== '女' }, '男生层'),
+    el('option', { value: '女', selected: defaultSex === '女' }, '女生层')
   );
   const defBeds = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '20', value: '4' });
   const defRoomType = classCombo(defaultRoomTypeForBeds(4), ROOM_TYPE_PRESETS, '如 4人间 / 6人间 / 独卫4人间', 'input input-sm');

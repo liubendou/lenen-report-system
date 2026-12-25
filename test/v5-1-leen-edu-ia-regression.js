@@ -184,8 +184,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.1.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.2.0 与 170 条路由',
-      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.2.0'),
+    ok('服务启动日志确认版本 5.2.1 与 170 条路由',
+      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.2.1'),
       proc.getStdout().trim());
 
     const adm = jar();

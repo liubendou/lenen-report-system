@@ -888,10 +888,98 @@ export async function classrooms(m) {
     }
   }
 
+  async function updateSingleSeatStatus(seat, nextStatus, nextNote, btnEl = null) {
+    const cr = layout.classroom;
+    if (!cr || !canManage) return false;
+    if (seat.status === 'aisle') return false;
+    if (seat.occupant && nextStatus !== 'seat') {
+      toast(`该座已排「${seat.occupant.name}」，请先取消座位再标为不可用`, 'warn');
+      return false;
+    }
+    const cmList = (Array.isArray(layout.col_meta) && layout.col_meta.length)
+      ? layout.col_meta
+      : buildFallbackColMeta(cr, layout.seats || [], cr.zones || []);
+    const cm = cmList.find(x => Number(x.c) === Number(seat.c));
+    const restoreZone = seat.zone || (cm && !cm.is_aisle ? (cm.zone_name || '') : '');
+    const restoreSeatNo = seat.seat_no || (cm && !cm.is_aisle ? `${seat.r}排${cm.display_col}列` : `${seat.r}-${seat.c}`);
+    const r = await runAction(btnEl, () => api('/api/classroom/seats/batch-update', {
+      classroom_id: cr.id,
+      updates: [{
+        seat_id: seat.id || undefined,
+        r: seat.r,
+        c: seat.c,
+        status: nextStatus,
+        zone: nextStatus === 'seat' ? restoreZone : '',
+        seat_no: nextStatus === 'seat' ? restoreSeatNo : '',
+        note: String(nextNote || '').trim().slice(0, 40),
+      }],
+    }), {
+      okMsg: nextStatus === 'seat' ? '座位已恢复可用' : (nextStatus === 'broken' ? '已标为损坏不可用' : '已标为墙体/无此座位'),
+    });
+    if (r === undefined) return false;
+    sfx('ok');
+    await loadList(true);
+    return true;
+  }
+
+  function openUnusableSeatDialog(seat) {
+    const cr = layout.classroom;
+    if (!cr) return;
+    if (!canManage) {
+      toast(`该座位当前状态：${seat.status === 'broken' ? '损坏不可用' : (seat.status === 'wall' ? '无此座位' : '不可用')}${seat.note ? `（${seat.note}）` : ''}`, 'info');
+      return;
+    }
+    const statusLabel = seat.status === 'broken' ? '损坏不可用' : (seat.status === 'wall' ? '墙体/无此座位' : '旧禁用');
+    const noteInp = el('input', {
+      class: 'input input-sm',
+      maxlength: 40,
+      value: seat.note || '',
+      placeholder: '原因备注（如 桌椅损坏 / 墙体突出 / 承重柱）',
+    });
+    const presetRow = el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+      el('span', { class: 'muted-sm' }, '快捷原因：'),
+      ...[...BROKEN_REASONS, ...WALL_REASONS].map(rs => el('button', {
+        type: 'button',
+        class: 'qp-btn',
+        style: 'padding:2px 8px;font-size:12px',
+        onclick: () => { noteInp.value = rs; },
+      }, rs))
+    );
+    openDialog({
+      title: `不可用座位管理：${cr.name} · ${seat.r}排 ${seat.c}列`,
+      description: `当前状态：${statusLabel}${seat.note ? `（${seat.note}）` : ''}。可直接恢复为正常可用座位，或修改不可用类型。`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '原因备注'), noteInp),
+        presetRow
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '标为损坏不可用',
+          variant: 'outline',
+          onClick: async ({ event }) => updateSingleSeatStatus(seat, 'broken', noteInp.value.trim() || '桌椅损坏', event && event.currentTarget),
+        },
+        {
+          label: '标为墙体/无此座',
+          variant: 'outline',
+          onClick: async ({ event }) => updateSingleSeatStatus(seat, 'wall', noteInp.value.trim() || '墙体突出', event && event.currentTarget),
+        },
+        {
+          label: '恢复为可用座位',
+          variant: 'primary',
+          onClick: async ({ event }) => updateSingleSeatStatus(seat, 'seat', '', event && event.currentTarget),
+        },
+      ],
+    });
+  }
+
   function openSeatAssignDialog(seat) {
     const cr = layout.classroom;
     const allP = layout.pending_students || [];
-    if (!allP.length) { toast('暂无未排座学员，可先切换到「全校区未落座」', 'warn'); return; }
+    if (!allP.length && !canManage) {
+      toast('暂无未排座学员，可先切换到「全校区未落座」', 'warn');
+      return;
+    }
 
     const colSch = resolveViewColSchool(seat.c);
     const targetSchool = colSch ? String(colSch.school || colSch.name || '').trim() : String(seat.zone || '').trim();
@@ -905,7 +993,7 @@ export async function classrooms(m) {
       return (a.rank || 9999) - (b.rank || 9999);
     });
 
-    const stuSel = el('select', { class: 'select' },
+    const stuSel = sorted.length ? el('select', { class: 'select' },
       ...sorted.map(p => {
         const isMine = targetSchool && String(p.school || '').trim() === targetSchool;
         const tags = [
@@ -916,24 +1004,72 @@ export async function classrooms(m) {
         ].filter(Boolean).join(' · ');
         return el('option', { value: p.id }, `#${p.rank || '—'} ${p.name}（${tags}）`);
       })
-    );
+    ) : null;
+
+    const noteInp = canManage ? el('input', {
+      class: 'input input-sm',
+      maxlength: 40,
+      value: '',
+      placeholder: '可选原因：桌椅损坏 / 墙体突出 / 承重柱',
+    }) : null;
+
+    const bodyParts = [];
+    if (stuSel && canAssign) {
+      bodyParts.push(el('div', { class: 'field' }, el('label', {}, '安排学员落座'), stuSel));
+    } else if (!sorted.length) {
+      bodyParts.push(el('div', { class: 'notice', 'data-tone': 'info' },
+        el('span', {}, '当前暂无未排座学员（若需排座可先导入学员或切「全校区未落座」）；若该座不能用，可直接下方一键标记。')
+      ));
+    }
+    if (canManage && noteInp) {
+      bodyParts.push(
+        el('div', { class: 'stack-sm', style: 'padding-top:10px;border-top:1px dashed var(--border)' },
+          el('div', { class: 'muted-sm', style: 'font-weight:600' }, '或将该座位标记为不可用（排座时自动跳过）：'),
+          noteInp,
+          el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+            ...[...BROKEN_REASONS, ...WALL_REASONS].map(rs => el('button', {
+              type: 'button',
+              class: 'qp-btn',
+              style: 'padding:2px 8px;font-size:12px',
+              onclick: () => { noteInp.value = rs; },
+            }, rs))
+          )
+        )
+      );
+    }
+
+    const actions = [{ label: '取消', variant: 'outline' }];
+    if (canManage) {
+      actions.push(
+        {
+          label: '标为损坏不可用',
+          variant: 'destructive-outline',
+          onClick: async ({ event }) => updateSingleSeatStatus(seat, 'broken', (noteInp && noteInp.value.trim()) || '桌椅损坏', event && event.currentTarget),
+        },
+        {
+          label: '标为墙体/无此座',
+          variant: 'outline',
+          onClick: async ({ event }) => updateSingleSeatStatus(seat, 'wall', (noteInp && noteInp.value.trim()) || '墙体突出', event && event.currentTarget),
+        }
+      );
+    }
+    if (stuSel && canAssign) {
+      actions.push({
+        label: '确认安排落座',
+        variant: 'primary',
+        onClick: async () => {
+          const hit = sorted.find(p => Number(p.id) === Number(stuSel.value));
+          if (!hit) return false;
+          return tryAssignToSeat(seat, hit);
+        },
+      });
+    }
 
     openDialog({
-      title: `安排落座：${cr.name} · ${seat.c}列 ${seat.r}排 · ${shortSeatText(seat)}号`,
-      description: targetSchool ? `本列为「${targetSchool}」指定列，已将该校学员优先排在最前。` : '当前为公共列空座，按报名先后顺序排列。',
-      content: el('div', { class: 'field' }, el('label', {}, '选择学员'), stuSel),
-      actions: [
-        { label: '取消', variant: 'outline' },
-        {
-          label: '确认安排',
-          variant: 'primary',
-          onClick: async () => {
-            const hit = sorted.find(p => Number(p.id) === Number(stuSel.value));
-            if (!hit) return false;
-            return tryAssignToSeat(seat, hit);
-          },
-        },
-      ],
+      title: `座位操作：${cr.name} · ${seat.r}排 ${seat.c}列 · ${shortSeatText(seat)}号`,
+      description: targetSchool ? `本列为「${targetSchool}」指定列；可安排学员落座，或直接标记为损坏/无此座位。` : '可为该空座安排学员，或直接标记为损坏不可用 / 墙体无此座位。',
+      content: el('div', { class: 'stack-sm' }, ...bodyParts),
+      actions,
     });
   }
 
@@ -1266,46 +1402,37 @@ export async function classrooms(m) {
     );
 
     // 教室平面图上方快捷不可用座位标注画笔工具条
-    const quickBrushBar = canManage ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
-      el('span', { class: 'muted-sm', style: 'font-weight:600' }, '快捷标座画笔：'),
+    const brushTip = el('span', { class: 'muted-sm' }, '');
+    const brushBarCls = () => `seat-brush-bar${quickBrush ? ` is-active is-${quickBrush}` : ''}`;
+    const syncBrushTip = () => {
+      if (!quickBrushBar) return;
+      quickBrushBar.className = brushBarCls();
+      if (quickBrush === 'broken') brushTip.textContent = '画笔已开启：连续点击下方空座位格，一键标为「损坏不可用」并自动保存';
+      else if (quickBrush === 'wall') brushTip.textContent = '画笔已开启：连续点击下方空座位格，一键标为「墙体/无此座位」并自动保存';
+      else if (quickBrush === 'seat') brushTip.textContent = '画笔已开启：点击下方不可用座位格，一键恢复为正常可用座';
+      else brushTip.textContent = '提示：可直接点任意座位弹窗标不可用，或切换右侧画笔批量连点标记';
+    };
+    const quickBrushBar = canManage ? el('div', { class: brushBarCls() },
+      el('span', { class: 'seat-brush-label' }, '不可用座位标记画笔：'),
       segControl([
-        { value: '', label: '正常排座 / 选座' },
-        { value: 'broken', label: '损坏不可用', tone: 'danger' },
-        { value: 'wall', label: '无此座位', tone: 'warn' },
+        { value: '', label: '正常排座' },
+        { value: 'broken', label: '标损坏不可用', tone: 'danger' },
+        { value: 'wall', label: '标墙体/无此座', tone: 'warn' },
         { value: 'seat', label: '恢复可用', tone: 'ok' },
       ], quickBrush, (v) => {
         quickBrush = v;
+        syncBrushTip();
         renderGridOnly();
       }, 'seg-sm'),
-      el('span', { class: 'muted-sm' }, quickBrush ? '点击下方任意空座位格即可一键标注并保存' : '勾选左侧学员与上方目标列，一键按报名序一条龙排座')
+      brushTip
     ) : null;
+    syncBrushTip();
 
     async function applyQuickBrushToSeat(seat) {
       if (!canManage || !quickBrush) return;
-      if (seat.status === 'aisle') return;
-      if (seat.occupant && quickBrush !== 'seat') {
-        toast(`该座已排「${seat.occupant.name}」，请先取消座位再标为不可用`, 'warn');
-        return;
-      }
       const nextStatus = quickBrush;
       const nextNote = nextStatus === 'broken' ? '桌椅损坏' : (nextStatus === 'wall' ? '无此座位' : '');
-      const r = await runAction(null, () => api('/api/classroom/seats/batch-update', {
-        classroom_id: cr.id,
-        updates: [{
-          seat_id: seat.id || undefined,
-          r: seat.r,
-          c: seat.c,
-          status: nextStatus,
-          zone: nextStatus === 'seat' ? (seat.zone || '') : '',
-          seat_no: seat.seat_no || '',
-          note: nextNote,
-        }],
-      }), {
-        okMsg: nextStatus === 'seat' ? '座位已恢复可用' : (nextStatus === 'broken' ? '已标为损坏不可用' : '已标为无此座位'),
-      });
-      if (r === undefined) return;
-      sfx('ok');
-      await loadList(true);
+      await updateSingleSeatStatus(seat, nextStatus, nextNote, null);
     }
 
     // 执行「按报名顺序一条龙分配座位」
@@ -1732,30 +1859,30 @@ export async function classrooms(m) {
           if (seat.status === 'aisle') {
             cells.push(el('div', { class: 'seat-cell is-aisle', 'aria-hidden': 'true' }));
           } else if (seat.status === 'broken') {
-            cells.push(el(quickBrush ? 'button' : 'div', {
-              type: quickBrush ? 'button' : undefined,
+            cells.push(el(canManage ? 'button' : 'div', {
+              type: canManage ? 'button' : undefined,
               class: 'seat-cell is-broken',
-              title: `损坏不可用${seat.note ? `：${seat.note}` : ''}${quickBrush ? '（点击应用画笔）' : ''}`,
-              onclick: quickBrush ? () => applyQuickBrushToSeat(seat) : undefined,
+              title: `损坏不可用${seat.note ? `：${seat.note}` : ''}${quickBrush ? '（点击应用画笔）' : (canManage ? '（点击可恢复可用或改备注）' : '')}`,
+              onclick: canManage ? () => (quickBrush ? applyQuickBrushToSeat(seat) : openUnusableSeatDialog(seat)) : undefined,
             },
               el('span', { style: 'font-weight:600;font-size:11px' }, '不可用'),
               seat.note ? el('span', { class: 'muted-sm', style: 'font-size:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, seat.note.slice(0, 4)) : null
             ));
           } else if (seat.status === 'wall') {
-            cells.push(el(quickBrush ? 'button' : 'div', {
-              type: quickBrush ? 'button' : undefined,
+            cells.push(el(canManage ? 'button' : 'div', {
+              type: canManage ? 'button' : undefined,
               class: 'seat-cell is-wall',
-              title: `无此座位${seat.note ? `：${seat.note}` : ''}${quickBrush ? '（点击应用画笔）' : ''}`,
-              onclick: quickBrush ? () => applyQuickBrushToSeat(seat) : undefined,
+              title: `无此座位${seat.note ? `：${seat.note}` : ''}${quickBrush ? '（点击应用画笔）' : (canManage ? '（点击可恢复可用或改备注）' : '')}`,
+              onclick: canManage ? () => (quickBrush ? applyQuickBrushToSeat(seat) : openUnusableSeatDialog(seat)) : undefined,
             },
               el('span', { style: 'font-weight:600;font-size:11px' }, seat.note ? seat.note.slice(0, 4) : '无此座')
             ));
           } else if (seat.status === 'disabled') {
-            cells.push(el(quickBrush ? 'button' : 'div', {
-              type: quickBrush ? 'button' : undefined,
+            cells.push(el(canManage ? 'button' : 'div', {
+              type: canManage ? 'button' : undefined,
               class: 'seat-cell is-disabled',
-              title: `不可用${seat.note ? `：${seat.note}` : ''}`,
-              onclick: quickBrush ? () => applyQuickBrushToSeat(seat) : undefined,
+              title: `不可用${seat.note ? `：${seat.note}` : ''}${canManage ? '（点击可恢复可用）' : ''}`,
+              onclick: canManage ? () => (quickBrush ? applyQuickBrushToSeat(seat) : openUnusableSeatDialog(seat)) : undefined,
             }, el('span', { class: 'muted-sm', style: 'font-size:11px' }, seat.note ? seat.note.slice(0, 3) : '禁用')));
           } else if (seat.occupant) {
             const occ = seat.occupant;
@@ -1796,8 +1923,8 @@ export async function classrooms(m) {
               title: `${r}排${colLabel} · ${shortSeatText(seat)} 空座${inPickedCol ? '（已选为目标列）' : ''}`,
               onclick: async () => {
                 if (quickBrush) { await applyQuickBrushToSeat(seat); return; }
-                if (!canAssign) { toast('当前为只读查看权限', 'warn'); return; }
-                if (pickedPending) {
+                if (!canAssign && !canManage) { toast('当前为只读查看权限', 'warn'); return; }
+                if (pickedPending && canAssign) {
                   await tryAssignToSeat(seat, pickedPending);
                 } else {
                   openSeatAssignDialog(seat);

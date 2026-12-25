@@ -21,6 +21,11 @@ const RESOURCE_TABS = [
   { key: 'books', label: '教材管理', ico: 'book-open', perm: ['student.view', 'book.give'] },
 ];
 
+const DORM_SUBPILLS = [
+  { key: 'male', label: '男生宿舍' },
+  { key: 'female', label: '女生宿舍' },
+];
+
 const SUPPLY_SUBPILLS = [
   { key: 'dorm_supplies', label: '宿舍物资', perm: ['student.view', 'supply.record'] },
   { key: 'office', label: '办公物资借还', perm: ['office.manage', 'office.loan', 'report.view'] },
@@ -37,7 +42,10 @@ export async function campusHub(m) {
   if (activeTab !== 'campuses' && !visibleTabs.some(t => t.key === activeTab)) {
     activeTab = visibleTabs.length ? visibleTabs[0].key : 'campuses';
   }
-  let supplySub = hp.get('sub') || (visibleSupplySubs[0] ? visibleSupplySubs[0].key : 'dorm_supplies');
+  const rawSub = hp.get('sub') || '';
+  const rawSex = hp.get('sex') || '';
+  let dormSub = (rawSub === 'female' || rawSex === '女') ? 'female' : 'male';
+  let supplySub = rawSub || (visibleSupplySubs[0] ? visibleSupplySubs[0].key : 'dorm_supplies');
   if (!visibleSupplySubs.some(s => s.key === supplySub)) {
     supplySub = visibleSupplySubs[0] ? visibleSupplySubs[0].key : 'dorm_supplies';
   }
@@ -82,7 +90,9 @@ export async function campusHub(m) {
     if (selectedCampus) cur.set('campus', selectedCampus);
     else cur.delete('campus');
     if (activeTab === 'supplies') cur.set('sub', supplySub);
+    else if (activeTab === 'dorm') cur.set('sub', dormSub);
     else cur.delete('sub');
+    cur.delete('sex');
     const nextHash = `#campus-hub?${cur.toString()}`;
     if (location.hash !== nextHash) {
       history.replaceState(null, '', nextHash);
@@ -194,7 +204,23 @@ export async function campusHub(m) {
       )
     );
 
-    if (activeTab === 'supplies' && visibleSupplySubs.length > 1) {
+    if (activeTab === 'dorm') {
+      subpillsHost.replaceChildren(
+        el('div', { class: 'ctx-subpills', role: 'tablist', 'aria-label': '男女生宿舍页面切换' },
+          ...DORM_SUBPILLS.map(sp => el('button', {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': String(sp.key === dormSub),
+            class: sp.key === dormSub ? `qp-btn is-active dorm-subpill is-${sp.key}` : `qp-btn dorm-subpill is-${sp.key}`,
+            onclick: () => {
+              if (dormSub === sp.key) return;
+              dormSub = sp.key;
+              renderAll();
+            },
+          }, sp.label))
+        )
+      );
+    } else if (activeTab === 'supplies' && visibleSupplySubs.length > 1) {
       subpillsHost.replaceChildren(
         el('div', { class: 'ctx-subpills', role: 'tablist', 'aria-label': '物资子分类' },
           ...visibleSupplySubs.map(sp => el('button', {

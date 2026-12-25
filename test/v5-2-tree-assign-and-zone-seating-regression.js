@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.2.0 与 170 条路由',
-      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.2.0'),
+    ok('服务启动日志确认版本 5.2.1 与 170 条路由',
+      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.2.1'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -449,6 +449,24 @@ function walkJsFiles(dir, out = []) {
       seatN2 && seatN2.r === 2 && seatN2.c === 2,
       JSON.stringify({ res: reSeatOver.j, n1: seatN1 && [seatN1.r, seatN1.c], n2: seatN2 && [seatN2.r, seatN2.c] }));
 
+    // ================= 5.5 v5.2.1 男女生宿舍分页面筛选与导出校验 =================
+    console.log('5.5 v5.2.1 男女生宿舍分页面导出与自动分配性别隔离');
+    await adm.call('POST', '/api/dorms/save', { campus: '东校区', building: '1号楼', floor: 1, room: '101', sex: '男', beds: 4 });
+    await adm.call('POST', '/api/dorms/save', { campus: '东校区', building: '1号楼', floor: 2, room: '201', sex: '女', beds: 4 });
+    const dmSheetM = await adm.call('GET', '/api/export/dorm-sheet?campus=%E4%B8%9C%E6%A0%A1%E5%8C%BA&sex=%E7%94%B7');
+    const dmSheetF = await adm.call('GET', '/api/export/dorm-sheet?campus=%E4%B8%9C%E6%A0%A1%E5%8C%BA&sex=%E5%A5%B3');
+    const hoSheetF = await adm.call('GET', '/api/export/handover-sheet?campus=%E4%B8%9C%E6%A0%A1%E5%8C%BA&sex=%E5%A5%B3');
+    ok('dorm-sheet 与 handover-sheet 支持 sex=男/女 独立隔离且标题含性别',
+      dmSheetM.status === 200 && dmSheetM.j.title.includes('男生宿舍分配表') && dmSheetM.j.rooms.length === 1 && dmSheetM.j.rooms[0].sex === '男' &&
+      dmSheetF.status === 200 && dmSheetF.j.title.includes('女生宿舍分配表') && dmSheetF.j.rooms.length === 1 && dmSheetF.j.rooms[0].sex === '女' &&
+      hoSheetF.status === 200 && hoSheetF.j.title.includes('女生宿舍交接清单') && hoSheetF.j.rooms.length === 1 && hoSheetF.j.rooms[0].sex === '女',
+      JSON.stringify({ m: dmSheetM.j && dmSheetM.j.rooms.length, f: dmSheetF.j && dmSheetF.j.rooms.length, hf: hoSheetF.j && hoSheetF.j.rooms.length }));
+
+    const autoDryF = await adm.call('POST', '/api/dorm/auto', { campus: '东校区', sex: '女', dry_run: true });
+    ok('POST /api/dorm/auto 支持 sex=女 仅预分配女生宿舍',
+      autoDryF.status === 200 && (autoDryF.j.details || []).every(x => x.sex === '女'),
+      JSON.stringify(autoDryF.j));
+
     // ================= 6. 前端静态安全红线检查 =================
     console.log('6. 全仓前端静态安全红线检查');
     const jsFiles = walkJsFiles(path.join(ROOT, 'public', 'js'));
@@ -471,13 +489,16 @@ function walkJsFiles(dir, out = []) {
     const ckSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'checkin.js'), 'utf8');
     const prSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'print.js'), 'utf8');
     const stuSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'students.js'), 'utf8');
-    ok('全仓 public/js 零 .innerHTML/裸 storage/?v=/replaceChildren(null)/影院，且含四级树与一条龙钩子',
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'main.js'), 'utf8');
+    const dormSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'dorm.js'), 'utf8');
+    ok('全仓 public/js 零 .innerHTML/裸 storage/?v=/replaceChildren(null)/影院，且含男女分宿与直接标不可用座钩子',
       innerHtmlHits.length === 0 && storageHits.length === 0 && verHits.length === 0 &&
       nullChildHits.length === 0 && !clsSrc.includes('影院') && !ckSrc.includes('影院') && !prSrc.includes('影院') &&
-      stuSrc.includes('assign-tree-hub') && clsSrc.includes('selected_to_cols') && prSrc.includes('pr-seat-zone-head'),
+      stuSrc.includes('assign-tree-hub') && clsSrc.includes('selected_to_cols') && clsSrc.includes('openUnusableSeatDialog') &&
+      prSrc.includes('pr-seat-zone-head') && mainSrc.includes('男生宿舍') && mainSrc.includes('女生宿舍') && dormSrc.includes('getScopedDorms'),
       JSON.stringify({ innerHtmlHits, storageHits, verHits, nullChildHits }));
 
-    console.log(`\nv5.2.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    console.log(`\nv5.2.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

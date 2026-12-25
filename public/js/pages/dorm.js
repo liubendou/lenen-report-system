@@ -176,6 +176,7 @@ export async function dorm(m) {
     const qs = new URLSearchParams();
     if (withFormat) qs.set('format', withFormat);
     if (activeCampus) qs.set('campus', activeCampus);
+    if (activeSex) qs.set('sex', activeSex);
     if (viewMode === 'grid' && activeBuilding) qs.set('building', activeBuilding);
     const s = qs.toString();
     return s ? `?${s}` : '';
@@ -375,6 +376,8 @@ export async function dorm(m) {
     });
   }
 
+  const inCampusHub = (location.hash || '').startsWith('#campus-hub');
+  let activeSex = (hp.get('sub') === 'female' || hp.get('sex') === '女') ? '女' : '男';
   let viewMode = hp.get('view') || 'grid'; // grid | occ | rooms
   let activeCampus = hp.get('campus') || ''; // '' = 全部, '__none__' = 未归属, else 校区名
   let activeBuilding = hp.get('b') || '';
@@ -385,11 +388,21 @@ export async function dorm(m) {
   let gridRoomType = '';
   let campusItems = [];
   let unassignedCount = 0;
-  const occFilter = { kw: '', b: '', sex: '', cls: '', status: '' };
-  const roomFilter = { kw: '', b: '', sex: '', status: '', cls: '', rt: '' };
+  const occFilter = { kw: '', b: '', cls: '', status: '' };
+  const roomFilter = { kw: '', b: '', status: '', cls: '', rt: '' };
   let data = { dorms: [], floors: [], occupants: [], pending: [], pending_truncated: false, pending_limit: 2000 };
   let loadSeq = 0;
   let clearPickedUi = null;
+
+  const getScopedDorms = () => data.dorms.filter(d => d.sex === activeSex);
+  const getScopedOccupants = () => data.occupants.filter(o => o.sex === activeSex);
+  const getScopedPending = () => data.pending.filter(p => p.sex === activeSex);
+  const sexTitle = () => (activeSex === '女' ? '女生宿舍' : '男生宿舍');
+  const syncDormHash = () => {
+    const params = { view: viewMode === 'grid' ? '' : viewMode, b: activeBuilding, campus: activeCampus };
+    if (!inCampusHub) params.sex = activeSex;
+    setHashParams(params);
+  };
 
   const campusBarHost = el('div');
   const claimBarHost = el('div', { hidden: true });
@@ -415,6 +428,7 @@ export async function dorm(m) {
       existing,
       activeBuilding,
       campus: existing ? undefined : currentCampusParam(),
+      defaultSex: activeSex,
       floors: data.floors,
       dorms: data.dorms,
       onSaved: () => reload(true),
@@ -428,6 +442,7 @@ export async function dorm(m) {
       floors: data.floors,
       activeBuilding,
       campus: currentCampusParam(),
+      defaultSex: activeSex,
       onCreated: async (building, _r, selectedCampus) => {
         activeBuilding = building;
         if (selectedCampus !== undefined && activeCampus && activeCampus !== (selectedCampus || '__none__')) {
@@ -659,7 +674,7 @@ export async function dorm(m) {
       pickedPending = null;
       occFilter.b = '';
       roomFilter.b = '';
-      setHashParams({ view: viewMode === 'grid' ? '' : viewMode, b: '', campus: activeCampus });
+      syncDormHash();
       reload(false);
     }));
   }
@@ -724,7 +739,7 @@ export async function dorm(m) {
     const syncBuildings = () => {
       const cp = cpSel.value;
       const blds = [...new Set(
-        data.dorms
+        getScopedDorms()
           .filter(d => !cp || (d.campus || '') === cp)
           .map(d => d.building)
           .filter(Boolean)
@@ -739,7 +754,7 @@ export async function dorm(m) {
     async function runPreview() {
       prevWrap.replaceChildren(el('p', { class: 'muted' }, '正在计算分配方案…'));
       try {
-        const payload = { dry_run: true, strategy: stratSel.value, building: bSel.value };
+        const payload = { dry_run: true, strategy: stratSel.value, building: bSel.value, sex: activeSex };
         if (cpSel.value) payload.campus = cpSel.value;
         const r = await api('/api/dorm/auto', payload);
         lastPreview = r;
@@ -775,8 +790,8 @@ export async function dorm(m) {
     bSel.addEventListener('change', runPreview);
 
     openDialog({
-      title: '智能自动分配（预览模式）',
-      description: '严格按同校区、本班专属优先→混合宿舍原则匹配已缴齐未分宿学生，并自动分配空床铺；预览不会改动数据库',
+      title: `${sexTitle()} · 智能自动分配（预览模式）`,
+      description: `严格按同校区、本班专属优先→混合宿舍原则，仅匹配当前「${sexTitle()}」已缴齐未分宿${activeSex}生并自动分配空床铺；预览不会改动数据库`,
       size: 'lg',
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'row gap-1' },
@@ -795,7 +810,7 @@ export async function dorm(m) {
           iconName: 'sparkles',
           onClick: async ({ event }) => {
             if (!lastPreview || !lastPreview.assigned) { toast('没有可分配的学生', 'warn'); return false; }
-            const payload = { dry_run: false, strategy: stratSel.value, building: bSel.value };
+            const payload = { dry_run: false, strategy: stratSel.value, building: bSel.value, sex: activeSex };
             if (cpSel.value) payload.campus = cpSel.value;
             const r = await runAction(event && event.currentTarget, () => api('/api/dorm/auto', payload), {
               okMsg: (ret) => `自动分配完成：成功 ${ret.assigned} 人`,
@@ -1225,40 +1240,44 @@ export async function dorm(m) {
 
   /* ---- 渲染三视图 ---- */
   function renderSummary() {
-    const total = data.dorms.reduce((a, d) => a + d.beds, 0);
-    const used = data.dorms.reduce((a, d) => a + d.used, 0);
-    const freeM = data.dorms.filter(d => d.sex === '男' && !d.bad).reduce((a, d) => a + Math.max(0, d.beds - d.used), 0);
-    const freeF = data.dorms.filter(d => d.sex === '女' && !d.bad).reduce((a, d) => a + Math.max(0, d.beds - d.used), 0);
-    const readyPend = data.pending.filter(p => p.fee_ok).length;
-    const exclusiveCnt = data.dorms.filter(d => d.class_id).length;
+    const dormsList = getScopedDorms();
+    const pendList = getScopedPending();
+    const total = dormsList.reduce((a, d) => a + d.beds, 0);
+    const used = dormsList.reduce((a, d) => a + d.used, 0);
+    const freeBeds = dormsList.filter(d => !d.bad).reduce((a, d) => a + Math.max(0, d.beds - d.used), 0);
+    const readyPend = pendList.filter(p => p.fee_ok && !isLodgingUnpaid(p)).length;
+    const exclusiveCnt = dormsList.filter(d => d.class_id).length;
+    const sLbl = `${activeSex}生`;
     summaryWrap.replaceChildren(
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '宿舍总间数'), el('div', { class: 'kpi-val' }, `${data.dorms.length}`), el('div', { class: 'kpi-sub num' }, `专属 ${exclusiveCnt} · 不可用 ${data.dorms.filter(d => d.bad).length}`)),
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '床位占用'), el('div', { class: 'kpi-val' }, `${used}/${total}`), el('div', { class: 'kpi-sub num' }, `入住率 ${total ? Math.round(used / total * 100) : 0}%`)),
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '男生空床'), el('div', { class: 'kpi-val' }, `${freeM}`)),
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '女生空床'), el('div', { class: 'kpi-val' }, `${freeF}`)),
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '待分宿学生'), el('div', { class: 'kpi-val' }, `${data.pending.length}${data.pending_truncated ? '+' : ''}`), el('div', { class: 'kpi-sub num' }, `其中已缴齐 ${readyPend} 人`))
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}宿舍间数`), el('div', { class: 'kpi-val' }, `${dormsList.length}`), el('div', { class: 'kpi-sub num' }, `专属 ${exclusiveCnt} · 不可用 ${dormsList.filter(d => d.bad).length}`)),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}床位占用`), el('div', { class: 'kpi-val' }, `${used}/${total}`), el('div', { class: 'kpi-sub num' }, `入住率 ${total ? Math.round(used / total * 100) : 0}%`)),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}空床`), el('div', { class: 'kpi-val' }, `${freeBeds}`)),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `待分宿${sLbl}`), el('div', { class: 'kpi-val' }, `${pendList.length}${data.pending_truncated ? '+' : ''}`), el('div', { class: 'kpi-sub num' }, `其中可分宿 ${readyPend} 人`))
     );
   }
 
   function renderGridView() {
-    const buildings = [...new Set(data.dorms.map(d => d.building).filter(Boolean))].sort();
+    const scopedDorms = getScopedDorms();
+    const scopedOccs = getScopedOccupants();
+    const scopedPend = getScopedPending();
+    const buildings = [...new Set(scopedDorms.map(d => d.building).filter(Boolean))].sort();
     if (activeBuilding && !buildings.includes(activeBuilding)) activeBuilding = '';
     if (!activeBuilding && buildings.length) activeBuilding = buildings[0];
 
     const occByDorm = new Map();
-    for (const o of data.occupants) {
+    for (const o of scopedOccs) {
       if (!occByDorm.has(o.dorm_id)) occByDorm.set(o.dorm_id, []);
       occByDorm.get(o.dorm_id).push(o);
     }
 
     // 左侧待分宿队列（保留筛选词）
-    const pKw = el('input', { type: 'search', class: 'input input-sm', value: pendingKw, placeholder: '搜待分宿姓名/班级…', style: 'width:100%' });
+    const pKw = el('input', { type: 'search', class: 'input input-sm', value: pendingKw, placeholder: `搜待分宿${activeSex}生姓名/班级…`, style: 'width:100%' });
     const pList = el('div', { class: 'pend-list' });
     const pBanner = el('div', { class: 'notice', 'data-tone': 'info', hidden: true });
     const pTruncHost = el('div');
 
     const renderPending = () => {
-      if (pickedPending && !data.pending.some(x => x.id === pickedPending.id)) pickedPending = null;
+      if (pickedPending && !scopedPend.some(x => x.id === pickedPending.id)) pickedPending = null;
       pBanner.hidden = !pickedPending;
       if (pickedPending) {
         const missingCampus = campusItems.length > 0 && !String(pickedPending.campus || '').trim();
@@ -1315,14 +1334,14 @@ export async function dorm(m) {
       const tn = truncatedNotice({ truncated: data.pending_truncated, limit: data.pending_limit }, '待分宿列表已截断');
       pTruncHost.replaceChildren(...(tn ? [tn] : []));
 
-      const list = sortPending(data.pending.filter(p => {
+      const list = sortPending(scopedPend.filter(p => {
         if (p.lodging === '走读') return false;
         if (pendQuick === 'ready' && (!p.fee_ok || isLodgingUnpaid(p))) return false;
         if (pendQuick === 'unpaid' && p.fee_ok && !isLodgingUnpaid(p)) return false;
         return matchKw(pendingKw, p.name, p.campus, p.class_name, p.sex, p.phone, p.room_type);
       }));
       if (!list.length) {
-        pList.replaceChildren(el('p', { class: 'muted', style: 'text-align:center;padding:18px 0' }, data.pending.length ? '无匹配待分宿学生' : '所有学生均已分配宿舍'));
+        pList.replaceChildren(el('p', { class: 'muted', style: 'text-align:center;padding:18px 0' }, scopedPend.length ? `无匹配待分宿${activeSex}生` : `所有${activeSex}生均已分配宿舍`));
         return;
       }
       pList.replaceChildren(...list.map(p => el('button', {
@@ -1358,34 +1377,34 @@ export async function dorm(m) {
     const doorBtnHost = el('div');
     const rmSearch = el('input', { type: 'search', class: 'input input-sm', value: roomKw, placeholder: '筛选房号/户型/班级/学生…', style: 'width:168px' });
     const gridRtSel = el('select', { class: 'select select-sm', 'aria-label': '按户型筛选' });
-    fillSelect(gridRtSel, '全部户型', [...new Set(data.dorms.map(d => d.room_type).filter(Boolean))].sort());
+    fillSelect(gridRtSel, '全部户型', [...new Set(scopedDorms.map(d => d.room_type).filter(Boolean))].sort());
     if (gridRoomType) gridRtSel.value = gridRoomType;
 
     const renderBuildingTabs = () => {
       if (!buildings.length) {
-        bTabsHost.replaceChildren(el('h2', { class: 'panel-title' }, '房态总览'));
+        bTabsHost.replaceChildren(el('h2', { class: 'panel-title' }, `${sexTitle()}房态总览`));
         doorBtnHost.replaceChildren();
         return;
       }
       bTabsHost.replaceChildren(quickPillsBar(
-        buildings.map(b => ({ key: b, label: b, count: data.dorms.filter(d => d.building === b).length })),
+        buildings.map(b => ({ key: b, label: b, count: scopedDorms.filter(d => d.building === b).length })),
         activeBuilding,
         (b) => {
           activeBuilding = b;
-          setHashParams({ view: viewMode === 'grid' ? '' : viewMode, b, campus: activeCampus });
+          syncDormHash();
           renderBuildingTabs();
           renderFloors();
         }
       ));
       const printNodes = [];
       if (activeBuilding) {
-        const bLabel = `${activeCampus && activeCampus !== '__none__' ? activeCampus + ' · ' : ''}${activeBuilding}`;
+        const bLabel = `${activeCampus && activeCampus !== '__none__' ? activeCampus + ' · ' : ''}${activeBuilding}（${sexTitle()}）`;
         printNodes.push(btn('打印本楼门贴', {
           size: 'sm', variant: 'outline', iconName: 'printer',
-          onClick: () => printDormDoorCards(data.dorms.filter(d => d.building === activeBuilding), data.occupants, bLabel),
+          onClick: () => printDormDoorCards(scopedDorms.filter(d => d.building === activeBuilding), scopedOccs, bLabel),
         }));
         if (canManage) {
-          const bRooms = data.dorms.filter(d => d.building === activeBuilding);
+          const bRooms = scopedDorms.filter(d => d.building === activeBuilding);
           const freeIds = bRooms.filter(d => d.used === 0).map(d => d.id);
           const occCnt = bRooms.length - freeIds.length;
           printNodes.push(btn('删除本楼空房', {
@@ -1393,7 +1412,7 @@ export async function dorm(m) {
             variant: 'destructive-outline',
             iconName: 'trash',
             disabled: !freeIds.length,
-            title: freeIds.length ? `删除 ${freeIds.length} 间空房（跳过 ${occCnt} 间有人入住）` : '当前楼栋没有可删除的空房',
+            title: freeIds.length ? `删除 ${freeIds.length} 间${activeSex}生空房（跳过 ${occCnt} 间有人入住）` : `当前楼栋没有可删除的${activeSex}生空房`,
             onClick: async (e) => {
               const target = e && e.currentTarget;
               const scopeTip = activeCampus === '' ? '（当前为全部校区视图，仅删除下方可见楼栋空房）' : '';
@@ -1413,11 +1432,11 @@ export async function dorm(m) {
     };
 
     const renderFloors = () => {
-      if (!data.dorms.length) {
-        floorHost.replaceChildren(emptyState('building-2', '还没有创建宿舍', canManage ? '点击右上角「新建宿舍」即可按楼层分男女批量生成房态' : '请联系宿管或校长创建宿舍'));
+      if (!scopedDorms.length) {
+        floorHost.replaceChildren(emptyState('building-2', `还没有创建${sexTitle()}`, canManage ? `点击右上角「新建宿舍」即可直接生成${sexTitle()}房态` : `请联系宿管或校长创建${sexTitle()}`));
         return;
       }
-      const list = data.dorms.filter(d => {
+      const list = scopedDorms.filter(d => {
         if (activeBuilding && d.building !== activeBuilding) return false;
         if (gridRoomType && String(d.room_type || '') !== gridRoomType) return false;
         const names = (occByDorm.get(d.id) || []).map(o => o.name).join(' ');
@@ -1570,7 +1589,7 @@ export async function dorm(m) {
       pBanner,
       el('div', { class: 'dorm-layout' },
         el('section', { class: 'panel stack-sm' },
-          el('h2', { class: 'panel-title' }, '待分宿队列（已缴齐优先）'),
+          el('h2', { class: 'panel-title' }, `待分宿${activeSex}生（已缴齐优先）`),
           pSeg,
           pKw,
           pTruncHost,
@@ -1594,21 +1613,18 @@ export async function dorm(m) {
 
   function renderOccView() {
     clearPickedUi = null;
-    const kw = el('input', { type: 'search', class: 'input input-sm filter-kw', value: occFilter.kw, placeholder: '搜索姓名、班级、手机、楼栋、宿舍或经办人…' });
+    const scopedDorms = getScopedDorms();
+    const scopedOccs = getScopedOccupants();
+    const kw = el('input', { type: 'search', class: 'input input-sm filter-kw', value: occFilter.kw, placeholder: `搜索${activeSex}生姓名、班级、手机、楼栋、宿舍或经办人…` });
     const bSel = el('select', { class: 'select select-sm' });
-    const sxSel = el('select', { class: 'select select-sm' },
-      el('option', { value: '' }, '全部性别'),
-      el('option', { value: '男', selected: occFilter.sex === '男' }, '男'),
-      el('option', { value: '女', selected: occFilter.sex === '女' }, '女')
-    );
     const clSel = el('select', { class: 'select select-sm' });
     const stSel = el('select', { class: 'select select-sm' },
       el('option', { value: '' }, '全部状态'),
       ...STUDENT_STATUSES.map(s => el('option', { value: s, selected: occFilter.status === s }, s))
     );
-    fillSelect(bSel, '全部楼栋', [...new Set(data.dorms.map(d => d.building).filter(Boolean))].sort());
+    fillSelect(bSel, '全部楼栋', [...new Set(scopedDorms.map(d => d.building).filter(Boolean))].sort());
     if (occFilter.b) bSel.value = occFilter.b;
-    fillSelect(clSel, '全部班级', [...new Set(data.occupants.map(o => o.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
+    fillSelect(clSel, '全部班级', [...new Set(scopedOccs.map(o => o.class_name).filter(Boolean))].sort(), [['__none__', '未分班']]);
     if (occFilter.cls) clSel.value = occFilter.cls;
 
     const dt = createDataTable({
@@ -1656,9 +1672,8 @@ export async function dorm(m) {
       emptyTitle: '暂无已分宿学生',
     });
 
-    const getFiltered = () => data.occupants.filter(o => {
+    const getFiltered = () => scopedOccs.filter(o => {
       if (occFilter.b && o.building !== occFilter.b) return false;
-      if (occFilter.sex && o.sex !== occFilter.sex) return false;
       if (occFilter.cls === '__none__' && o.class_name) return false;
       if (occFilter.cls && occFilter.cls !== '__none__' && o.class_name !== occFilter.cls) return false;
       if (occFilter.status && o.status !== occFilter.status) return false;
@@ -1667,7 +1682,6 @@ export async function dorm(m) {
     const refresh = () => dt.setRows(getFiltered(), { resetPage: true });
     kw.addEventListener('input', () => { occFilter.kw = kw.value; refresh(); });
     bSel.addEventListener('change', () => { occFilter.b = bSel.value; refresh(); });
-    sxSel.addEventListener('change', () => { occFilter.sex = sxSel.value; refresh(); });
     clSel.addEventListener('change', () => { occFilter.cls = clSel.value; refresh(); });
     stSel.addEventListener('change', () => { occFilter.status = stSel.value; refresh(); });
     refresh();
@@ -1675,46 +1689,43 @@ export async function dorm(m) {
     const resetBtn = btn('重置', {
       size: 'sm', variant: 'ghost', className: 'btn-reset',
       onClick: () => {
-        occFilter.kw = ''; occFilter.b = ''; occFilter.sex = ''; occFilter.cls = ''; occFilter.status = '';
-        kw.value = ''; bSel.value = ''; sxSel.value = ''; clSel.value = ''; stSel.value = '';
+        occFilter.kw = ''; occFilter.b = ''; occFilter.cls = ''; occFilter.status = '';
+        kw.value = ''; bSel.value = ''; clSel.value = ''; stSel.value = '';
         refresh();
       },
     });
 
     stageWrap.replaceChildren(el('section', { class: 'panel' },
       el('div', { class: 'panel-head' },
-        el('h2', { class: 'panel-title' }, `学生分宿明细（${data.occupants.length} 人）`),
+        el('h2', { class: 'panel-title' }, `${activeSex}生分宿明细（${scopedOccs.length} 人）`),
         el('div', { class: 'row gap-1' },
           btn('打印分宿表', {
             size: 'sm', variant: 'outline', iconName: 'printer',
             onClick: () => {
               const rows = getFiltered();
-              printTableSheet('学生分宿名单', `共 ${rows.length} 人`, ['姓名', '性别', '校区', '班级', '楼栋', '楼层', '宿舍号', '床位', '手机号', '经办人'],
+              printTableSheet(`${activeSex}生分宿名单`, `共 ${rows.length} 人`, ['姓名', '性别', '校区', '班级', '楼栋', '楼层', '宿舍号', '床位', '手机号', '经办人'],
                 rows.map(o => [o.name, o.sex, o.campus || '未归属', o.class_name || '未分班', o.building, o.floor, o.room, o.bed_name || (o.bed_no ? `${o.bed_no}号床` : '待编床'), o.phone || '', opText(o)]));
             },
           }),
-          canExport ? btn('导出 Excel', { size: 'sm', variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/report/dorm-assign?format=xlsx', '学生分宿名单.xlsx').catch(e => toast(e.message, 'err')) }) : null
+          canExport ? btn('导出 Excel', { size: 'sm', variant: 'outline', iconName: 'download', onClick: () => downloadFile('/api/export/dorm-sheet' + buildSheetQuery('xlsx'), `${sexTitle()}分配表.xlsx`).catch(e => toast(e.message, 'err')) }) : null
         )
       ),
-      el('div', { class: 'filter-bar' }, kw, bSel, sxSel, clSel, stSel, resetBtn, densityButton()),
+      el('div', { class: 'filter-bar' }, kw, bSel, clSel, stSel, resetBtn, densityButton()),
       dt.el
     ));
   }
 
   function renderRoomsView() {
     clearPickedUi = null;
+    const scopedDorms = getScopedDorms();
+    const scopedOccs = getScopedOccupants();
     const occByDorm = new Map();
-    for (const o of data.occupants) {
+    for (const o of scopedOccs) {
       if (!occByDorm.has(o.dorm_id)) occByDorm.set(o.dorm_id, []);
       occByDorm.get(o.dorm_id).push(o.name);
     }
-    const kw = el('input', { type: 'search', class: 'input input-sm filter-kw', value: roomFilter.kw, placeholder: '搜楼栋、房号、班级、在住学生或备注…' });
+    const kw = el('input', { type: 'search', class: 'input input-sm filter-kw', value: roomFilter.kw, placeholder: `搜${sexTitle()}楼栋、房号、班级、在住学生或备注…` });
     const bSel = el('select', { class: 'select select-sm' });
-    const sxSel = el('select', { class: 'select select-sm' },
-      el('option', { value: '' }, '全部性别'),
-      el('option', { value: '男', selected: roomFilter.sex === '男' }, '男'),
-      el('option', { value: '女', selected: roomFilter.sex === '女' }, '女')
-    );
     const clsSel = el('select', { class: 'select select-sm' });
     const rtSel = el('select', { class: 'select select-sm', 'aria-label': '按户型筛选' });
     const stSel = el('select', { class: 'select select-sm' },
@@ -1723,12 +1734,12 @@ export async function dorm(m) {
       el('option', { value: 'full', selected: roomFilter.status === 'full' }, '已满'),
       el('option', { value: 'bad', selected: roomFilter.status === 'bad' }, '不可用')
     );
-    fillSelect(bSel, '全部楼栋', [...new Set(data.dorms.map(d => d.building).filter(Boolean))].sort());
+    fillSelect(bSel, '全部楼栋', [...new Set(scopedDorms.map(d => d.building).filter(Boolean))].sort());
     if (roomFilter.b) bSel.value = roomFilter.b;
-    const exclNames = [...new Set(data.dorms.map(d => d.class_name).filter(Boolean))].sort();
+    const exclNames = [...new Set(scopedDorms.map(d => d.class_name).filter(Boolean))].sort();
     fillSelect(clsSel, '全部归属', exclNames, [['__mixed__', '仅混合宿舍']]);
     if (roomFilter.cls) clsSel.value = roomFilter.cls;
-    fillSelect(rtSel, '全部户型', [...new Set(data.dorms.map(d => d.room_type).filter(Boolean))].sort());
+    fillSelect(rtSel, '全部户型', [...new Set(scopedDorms.map(d => d.room_type).filter(Boolean))].sort());
     if (roomFilter.rt) rtSel.value = roomFilter.rt;
 
     const dt = createDataTable({
@@ -1807,9 +1818,8 @@ export async function dorm(m) {
       emptyIcon: 'building-2',
       emptyTitle: '暂无匹配宿舍',
     });
-    const refresh = () => dt.setRows(data.dorms.filter(d => {
+    const refresh = () => dt.setRows(scopedDorms.filter(d => {
       if (roomFilter.b && d.building !== roomFilter.b) return false;
-      if (roomFilter.sex && d.sex !== roomFilter.sex) return false;
       if (roomFilter.rt && String(d.room_type || '') !== roomFilter.rt) return false;
       if (roomFilter.cls === '__mixed__' && d.class_id) return false;
       if (roomFilter.cls && roomFilter.cls !== '__mixed__' && d.class_name !== roomFilter.cls) return false;
@@ -1820,7 +1830,6 @@ export async function dorm(m) {
     }), { resetPage: true });
     kw.addEventListener('input', () => { roomFilter.kw = kw.value; refresh(); });
     bSel.addEventListener('change', () => { roomFilter.b = bSel.value; refresh(); });
-    sxSel.addEventListener('change', () => { roomFilter.sex = sxSel.value; refresh(); });
     rtSel.addEventListener('change', () => { roomFilter.rt = rtSel.value; refresh(); });
     clsSel.addEventListener('change', () => { roomFilter.cls = clsSel.value; refresh(); });
     stSel.addEventListener('change', () => { roomFilter.status = stSel.value; refresh(); });
@@ -1829,20 +1838,20 @@ export async function dorm(m) {
     const resetBtn = btn('重置', {
       size: 'sm', variant: 'ghost', className: 'btn-reset',
       onClick: () => {
-        roomFilter.kw = ''; roomFilter.b = ''; roomFilter.sex = ''; roomFilter.rt = ''; roomFilter.cls = ''; roomFilter.status = '';
-        kw.value = ''; bSel.value = ''; sxSel.value = ''; rtSel.value = ''; clsSel.value = ''; stSel.value = '';
+        roomFilter.kw = ''; roomFilter.b = ''; roomFilter.rt = ''; roomFilter.cls = ''; roomFilter.status = '';
+        kw.value = ''; bSel.value = ''; rtSel.value = ''; clsSel.value = ''; stSel.value = '';
         refresh();
       },
     });
 
     stageWrap.replaceChildren(el('section', { class: 'panel' },
-      el('div', { class: 'filter-bar' }, kw, bSel, sxSel, rtSel, clsSel, stSel, resetBtn, densityButton()),
+      el('div', { class: 'filter-bar' }, kw, bSel, rtSel, clsSel, stSel, resetBtn, densityButton()),
       dt.el
     ));
   }
 
   function renderView() {
-    setHashParams({ view: viewMode === 'grid' ? '' : viewMode, b: activeBuilding, campus: activeCampus });
+    syncDormHash();
     if (viewMode === 'grid') renderGridView();
     else if (viewMode === 'occ') renderOccView();
     else renderRoomsView();
@@ -1903,15 +1912,44 @@ export async function dorm(m) {
     state.openDormDrawer = null;
   };
 
+  const headerHost = el('div');
+  const sexSeg = !inCampusHub ? segControl([
+    { value: '男', label: '男生宿舍' },
+    { value: '女', label: '女生宿舍' },
+  ], activeSex, (v) => {
+    if (v === activeSex) return;
+    activeSex = v;
+    activeBuilding = '';
+    pickedPending = null;
+    occFilter.b = '';
+    roomFilter.b = '';
+    renderDormHeader();
+    renderSummary();
+    renderView();
+  }) : null;
+
   const actions = [
+    sexSeg,
     modeSeg,
     canAssign ? btn('智能自动分配', { variant: 'outline', iconName: 'sparkles', onClick: openAutoAssignDialog }) : null,
     canManage ? btn('单间补充', { variant: 'outline', iconName: 'plus', onClick: () => launchSingleDorm(null) }) : null,
     canManage ? btn('新建宿舍', { iconName: 'building-2', onClick: launchSmartBuilder }) : null,
   ].filter(Boolean);
 
+  function renderDormHeader() {
+    const sLbl = sexTitle();
+    headerHost.replaceChildren(
+      pageHeader(
+        sLbl,
+        `独立展示「${sLbl}」房态、空床与待分宿${activeSex}生，支持班级专属/混合宿舍、床铺级分配与钥匙交接`,
+        actions
+      )
+    );
+  }
+  renderDormHeader();
+
   const sheetBar = el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
-    el('div', { class: 'muted-sm' }, '标准表单打印与导出（按当前校区与楼栋筛选）：'),
+    el('div', { class: 'muted-sm' }, '标准表单打印与导出（仅含当前性别、校区与楼栋）：'),
     el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
       btn('打印宿舍分配表', {
         size: 'sm', variant: 'outline', iconName: 'printer',
@@ -1923,13 +1961,13 @@ export async function dorm(m) {
       }),
       canExport ? btn('导出宿舍分配表(.xlsx)', {
         size: 'sm', variant: 'outline', iconName: 'download',
-        onClick: () => downloadFile('/api/export/dorm-sheet' + buildSheetQuery('xlsx'), '宿舍分配表.xlsx').catch(e => toast(e.message, 'err')),
+        onClick: () => downloadFile('/api/export/dorm-sheet' + buildSheetQuery('xlsx'), `${sexTitle()}分配表.xlsx`).catch(e => toast(e.message, 'err')),
       }) : null,
       btn('打印/导出交接清单', {
         size: 'sm', variant: 'outline', iconName: 'clipboard-list',
         onClick: () => openDialog({
-          title: '宿舍交接清单（打印 / 导出）',
-          description: '按当前校区与楼栋筛选生成标准《宿舍交接清单》',
+          title: `${sexTitle()}交接清单（打印 / 导出）`,
+          description: `按当前「${sexTitle()}」、校区与楼栋筛选生成标准《宿舍交接清单》`,
           content: el('p', { class: 'muted' }, '可直接浏览器 A4 打印，或下载标准 Excel (.xlsx) 表格存档。'),
           actions: [
             { label: '关闭', variant: 'outline' },
@@ -1938,7 +1976,7 @@ export async function dorm(m) {
               variant: 'outline',
               iconName: 'download',
               onClick: () => {
-                downloadFile('/api/export/handover-sheet' + buildSheetQuery('xlsx'), '宿舍交接清单.xlsx').catch(e => toast(e.message, 'err'));
+                downloadFile('/api/export/handover-sheet' + buildSheetQuery('xlsx'), `${sexTitle()}交接清单.xlsx`).catch(e => toast(e.message, 'err'));
               },
             }] : []),
             {
@@ -1958,7 +1996,7 @@ export async function dorm(m) {
   );
 
   m.append(
-    pageHeader('宿舍楼控', '楼层独立分男女、支持班级专属/混合宿舍、床铺级分配与钥匙/锁全流程交接', actions),
+    headerHost,
     el('div', { class: 'stack' }, campusBarHost, claimBarHost, sheetBar, summaryWrap, stageWrap)
   );
   await reload(false);
@@ -1966,7 +2004,15 @@ export async function dorm(m) {
   const preAssign = Number(hp.get('assign') || 0);
   if (preAssign) {
     const hit = data.pending.find(p => p.id === preAssign);
-    if (hit) { pickedPending = hit; viewMode = 'grid'; modeSeg.setValue('grid'); renderView(); }
+    if (hit) {
+      if (hit.sex === '男' || hit.sex === '女') {
+        activeSex = hit.sex;
+        if (sexSeg) sexSeg.setValue(activeSex);
+        renderDormHeader();
+        renderSummary();
+      }
+      pickedPending = hit; viewMode = 'grid'; modeSeg.setValue('grid'); renderView();
+    }
   }
   const preRoom = Number(hp.get('room') || 0);
   if (preRoom) openRoomDrawer(preRoom);
