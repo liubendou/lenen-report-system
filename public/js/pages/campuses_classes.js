@@ -219,15 +219,27 @@ export async function campusesClasses(m) {
       el('option', { value: '', selected: initTid === '' }, '暂不指定班主任'),
       ...teacherItems.map(t => el('option', { value: String(t.id), selected: initTid === String(t.id) }, `${t.name}${t.position ? `（${t.position}）` : ''}`))
     );
+    const classCodeInp = el('input', {
+      class: 'input num',
+      value: existing ? (existing.class_code || '') : '',
+      maxlength: 20,
+      placeholder: '如 01 或 LC01（可选）',
+      'aria-label': '班级编号',
+    });
     const noteInp = el('input', { class: 'input', value: existing ? (existing.note || '') : '', maxlength: 200, placeholder: '可选备注（教室等）' });
     const sortInp = el('input', { class: 'input num', type: 'number', value: existing ? String(existing.sort_order || 0) : '0', style: 'width:110px' });
 
     openDialog({
       title: existing ? `编辑班级：${existing.name}` : '新建班级',
-      description: existing ? '修改名称会自动同步更新关联学生与收费方案的班级字段' : '支持选择所属校区、班主任，并可一次批量创建多个班级',
+      description: existing ? '修改名称会自动同步更新关联学生与收费方案的班级字段' : '支持选择所属校区、班主任、班级编号，并可一次批量创建多个班级',
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'field' }, el('label', {}, '所属校区（可选）'), cpSel),
         el('div', { class: 'field' }, el('label', {}, existing ? '班级名称' : '班级名称（支持批量）'), nameInp),
+        el('div', { class: 'field' },
+          el('label', {}, '班级编号（可选）'),
+          classCodeInp,
+          el('span', { class: 'field-hint' }, '如 01 或 LC01，用于报到确认时自动生成报到号「班级编号+序号+姓氏」（批量建多班时请逐班编辑编号）')
+        ),
         el('div', { class: 'field' }, el('label', {}, '班主任（可选）'), htSel),
         el('div', { class: 'field' }, el('label', {}, '备注（可选）'), noteInp),
         el('div', { class: 'field' }, el('label', {}, '排序权重（数值越小越靠前）'), sortInp)
@@ -242,13 +254,14 @@ export async function campusesClasses(m) {
             const target = event && event.currentTarget;
             const campusId = cpSel.value ? Number(cpSel.value) : null;
             const headTeacherId = htSel.value ? Number(htSel.value) : null;
+            const classCode = classCodeInp.value.trim().slice(0, 20);
             const note = noteInp.value.trim();
             const sortOrder = Number(sortInp.value) || 0;
             if (existing) {
               const name = nameInp.value.trim();
               if (!name) { toast('请填写班级名称', 'warn'); nameInp.focus(); return false; }
               const r = await runAction(target, () => api('/api/classes/save', {
-                id: existing.id, name, campus_id: campusId, head_teacher_id: headTeacherId, note, sort_order: sortOrder,
+                id: existing.id, name, campus_id: campusId, head_teacher_id: headTeacherId, class_code: classCode, note, sort_order: sortOrder,
               }), { okMsg: '班级已更新' });
               if (r === undefined) return false;
             } else {
@@ -259,7 +272,14 @@ export async function campusesClasses(m) {
                 const errs = [];
                 for (const nm of names) {
                   try {
-                    await api('/api/classes/save', { name: nm.slice(0, 40), campus_id: campusId, head_teacher_id: headTeacherId, note, sort_order: sortOrder });
+                    await api('/api/classes/save', {
+                      name: nm.slice(0, 40),
+                      campus_id: campusId,
+                      head_teacher_id: headTeacherId,
+                      class_code: names.length === 1 ? classCode : '',
+                      note,
+                      sort_order: sortOrder,
+                    });
                     ok += 1;
                   } catch (e) {
                     errs.push(`${nm}：${e.message}`);
@@ -498,6 +518,7 @@ export async function campusesClasses(m) {
           el('div', { class: 'cc-card-head' },
             el('div', { class: 'row gap-1' },
               el('strong', {}, cl.name),
+              cl.class_code ? pill(`编号 ${cl.class_code}`, 'neutral') : null,
               cl.campus_name ? pill(cl.campus_name, 'info') : pill('未绑定校区', 'warn')
             ),
             pill(`${cl.student_count} 人`, cl.student_count ? 'ok' : 'neutral')

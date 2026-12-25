@@ -1,22 +1,63 @@
-// 学生管理：多词搜索 + 排序 + 校区/班级筛选 + 勾选批量分校区/分班 + 单个新增 + 右侧 360° 抽屉 + 导出
+// 学生管理：多词搜索 + 排序 + 校区/班级筛选 + 动态列显示 + 自定义字段引擎 + 批量分校区/分班 + 单个新增 + 360° 抽屉 + 导出
 import {
-  api, state, has, fmtDT, statusTone, downloadFile,
+  api, state, has, fmtDT, fmtMoney, statusTone, downloadFile,
   getHashParams, setHashParams, onDataChange, navigate,
-  safeSessionGet, safeSessionRemove, invalidateMetaCache,
+  safeGet, safeSet, safeSessionGet, safeSessionRemove, invalidateMetaCache,
   getCampusItems, getClassItems,
 } from '../api.js';
 import {
-  el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, toast,
+  el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, askConfirm, toast,
   STUDENT_STATUSES, fillSelect, quickPillsBar, classCombo, idcardStatusHint, runAction,
 } from '../ui.js';
 import { densityButton } from '../table.js';
 
 const PAGE_SIZE = 50;
+const COLS_STORAGE_KEY = 'lenen-stu-cols';
+const DEFAULT_VISIBLE_COLS = [
+  'report_no', 'sex', 'idcard', 'campus', 'class_name',
+  'lodging', 'room_type', 'status', 'fee', 'dorm', 'phone', 'checkin_at', 'op',
+];
+const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
+const DEFAULT_LODGING_OPTS = ['住宿', '走读'];
+const DEFAULT_ROOM_TYPES = ['4人间', '6人间', '8人间', '独卫4人间', '独卫6人间'];
+const DEFAULT_FACE_AUDIT_OPTS = ['定金住宿费已交', '定金住宿费未交'];
 
 function stuOp(s) {
   if (s.checkin_at) return s.checkin_by_name || s.checkin_by || s.created_by_name || '—';
   const c = s.created_by_name || s.created_by || '';
   return c ? `${c}（导入）` : '—';
+}
+
+function parseExtra(s) {
+  if (!s) return {};
+  if (s.extra && typeof s.extra === 'object') return s.extra;
+  if (typeof s.extra_json === 'string' && s.extra_json.trim()) {
+    try {
+      const obj = JSON.parse(s.extra_json);
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch { return {}; }
+  }
+  return {};
+}
+
+function extractFields(resp) {
+  if (Array.isArray(resp)) return resp;
+  if (resp && Array.isArray(resp.fields)) return resp.fields;
+  if (resp && Array.isArray(resp.items)) return resp.items;
+  return [];
+}
+
+function normalizeOptions(opts) {
+  if (Array.isArray(opts)) return opts.map(x => String(x || '').trim()).filter(Boolean);
+  if (typeof opts === 'string' && opts.trim()) {
+    try {
+      const parsed = JSON.parse(opts);
+      if (Array.isArray(parsed)) return parsed.map(x => String(x || '').trim()).filter(Boolean);
+    } catch {
+      return opts.split(/[,，\n]/).map(x => x.trim()).filter(Boolean);
+    }
+  }
+  return [];
 }
 
 export async function students(m) {
@@ -26,7 +67,13 @@ export async function students(m) {
   const openSid = Number(hp.get('sid') || safeSessionGet('open_student_id', '') || 0);
   safeSessionRemove('open_student_id');
 
-  const qInput = el('input', { type: 'search', value: hp.get('q') || '', class: 'input input-sm filter-kw', placeholder: '支持空格多词：姓名 / 报到号 / 水卡号 / 院校 / 手机 / 身份证 / 专业 / 校区 / 班级…', 'aria-label': '搜索学生' });
+  const qInput = el('input', {
+    type: 'search',
+    value: hp.get('q') || '',
+    class: 'input input-sm filter-kw',
+    placeholder: '支持空格多词：姓名 / 报到号 / 水卡号 / 院校 / 原专业 / 房型 / 手机 / 身份证 / 校区 / 班级…',
+    'aria-label': '搜索学生',
+  });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
     el('option', { value: '' }, '全部性别'),
     el('option', { value: '男', selected: hp.get('sex') === '男' }, '男'),
@@ -65,6 +112,7 @@ export async function students(m) {
   let cachedClasses = [];
   let cachedCampusItems = [];
   let cachedClassItems = [];
+  let studentFields = extractFields(state.me && state.me.student_fields);
   const selected = new Set();
 
   const qpHost = el('div');
@@ -75,16 +123,473 @@ export async function students(m) {
   const canEdit = has('student.edit');
   const canCreate = has('student.create');
   const canExport = has('report.export');
+  const canCfgFields = has(['student.edit', 'admin.positions', 'admin.users']);
   const canSeeFee = has(['fee.record', 'fee.edit', 'fee.override', 'deposit.refund', 'depart.process', 'report.view']);
 
-  const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
+  function getFieldCfg(key) {
+    return studentFields.find(f => f.key === key) || null;
+  }
+  function isFieldClosed(key) {
+    const cfg = getFieldCfg(key);
+    return Boolean(cfg && cfg.rule === 'closed');
+  }
+  function isFieldRequired(key) {
+    const cfg = getFieldCfg(key);
+    return Boolean(cfg && cfg.rule === 'required');
+  }
+  function getCustomActiveFields() {
+    return studentFields.filter(f => !f.is_builtin && f.rule !== 'closed');
+  }
+
+  function loadSavedCols() {
+    const raw = safeGet(COLS_STORAGE_KEY, '');
+    if (raw) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length) return { custom: true, set: new Set(arr) };
+      } catch {}
+    }
+    return { custom: false, set: new Set(DEFAULT_VISIBLE_COLS) };
+  }
+
+  const colPref = loadSavedCols();
+  let hasCustomColPref = colPref.custom;
+  let visibleCols = colPref.set;
+
+  function saveVisibleCols() {
+    hasCustomColPref = true;
+    safeSet(COLS_STORAGE_KEY, JSON.stringify([...visibleCols]));
+  }
+
+  async function loadStudentFields(silent = true) {
+    try {
+      const resp = await api('/api/student-fields', undefined, 'GET', { silent });
+      const list = extractFields(resp);
+      if (list.length || resp) {
+        studentFields = list.map(f => ({ ...f, options: normalizeOptions(f.options) }));
+        if (state.me) state.me.student_fields = studentFields;
+      }
+    } catch {
+      if (!studentFields.length && state.me && Array.isArray(state.me.student_fields)) {
+        studentFields = state.me.student_fields.map(f => ({ ...f, options: normalizeOptions(f.options) }));
+      }
+    }
+    if (!hasCustomColPref) {
+      visibleCols = new Set([...DEFAULT_VISIBLE_COLS, ...getCustomActiveFields().map(f => f.key)]);
+    }
+  }
 
   function dormCellLabel(s) {
+    if (s.lodging === '走读' && !s.dorm_label) {
+      const seatPart = s.seat_no ? `${s.classroom_name ? `${s.classroom_name} ` : ''}${s.seat_no}座` : '';
+      return seatPart ? `走读 / ${seatPart}` : '走读免分宿';
+    }
     const dormPart = s.dorm_label
       ? `${s.dorm_label}${s.dorm_bed_name || (Number(s.dorm_bed_no) > 0 ? `${s.dorm_bed_no}号床` : '') ? ` · ${s.dorm_bed_name || `${s.dorm_bed_no}号床`}` : ''}`
       : '未分配';
     const seatPart = s.seat_no ? `${s.classroom_name ? `${s.classroom_name} ` : ''}${s.seat_no}座` : '';
     return seatPart ? `${dormPart} / ${seatPart}` : dormPart;
+  }
+
+  function getColumnDefs() {
+    const defs = [
+      {
+        key: 'report_no', label: '报到号',
+        render: (s) => el('td', { class: 'num muted nowrap' }, s.report_no || '—'),
+      },
+      {
+        key: 'sex', label: '性别',
+        render: (s) => el('td', {}, s.sex || '—'),
+      },
+      {
+        key: 'idcard', label: '身份证号',
+        render: (s) => el('td', { class: 'num muted nowrap' }, s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : s.idcard_mask),
+      },
+      {
+        key: 'campus', label: '校区',
+        render: (s) => el('td', { class: 'nowrap' }, s.campus || el('span', { class: 'muted' }, '未分校区')),
+      },
+      {
+        key: 'class_name', label: '班级',
+        render: (s) => el('td', { class: 'nowrap' }, s.class_name || el('span', { class: 'muted' }, '未分班')),
+      },
+      {
+        key: 'school', label: '学校',
+        render: (s) => el('td', { class: 'nowrap' }, s.school || el('span', { class: 'muted' }, '—')),
+      },
+      {
+        key: 'orig_major', label: '原专业',
+        render: (s) => el('td', { class: 'nowrap' }, s.orig_major || el('span', { class: 'muted' }, '—')),
+      },
+      {
+        key: 'grade', label: '年级',
+        render: (s) => el('td', { class: 'nowrap' }, s.grade || el('span', { class: 'muted' }, '—')),
+      },
+      {
+        key: 'major', label: '报考专业',
+        render: (s) => el('td', { class: 'nowrap' }, s.major || el('span', { class: 'muted' }, '—')),
+      },
+      {
+        key: 'course_type', label: '课型',
+        render: (s) => el('td', { class: 'nowrap' }, s.course_type || el('span', { class: 'muted' }, '—')),
+      },
+      {
+        key: 'phone', label: '手机号',
+        render: (s) => el('td', { class: 'num nowrap' }, s.phone || el('span', { class: 'muted' }, '未填')),
+      },
+      {
+        key: 'lodging', label: '是否住宿',
+        render: (s) => {
+          if (s.lodging === '走读') return el('td', { class: 'nowrap' }, el('span', { class: 'badge-walkin' }, '走读'));
+          if (s.lodging === '住宿') return el('td', { class: 'nowrap' }, pill('住宿', 'info'));
+          return el('td', { class: 'muted nowrap' }, '—');
+        },
+      },
+      {
+        key: 'room_type', label: '意向房型',
+        render: (s) => el('td', { class: 'nowrap' },
+          s.room_type ? el('span', { class: 'room-type-pill' }, s.room_type) : el('span', { class: 'muted' }, '—')
+        ),
+      },
+      ...(canSeeFee ? [
+        {
+          key: 'face_deposit', label: '面授定金',
+          render: (s) => el('td', { class: 'num nowrap' }, Number(s.face_deposit) > 0 ? fmtMoney(s.face_deposit) : el('span', { class: 'muted' }, '—')),
+        },
+        {
+          key: 'face_audit', label: '面授审查',
+          render: (s) => el('td', { class: 'nowrap' }, s.face_audit ? pill(s.face_audit, s.face_audit.includes('已交') ? 'ok' : 'warn') : el('span', { class: 'muted' }, '—')),
+        },
+      ] : []),
+      {
+        key: 'status', label: '状态',
+        render: (s) => el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
+      },
+      ...(canSeeFee ? [{
+        key: 'fee', label: '缴费',
+        render: (s) => el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')),
+      }] : []),
+      {
+        key: 'dorm', label: '宿舍 / 座位',
+        render: (s) => el('td', { class: 'muted nowrap' }, dormCellLabel(s)),
+      },
+      {
+        key: 'checkin_at', label: '报到时间',
+        render: (s) => el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
+      },
+      {
+        key: 'op', label: '经办人',
+        render: (s) => el('td', { class: 'muted nowrap' }, stuOp(s)),
+      },
+    ];
+    for (const f of getCustomActiveFields()) {
+      defs.push({
+        key: f.key,
+        label: f.label,
+        isCustom: true,
+        render: (s) => {
+          const val = parseExtra(s)[f.key];
+          return el('td', { class: 'nowrap' }, val ? String(val) : el('span', { class: 'muted' }, '—'));
+        },
+      });
+    }
+    return defs;
+  }
+
+  // 列显示齿轮弹出菜单
+  const colPickerPop = el('div', { class: 'col-picker-pop', hidden: true });
+  const colPickerBtn = btn('列显示', {
+    variant: 'outline', size: 'sm', iconName: 'settings',
+    onClick: (e) => {
+      e.stopPropagation();
+      const willShow = colPickerPop.hidden;
+      colPickerPop.hidden = !willShow;
+      if (willShow) renderColPicker();
+    },
+  });
+  const colPickerWrap = el('div', { class: 'col-picker-wrap' }, colPickerBtn, colPickerPop);
+
+  function renderColPicker() {
+    const defs = getColumnDefs();
+    colPickerPop.replaceChildren(
+      el('div', { class: 'col-picker-head' },
+        el('strong', { class: 'fs-sm' }, '显示列'),
+        btn('恢复默认', {
+          size: 'sm', variant: 'ghost',
+          onClick: () => {
+            hasCustomColPref = false;
+            visibleCols = new Set([...DEFAULT_VISIBLE_COLS, ...getCustomActiveFields().map(f => f.key)]);
+            safeSet(COLS_STORAGE_KEY, '');
+            renderColPicker();
+            renderCurrent();
+          },
+        })
+      ),
+      el('label', { class: 'col-picker-item is-locked' },
+        el('input', { type: 'checkbox', checked: true, disabled: true }),
+        el('span', {}, '姓名（固定）')
+      ),
+      ...defs.map(col => {
+        const chk = el('input', {
+          type: 'checkbox',
+          checked: visibleCols.has(col.key),
+          onchange: () => {
+            if (chk.checked) visibleCols.add(col.key);
+            else visibleCols.delete(col.key);
+            saveVisibleCols();
+            renderCurrent();
+          },
+        });
+        return el('label', { class: 'col-picker-item' },
+          chk,
+          el('span', {}, col.label),
+          col.isCustom ? pill('自定义', 'info') : null
+        );
+      })
+    );
+  }
+
+  const onDocClick = (e) => {
+    if (!colPickerPop.hidden && !colPickerWrap.contains(e.target)) {
+      colPickerPop.hidden = true;
+    }
+  };
+  const onDocKey = (e) => {
+    if (e.key === 'Escape' && !colPickerPop.hidden) {
+      colPickerPop.hidden = true;
+    }
+  };
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onDocKey);
+
+  // 自定义字段引擎：新增/编辑单个字段弹窗
+  function openEditFieldDialog(existing, onSaved) {
+    const isLockedRule = Boolean(existing && (existing.key === 'name' || existing.key === 'sex'));
+    const labelInp = el('input', { class: 'input', value: existing ? existing.label : '', placeholder: '例如：来源渠道 / 是否带电脑 / 原专业' });
+    const catSel = el('select', { class: 'select' },
+      el('option', { value: 'import', selected: !existing || existing.category === 'import' }, '导入预置（校前表格 / 建档）'),
+      el('option', { value: 'checkin', selected: existing && existing.category === 'checkin' }, '报到采集（现场报到页）')
+    );
+    const typeSel = el('select', { class: 'select', disabled: isLockedRule },
+      el('option', { value: 'text', selected: !existing || existing.field_type === 'text' }, '单行文本'),
+      el('option', { value: 'select', selected: existing && existing.field_type === 'select' }, '单选下拉框')
+    );
+    const ruleSel = el('select', { class: 'select' },
+      el('option', { value: 'required', selected: existing && existing.rule === 'required' }, '必填'),
+      el('option', { value: 'optional', selected: !existing || existing.rule === 'optional' }, '非必填'),
+      el('option', { value: 'closed', selected: existing && existing.rule === 'closed', disabled: isLockedRule }, isLockedRule ? '关闭（核心字段不可关闭）' : '关闭（隐藏）')
+    );
+
+    const optValues = existing && existing.field_type === 'select' ? [...normalizeOptions(existing.options)] : [''];
+    const optList = el('div', { class: 'field-opt-list' });
+    const optSection = el('div', { class: 'field' });
+
+    function renderOptRows() {
+      if (!optValues.length) optValues.push('');
+      optList.replaceChildren(...optValues.map((val, idx) => {
+        const inp = el('input', {
+          class: 'input input-sm',
+          value: val,
+          placeholder: `选项 ${idx + 1}`,
+          oninput: () => { optValues[idx] = inp.value; },
+        });
+        const delBtn = btn('', {
+          size: 'sm', variant: 'ghost', iconName: 'minus', ariaLabel: '删除选项',
+          disabled: optValues.length <= 1,
+          onClick: () => {
+            optValues.splice(idx, 1);
+            renderOptRows();
+          },
+        });
+        return el('div', { class: 'field-opt-row' }, inp, delBtn);
+      }));
+    }
+
+    const addOptBtn = btn('新增选项', {
+      size: 'sm', variant: 'outline', iconName: 'plus',
+      onClick: () => {
+        optValues.push('');
+        renderOptRows();
+        const inputs = optList.querySelectorAll('input');
+        if (inputs.length) inputs[inputs.length - 1].focus();
+      },
+    });
+    optSection.append(el('label', {}, '单选下拉选项'), optList, el('div', { class: 'mt-1' }, addOptBtn));
+    renderOptRows();
+
+    const syncOptVisibility = () => {
+      optSection.hidden = typeSel.value !== 'select';
+    };
+    typeSel.addEventListener('change', syncOptVisibility);
+    syncOptVisibility();
+
+    openDialog({
+      title: existing ? `编辑字段：${existing.label}` : '新增自定义字段',
+      description: existing && existing.is_builtin
+        ? `内置字段（键名 ${existing.key}），可自定义显示名称、采集阶段、类型及选项`
+        : '新增字段将自动同步到学生建档、360° 档案、批量导入（导入预置类）、现场报到（报到采集类）及导出总表',
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'field' }, el('label', {}, '字段名称 *'), labelInp),
+        el('div', { class: 'grid-2', style: 'gap:10px' },
+          el('div', { class: 'field' }, el('label', {}, '采集阶段'), catSel),
+          el('div', { class: 'field' }, el('label', {}, '字段类型'), typeSel)
+        ),
+        el('div', { class: 'field' }, el('label', {}, '管理规则'), ruleSel),
+        optSection
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '保存字段', variant: 'primary', iconName: 'check',
+          onClick: async ({ event }) => {
+            const label = labelInp.value.trim();
+            if (!label) { toast('请填写字段名称', 'warn'); labelInp.focus(); return false; }
+            const opts = typeSel.value === 'select'
+              ? [...new Set(optValues.map(x => String(x || '').trim()).filter(Boolean))]
+              : [];
+            if (typeSel.value === 'select' && !opts.length) {
+              toast('单选下拉框至少填写 1 个有效选项', 'warn');
+              return false;
+            }
+            const payload = {
+              ...(existing ? { id: existing.id, key: existing.key, sort_order: existing.sort_order } : {}),
+              label,
+              category: catSel.value,
+              field_type: typeSel.value,
+              options: opts,
+              rule: ruleSel.value,
+            };
+            const r = await runAction(event && event.currentTarget, () => api('/api/student-fields/save', payload), {
+              okMsg: existing ? `字段「${label}」已更新` : `已新增字段「${label}」`,
+            });
+            if (r === undefined) return false;
+            const createdKey = !existing && r && r.field && r.field.key;
+            if (createdKey && hasCustomColPref) {
+              visibleCols.add(createdKey);
+              saveVisibleCols();
+            }
+            await loadStudentFields(true);
+            renderColPicker();
+            renderCurrent();
+            if (onSaved) await onSaved();
+          },
+        },
+      ],
+    });
+    setTimeout(() => labelInp.focus(), 30);
+  }
+
+  // 字段设置管理总弹窗
+  async function openFieldSettingsDialog() {
+    await loadStudentFields(false);
+    const bodyWrap = el('div', { class: 'stack-sm' });
+
+    function renderTable() {
+      const topBar = el('div', { class: 'row-between', style: 'gap:8px;flex-wrap:wrap' },
+        el('div', { class: 'muted-sm' }, `共 ${studentFields.length} 个字段（内置 ${studentFields.filter(f => f.is_builtin).length} · 自定义 ${studentFields.filter(f => !f.is_builtin).length}）`),
+        btn('新增字段', {
+          size: 'sm', variant: 'primary', iconName: 'plus',
+          onClick: () => openEditFieldDialog(null, () => { renderTable(); }),
+        })
+      );
+      const tbl = el('table', { class: 'tbl field-cfg-table' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, '字段名称'),
+          el('th', {}, '采集阶段'),
+          el('th', {}, '类型 / 选项'),
+          el('th', {}, '管理规则'),
+          el('th', {}, '操作')
+        )),
+        el('tbody', {}, studentFields.map(f => {
+          const isLocked = f.key === 'name' || f.key === 'sex';
+          const optsArr = normalizeOptions(f.options);
+          const ruleSel = el('select', {
+            class: 'select select-sm field-rule-sel',
+            'aria-label': `${f.label}管理规则`,
+            onchange: async () => {
+              const nextRule = ruleSel.value;
+              const prevRule = f.rule;
+              const r = await runAction(ruleSel, () => api('/api/student-fields/save', {
+                id: f.id,
+                key: f.key,
+                label: f.label,
+                category: f.category,
+                field_type: f.field_type,
+                options: optsArr,
+                rule: nextRule,
+                sort_order: f.sort_order,
+              }), { okMsg: `已更新「${f.label}」规则` });
+              if (r === undefined) {
+                ruleSel.value = prevRule;
+                return;
+              }
+              await loadStudentFields(true);
+              renderColPicker();
+              renderCurrent();
+              renderTable();
+            },
+          },
+            el('option', { value: 'required', selected: f.rule === 'required' }, '必填'),
+            el('option', { value: 'optional', selected: f.rule === 'optional' }, '非必填'),
+            el('option', { value: 'closed', selected: f.rule === 'closed', disabled: isLocked }, isLocked ? '不可关闭' : '关闭')
+          );
+
+          return el('tr', {},
+            el('td', {},
+              el('div', { class: 'row', style: 'gap:6px;align-items:center;flex-wrap:wrap' },
+                el('strong', {}, f.label),
+                pill(f.is_builtin ? '内置' : '自定义', f.is_builtin ? 'neutral' : 'info')
+              ),
+              el('div', { class: 'muted fs-xs num' }, f.key)
+            ),
+            el('td', { class: 'nowrap' }, pill(f.category === 'checkin' ? '报到采集' : '导入预置', f.category === 'checkin' ? 'warn' : 'info')),
+            el('td', {},
+              el('div', { class: 'fs-sm' }, f.field_type === 'select' ? '单选下拉' : '文本'),
+              f.field_type === 'select' && optsArr.length
+                ? el('div', { class: 'muted fs-xs', title: optsArr.join(' / ') }, optsArr.slice(0, 4).join(' / ') + (optsArr.length > 4 ? ` 等${optsArr.length}项` : ''))
+                : null
+            ),
+            el('td', {}, ruleSel),
+            el('td', { class: 'nowrap' },
+              el('div', { class: 'row', style: 'gap:4px' },
+                btn('编辑', {
+                  size: 'sm', variant: 'outline', iconName: 'pencil',
+                  onClick: () => openEditFieldDialog(f, () => { renderTable(); }),
+                }),
+                !f.is_builtin ? btn('删除', {
+                  size: 'sm', variant: 'destructive-outline', iconName: 'trash',
+                  onClick: async (e) => {
+                    const target = e && e.currentTarget;
+                    const ok = await askConfirm('删除自定义字段？', `确定删除自定义字段「${f.label}」？已存历史数据不会丢失，但该字段将不再展示。`, { danger: true, ok: '确认删除' });
+                    if (!ok) return;
+                    const r = await runAction(target, () => api('/api/student-fields/delete', { id: f.id }), {
+                      okMsg: `已删除字段「${f.label}」`,
+                    });
+                    if (r === undefined) return;
+                    visibleCols.delete(f.key);
+                    if (hasCustomColPref) saveVisibleCols();
+                    await loadStudentFields(true);
+                    renderColPicker();
+                    renderCurrent();
+                    renderTable();
+                  },
+                }) : null
+              )
+            )
+          );
+        }))
+      );
+      bodyWrap.replaceChildren(topBar, el('div', { class: 'table-wrap' }, tbl));
+    }
+
+    renderTable();
+    openDialog({
+      title: '学生字段设置',
+      description: '支持切换字段「必填 / 非必填 / 关闭」、维护单选选项及新增自定义字段；核心字段「姓名 / 性别」不可关闭',
+      size: 'lg',
+      content: bodyWrap,
+      actions: [{ label: '完成', variant: 'primary' }],
+    });
   }
 
   function updateBulkBar() {
@@ -179,26 +684,59 @@ export async function students(m) {
     setTimeout(() => (useCampus.checked ? cpCombo.input : clCombo.input).focus(), 30);
   }
 
+  function makeFieldControl(cfg, { placeholder = '', type = 'text', defaultOpts = [], className = 'input' } = {}) {
+    const opts = cfg && cfg.field_type === 'select'
+      ? (normalizeOptions(cfg.options).length ? normalizeOptions(cfg.options) : defaultOpts)
+      : (defaultOpts.length && (!cfg || cfg.field_type === 'select') ? defaultOpts : []);
+    if (opts.length) {
+      return el('select', { class: 'select' },
+        el('option', { value: '' }, placeholder || '请选择'),
+        ...opts.map(o => el('option', { value: o }, o))
+      );
+    }
+    return el('input', { class: className, type, placeholder });
+  }
+
+  function fieldLabel(text, required) {
+    return el('label', {}, text, required ? el('span', { class: 'text-danger' }, ' *') : null);
+  }
+
   async function openAddStudent() {
     const [cpItems, clItems] = await Promise.all([
       getCampusItems().catch(() => cachedCampusItems),
       getClassItems().catch(() => cachedClassItems),
+      loadStudentFields(true),
     ]);
     cachedCampusItems = cpItems || [];
     cachedClassItems = clItems || [];
     const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const clNames = [...new Set([...cachedClasses, ...cachedClassItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 
+    const requiredChecks = [];
+    const bindField = (key, fallbackLabel, opts = {}) => {
+      const cfg = getFieldCfg(key);
+      if (cfg && cfg.rule === 'closed') return null;
+      const lbl = (cfg && cfg.label) || fallbackLabel;
+      const req = Boolean(opts.forceRequired || (cfg && cfg.rule === 'required'));
+      const ctrl = opts.ctrl || makeFieldControl(cfg, opts);
+      if (req) requiredChecks.push({ key, label: lbl, ctrl });
+      return {
+        ctrl,
+        node: el('div', { class: 'field' }, fieldLabel(lbl, req), ctrl, opts.extraNode || null),
+      };
+    };
+
+    const idClosed = isFieldClosed('idcard');
     const idInp = el('input', { class: 'input num', placeholder: '可选：18 位身份证号（无身份证时需填性别+手机号）', maxlength: 18 });
     const idHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite' }, '留空可先凭「姓名 + 性别 + 11位手机号」预建档');
     const sexSelNew = el('select', { class: 'select', 'aria-label': '性别' },
-      el('option', { value: '' }, '请选择性别（无身份证必填）'),
+      el('option', { value: '' }, '请选择性别'),
       el('option', { value: '男' }, '男'),
       el('option', { value: '女' }, '女')
     );
     let sexTouched = false;
     sexSelNew.addEventListener('change', () => { sexTouched = true; });
-    const syncIdHint = () => {
+    idInp.addEventListener('input', () => {
       const val = idInp.value.trim();
       if (!val) {
         idHint.textContent = '留空可先凭「姓名 + 性别 + 11位手机号」预建档';
@@ -209,22 +747,38 @@ export async function students(m) {
       idHint.textContent = h.msg;
       idHint.className = h.tone === 'ok' ? 'idcard-hint is-ok' : (h.tone === 'danger' ? 'idcard-hint is-err' : 'idcard-hint');
       if (h.valid && h.gender && !sexTouched) sexSelNew.value = h.gender;
-    };
-    idInp.addEventListener('input', syncIdHint);
+    });
 
     const nmInp = el('input', { class: 'input', placeholder: '真实姓名（必填）' });
-    const phInp = el('input', { class: 'input num', placeholder: '11 位手机号（无身份证时必填）' });
-    const repNoInp = el('input', { class: 'input num', placeholder: '报到号（可选）' });
-    const cTypeInp = el('input', { class: 'input', placeholder: '课型（可选，如全程班/冲刺班）' });
-    const ethInp = el('input', { class: 'input', placeholder: '民族（可选，如汉族）' });
-    const schInp = el('input', { class: 'input', placeholder: '学校（可选）' });
-    const grdInp = el('input', { class: 'input', placeholder: '年级（可选，如2026届）' });
+    const phInp = el('input', { class: 'input num', placeholder: '11 位手机号' });
+    const repNoInp = el('input', { class: 'input num', placeholder: '留空则报到时按「班级编号+序号+姓氏」自动生成' });
     const c2nInp = el('input', { class: 'input', placeholder: '家长/备用联系人姓名（可选）' });
-    const c2pInp = el('input', { class: 'input num', placeholder: '备用联系电话（可选）' });
-    const majInp = el('input', { class: 'input', placeholder: '报考专业（可选）' });
+
+    const cTypeF = bindField('course_type', '课型', { placeholder: '如全程班 / 冲刺班' });
+    const ethF = bindField('ethnicity', '民族', { placeholder: '如汉族' });
+    const schF = bindField('school', '学校', { placeholder: '就读院校' });
+    const origMajF = bindField('orig_major', '原专业', { placeholder: '专科/本科原专业' });
+    const grdF = bindField('grade', '年级', { placeholder: '如 2026 届' });
+    const majF = bindField('major', '报考专业', { placeholder: '报考专业' });
+    const c2pF = bindField('contact2_phone', '第二联系人电话', { placeholder: '备用联系电话', className: 'input num' });
+    const lodgingF = bindField('lodging', '是否住宿', { placeholder: '请选择住宿 / 走读', defaultOpts: DEFAULT_LODGING_OPTS });
+    const roomTypeF = bindField('room_type', '意向房型', { placeholder: '请选择意向房型', defaultOpts: DEFAULT_ROOM_TYPES });
+    const lodgingFeeInp = canSeeFee ? el('input', { class: 'input num', type: 'number', min: 0, step: '0.01', placeholder: '住宿费应收金额（元）' }) : null;
+    const faceDepF = canSeeFee ? bindField('face_deposit', '面授定金（元）', { type: 'number', placeholder: '0', className: 'input num' }) : null;
+    const faceAuditF = canSeeFee ? bindField('face_audit', '面授审查', { placeholder: '请选择审查状态', defaultOpts: DEFAULT_FACE_AUDIT_OPTS }) : null;
+
     const hlthInp = el('input', { class: 'input', placeholder: '健康状况（如良好 / 过敏史 / 慢性病）' });
-    const reqsInp = el('input', { class: 'input', placeholder: '学生诉求（可选）' });
+    const healthChips = el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
+      ...HEALTH_OPTIONS.map(opt => el('button', {
+        type: 'button', class: 'qp-btn',
+        onclick: () => { hlthInp.value = opt; },
+      }, opt))
+    );
+    const hlthF = bindField('health_status', '健康状况', { ctrl: hlthInp, extraNode: healthChips });
+    const reqsF = bindField('requests', '学生诉求', { placeholder: '学生诉求（可选）' });
     const signupInp = el('input', { class: 'input num', type: 'datetime-local' });
+    const signupF = bindField('signup_at', '报名时间', { ctrl: signupInp });
+
     const cp = classCombo('', cpNames, '选已有校区或输入新校区');
     const cl = classCombo('', clNames, '选已有班级或输入新班级');
     const linkHint = el('div', { class: 'muted-sm' }, '');
@@ -237,49 +791,65 @@ export async function students(m) {
         linkHint.textContent = '';
       }
     });
-    const healthChips = el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
-      ...HEALTH_OPTIONS.map(opt => el('button', {
-        type: 'button', class: 'qp-btn',
-        onclick: () => { hlthInp.value = opt; },
-      }, opt))
-    );
+
+    // 动态自定义字段
+    const customEntries = getCustomActiveFields().map(f => {
+      const ctrl = makeFieldControl(f, { placeholder: f.field_type === 'select' ? `请选择${f.label}` : `请输入${f.label}` });
+      if (f.rule === 'required') requiredChecks.push({ key: f.key, label: f.label, ctrl });
+      return {
+        field: f,
+        ctrl,
+        node: el('div', { class: 'field' }, fieldLabel(f.label, f.rule === 'required'), ctrl),
+      };
+    });
+
+    const pairRow = (a, b) => {
+      const items = [a, b].filter(Boolean);
+      if (!items.length) return null;
+      return items.length === 2
+        ? el('div', { class: 'grid-2', style: 'gap:10px' }, items[0], items[1])
+        : items[0];
+    };
+
     const ckChk = el('input', { type: 'checkbox' });
     openDialog({
       title: '新增单个学生',
-      description: '填写身份证号将自动推导性别；无身份证号时请填 11 位手机号并选择性别预建档',
+      description: '已按「字段设置」动态渲染；填写身份证号将自动推导性别，报到号留空则在现场报到时自动生成',
+      size: 'lg',
       content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '身份证号（可选）'), idInp, idHint),
-          el('div', { class: 'field' }, el('label', {}, '性别（无身份证必填）'), sexSelNew)
+        pairRow(
+          el('div', { class: 'field' }, fieldLabel('真实姓名', true), nmInp),
+          el('div', { class: 'field' }, fieldLabel('性别', true), sexSelNew)
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '真实姓名（必填）'), nmInp),
-          el('div', { class: 'field' }, el('label', {}, '手机号'), phInp)
+        pairRow(
+          !idClosed ? el('div', { class: 'field' }, fieldLabel('身份证号', isFieldRequired('idcard')), idInp, idHint) : null,
+          !isFieldClosed('phone') ? el('div', { class: 'field' }, fieldLabel('手机号', isFieldRequired('phone')), phInp) : null
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '报到号'), repNoInp),
-          el('div', { class: 'field' }, el('label', {}, '课型'), cTypeInp)
+        pairRow(
+          el('div', { class: 'field' }, fieldLabel('报到号（可选）', false), repNoInp),
+          cTypeF && cTypeF.node
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '民族'), ethInp),
-          el('div', { class: 'field' }, el('label', {}, '学校'), schInp)
+        pairRow(ethF && ethF.node, schF && schF.node),
+        pairRow(origMajF && origMajF.node, grdF && grdF.node),
+        pairRow(majF && majF.node, lodgingF && lodgingF.node),
+        pairRow(
+          roomTypeF && roomTypeF.node,
+          lodgingFeeInp ? el('div', { class: 'field' }, fieldLabel('住宿费应收（元）', false), lodgingFeeInp) : null
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '年级'), grdInp),
-          el('div', { class: 'field' }, el('label', {}, '报考专业'), majInp)
-        ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2nInp),
-          el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2pInp)
+        canSeeFee ? pairRow(faceDepF && faceDepF.node, faceAuditF && faceAuditF.node) : null,
+        pairRow(
+          el('div', { class: 'field' }, fieldLabel('第二联系人姓名', false), c2nInp),
+          c2pF && c2pF.node
         ),
         el('div', { class: 'grid-2', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '校区'), cp),
           el('div', { class: 'field' }, el('label', {}, '班级'), cl)
         ),
         linkHint,
-        el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp),
-        el('div', { class: 'field' }, el('label', {}, '健康状况'), hlthInp, healthChips),
-        el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqsInp),
+        signupF && signupF.node,
+        hlthF && hlthF.node,
+        reqsF && reqsF.node,
+        customEntries.length ? el('div', { class: 'grid-2', style: 'gap:10px' }, ...customEntries.map(x => x.node)) : null,
         el('label', { class: 'check-label' }, ckChk, '同时标记为「报到中」（需填手机号）')
       ),
       actions: [
@@ -287,32 +857,64 @@ export async function students(m) {
         {
           label: '确认添加', variant: 'primary',
           onClick: async ({ event }) => {
-            const ic = idInp.value.trim().toUpperCase();
-            const phoneVal = phInp.value.trim();
+            const ic = idClosed ? '' : idInp.value.trim().toUpperCase();
+            const phoneVal = isFieldClosed('phone') ? '' : phInp.value.trim();
             const sexVal = sexSelNew.value;
             if (!nmInp.value.trim()) { toast('请填写学生姓名', 'warn'); nmInp.focus(); return false; }
+            if (!sexVal) { toast('请选择性别', 'warn'); sexSelNew.focus(); return false; }
+            if (!idClosed && isFieldRequired('idcard') && !ic) { toast('请填写身份证号', 'warn'); idInp.focus(); return false; }
+            if (!isFieldClosed('phone') && isFieldRequired('phone') && !phoneVal) { toast('请填写手机号', 'warn'); phInp.focus(); return false; }
             if (!ic && (!/^1[3-9]\d{9}$/.test(phoneVal) || !sexVal)) {
               toast('无身份证号时请填写 11 位手机号并选择性别', 'warn');
               return false;
             }
-            const signupVal = signupInp.value.trim() ? signupInp.value.trim().replace('T', ' ').slice(0, 19) : '';
-            const r = await runAction(event && event.currentTarget, () => api('/api/student/add', {
-              idcard: ic, sex: sexVal, name: nmInp.value.trim(),
+            for (const chk of requiredChecks) {
+              if (!String(chk.ctrl.value || '').trim()) {
+                toast(`请填写必填项：${chk.label}`, 'warn');
+                chk.ctrl.focus();
+                return false;
+              }
+            }
+            const extra = {};
+            for (const item of customEntries) {
+              const v = String(item.ctrl.value || '').trim();
+              if (v) extra[item.field.key] = v;
+            }
+            const signupVal = signupF && signupInp.value.trim() ? signupInp.value.trim().replace('T', ' ').slice(0, 19) : '';
+            const payload = {
+              idcard: ic,
+              sex: sexVal,
+              name: nmInp.value.trim(),
               phone: phoneVal,
               report_no: repNoInp.value.trim(),
-              course_type: cTypeInp.value.trim(),
-              ethnicity: ethInp.value.trim(),
-              school: schInp.value.trim(),
-              grade: grdInp.value.trim(),
+              course_type: cTypeF ? cTypeF.ctrl.value.trim() : '',
+              ethnicity: ethF ? ethF.ctrl.value.trim() : '',
+              school: schF ? schF.ctrl.value.trim() : '',
+              orig_major: origMajF ? origMajF.ctrl.value.trim() : '',
+              grade: grdF ? grdF.ctrl.value.trim() : '',
               contact2_name: c2nInp.value.trim(),
-              contact2_phone: c2pInp.value.trim(),
-              major: majInp.value.trim(),
-              health_status: hlthInp.value.trim(),
-              requests: reqsInp.value.trim(),
+              contact2_phone: c2pF ? c2pF.ctrl.value.trim() : '',
+              major: majF ? majF.ctrl.value.trim() : '',
+              lodging: lodgingF ? lodgingF.ctrl.value.trim() : '',
+              room_type: roomTypeF ? roomTypeF.ctrl.value.trim() : '',
+              health_status: hlthF ? hlthF.ctrl.value.trim() : '',
+              requests: reqsF ? reqsF.ctrl.value.trim() : '',
               signup_at: signupVal,
               campus: cp.input.value.trim(),
-              class_name: cl.input.value.trim(), checkin: ckChk.checked,
-            }), {
+              class_name: cl.input.value.trim(),
+              checkin: ckChk.checked,
+              extra,
+            };
+            if (lodgingFeeInp && lodgingFeeInp.value.trim() !== '') {
+              payload.lodging_fee_target = Number(lodgingFeeInp.value) || 0;
+            }
+            if (faceDepF && faceDepF.ctrl.value.trim() !== '') {
+              payload.face_deposit = Number(faceDepF.ctrl.value) || 0;
+            }
+            if (faceAuditF) {
+              payload.face_audit = faceAuditF.ctrl.value.trim();
+            }
+            const r = await runAction(event && event.currentTarget, () => api('/api/student/add', payload), {
               okMsg: (res) => `已添加 ${res.student.name}`,
             });
             if (r === undefined) return false;
@@ -387,6 +989,7 @@ export async function students(m) {
       updateBulkBar();
       return;
     }
+    const activeCols = getColumnDefs().filter(c => visibleCols.has(c.key));
     const headChk = canEdit ? el('input', {
       type: 'checkbox', class: 'dt-chk', 'aria-label': '全选当前页',
       checked: rows.every(r => selected.has(r.id)),
@@ -403,10 +1006,8 @@ export async function students(m) {
     const tbl = el('table', { class: 'tbl' },
       el('thead', {}, el('tr', {},
         canEdit ? el('th', { class: 'dt-col-chk' }, headChk) : null,
-        el('th', {}, '姓名'), el('th', {}, '报到号'), el('th', {}, '性别'), el('th', {}, '身份证号'),
-        el('th', {}, '校区'), el('th', {}, '班级'), el('th', {}, '状态'),
-        canSeeFee ? el('th', {}, '缴费') : null, el('th', {}, '宿舍 / 座位'), el('th', {}, '手机号'),
-        el('th', {}, '报到时间'), el('th', {}, '经办人')
+        el('th', {}, '姓名'),
+        ...activeCols.map(c => el('th', {}, c.label))
       )),
       el('tbody', {}, rows.map(s => {
         const isSel = selected.has(s.id);
@@ -426,17 +1027,7 @@ export async function students(m) {
               subMeta ? el('div', { class: 'muted fs-xs' }, subMeta) : null
             )
           ),
-          el('td', { class: 'num muted nowrap' }, s.report_no || '—'),
-          el('td', {}, s.sex),
-          el('td', { class: 'num muted nowrap' }, s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : s.idcard_mask),
-          el('td', { class: 'nowrap' }, s.campus || el('span', { class: 'muted' }, '未分校区')),
-          el('td', { class: 'nowrap' }, s.class_name || el('span', { class: 'muted' }, '未分班')),
-          el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
-          canSeeFee ? el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')) : null,
-          el('td', { class: 'muted nowrap' }, dormCellLabel(s)),
-          el('td', { class: 'num nowrap' }, s.phone || el('span', { class: 'muted' }, '未填')),
-          el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
-          el('td', { class: 'muted nowrap' }, stuOp(s))
+          ...activeCols.map(c => c.render(s))
         );
       }))
     );
@@ -445,6 +1036,7 @@ export async function students(m) {
       el('div', { class: 'm-card-grid' },
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, canSeeFee ? '缴费 / 宿舍·座位' : '宿舍·座位'), el('span', {}, canSeeFee ? `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}` : dormCellLabel(s))),
+        s.lodging || s.room_type ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '住宿 / 房型'), el('span', {}, [s.lodging, s.room_type].filter(Boolean).join(' · '))) : null,
         s.water_card_no ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '水卡'), el('span', { class: 'wc-badge is-issued num' }, `水卡 ${s.water_card_no}`)) : null
       )
     )));
@@ -453,7 +1045,10 @@ export async function students(m) {
   }
 
   async function reload(resetPage = false, silent = false) {
-    if (resetPage) offset = 0;
+    if (resetPage) {
+      offset = 0;
+      selected.clear();
+    }
     const my = ++seq;
     const cpParam = initCampus || campusSel.value;
     const clParam = initCls || clsSel.value;
@@ -495,10 +1090,24 @@ export async function students(m) {
   qInput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
   [sexSel, campusSel, clsSel, dormSel, feeSel, sortSel].forEach(s => s.addEventListener('change', () => { renderPills(); reload(true); }));
 
-  const unsub = onDataChange(['students', 'fees', 'dorms', 'leaves'], () => reload(false, true));
-  state.cleanup = () => { clearTimeout(timer); unsub(); };
+  const unsub = onDataChange(['students', 'fees', 'dorms', 'leaves', 'settings'], async (ev) => {
+    if (ev && ev.kind === 'settings') {
+      await loadStudentFields(true);
+      renderColPicker();
+      renderCurrent();
+      return;
+    }
+    reload(false, true);
+  });
+  state.cleanup = () => {
+    clearTimeout(timer);
+    unsub();
+    document.removeEventListener('click', onDocClick);
+    document.removeEventListener('keydown', onDocKey);
+  };
 
   const right = [
+    canCfgFields ? btn('字段设置', { variant: 'outline', iconName: 'sliders', onClick: openFieldSettingsDialog }) : null,
     btn('校区与班级', { variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }),
     canCreate ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
     has('student.import') ? btn('批量导入', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null,
@@ -514,7 +1123,7 @@ export async function students(m) {
 
   renderPills();
   m.append(
-    pageHeader('学生管理', '点击任意行滑出 360° 档案抽屉；勾选学生可一键「批量分校区 / 分班级」，或前往「校区与班级」集中管理', right),
+    pageHeader('学生管理', '点击任意行滑出 360° 档案抽屉；支持自定义「字段设置」、齿轮「列显示」开关与「批量分校区 / 分班级」', right),
     el('section', { class: 'panel' },
       qpHost,
       el('div', { class: 'filter-bar' },
@@ -527,6 +1136,7 @@ export async function students(m) {
           },
         }) : null,
         btn('重置', { variant: 'ghost', size: 'sm', className: 'btn-reset', onClick: () => { qInput.value = ''; statusFilter = ''; sexSel.value = ''; campusSel.value = ''; clsSel.value = ''; dormSel.value = ''; feeSel.value = ''; sortSel.value = 'id_desc'; renderPills(); reload(true); } }),
+        colPickerWrap,
         densityButton(),
         countMeta
       ),
@@ -535,6 +1145,8 @@ export async function students(m) {
       bulkBar
     )
   );
+  await loadStudentFields(true);
+  renderColPicker();
   await reload(false);
   if (openSid) openStu(openSid);
 }

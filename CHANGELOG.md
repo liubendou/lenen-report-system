@@ -2,6 +2,26 @@
 
 所有对外变更记录在此文件。格式参考 Keep a Changelog；版本号：主.次.修订。
 
+## [5.0.0] - 2026-12-25 · 学员自定义字段引擎、新表头直导与流水线专岗协同
+
+### 重大升级
+- **数据库 `user_version = 20 → 21` 无损迁移**：`students` 新增 `orig_major`（原专业）、`lodging`（是否住宿：`住宿`/`走读`）、`room_type`（意向房型）、`lodging_fee_target`（目标住宿费）、`face_deposit`（面授定金）、`face_audit`（面授审查）与 `extra_json`（自定义字段键值 JSON）；`classes` 新增 `class_code`（班级编码）；`dorms` 新增 `room_type`（房间户型）；新增 `student_fields` 字段定义表并预置 **18 项内置字段**（15 导入阶段 + 3 报到阶段）
+- **学员自定义字段管理引擎（`GET /api/student-fields`、`POST /api/student-fields/save|delete`）**：支持对所有内置字段在线修改显示名称、下拉选项与必填/选填/关闭规则（`name`/`sex` 禁关闭，内置字段禁删），支持动态增删 `cf_*` 文本/单选自定义字段；导入、建档、报到采集、学生档案抽屉与 `GET /api/export/camp-roster` 总表导出全链路动态联动，模板（`GET /api/students/template`）升级为纯导入 20 列含「住宿+走读」双示例行
+- **真实双行合并表头零修改直导**：`lib/xlsxmini.js` 与 `POST /api/students/import` 全面支持 `住宿费 → 房型/金额`（正反列序均兼容）、`学费（已交清/末交清）`、`是否住宿（住宿/走读）`、`面授定金`、`面授审查（定金住宿费已交/定金住宿费末交）` 错别字自动容错归一化及底部纯说明/备注行自动跳过，导入时自动同步 `fee_state` 学费与住宿费初始状态
+- **报到学费硬拦截 + 自动生成报到号（`report_no`）**：新增 `tuition_gate_checkin`（默认 `'1'`），未交清学费办理报到返回 `400 TUITION_UNPAID`，无 `fee.override` 强传 `override_fee` 返回 `403`，仅授权人填特批原因或财务收齐学费后可放行；报到专岗自动按 `class_code + 3位顺编 + 姓名首字`（如 `LC01001张`）补发报到号，已有 `report_no` 原样保留；报到工作台精简聚焦核心步骤，移除嵌入式财务缴费表单与未缴直跳
+- **财务欠费专岗队列 + 住宿/走读分流 + 房型精准匹配**：`GET /api/fees`（含别名 `/api/fees/list`）新增 `arrears_summary` 统计与 5 态欠费筛选（`arrears`/`arrears_tuition`/`arrears_lodging`/`paid`/`all`）；走读生免住宿费（`lodging_exempt`），`fee_ok` 自动豁免住宿费且禁分宿舍（`400 WALKIN_NO_DORM`）；住宿生欠住宿费允许报到但拦截分宿（`400 LODGING_FEE_UNPAID`），财务登记住宿费已缴自动联动 `face_audit` 为「定金住宿费已交」；宿舍管理支持 `room_type` 标注与筛选，`dorm/quick-assign`/`dorm/auto` 精准匹配同房型，手动跨户型分宿/调换返回 `409 ROOM_TYPE_MISMATCH`，二次确认传 `allow_room_type_mismatch: true` 放行并落盘 `dorm.room_type_mismatch` 审计
+- **前端体验与工程验收**：`students.js` 新增「字段设置」管理弹窗；`campuses_classes.js` 支持班级编码维护；`fees.js` 升级欠费待办 KPI 与 5 筛选条；`checkin.js` / `student_drawer.js` / `dorms.js` / `dorm_builder.js` / `style.css` 同步升级并严守亮/暗双主题、零 `.innerHTML` 与 `390px` 移动端适配；版本与资源戳升级至 `5.0.0` / `?v=45`；新增 `test/v5-custom-fields-pipeline-regression.js` 并接入 `test/run-all.js`（15 大套件）
+
+## [4.5.1] - 2026-12-25 · 盲审安全与一致性全面加固
+
+### 安全加固
+- **高强随机初始密码**：新增/导入员工与密码重置改用 12 位加密随机强密码（替换原手机号后 6 位弱口令），严格校验 `must_change` 强制首登改密
+- **防点击劫持与反代理信任收敛**：默认响应头启用 `X-Frame-Options: DENY` 与 CSP `frame-ancestors 'none'`（兼容显式配置覆盖）；反向代理仅在受信链路下采信 `X-Forwarded-For`；Webhook 目标地址默认阻断本机与私网 SSRF（测试环境通过 `LENEN_ALLOW_LOCAL_WEBHOOK=1` 放行）
+- **下载安全与 XSS/公式注入防线**：所有 CSV/XLSX 导出单元格严格防前导空白/换行变体公式注入；全量前端严守零 `.innerHTML` 与无不安全存储
+
+### 一致性与测试
+- **接口边界与并发一致性修复**：收紧离校/宿舍/教室/权限越权边界，修复导入与并发状态更新竞态问题；新增 `test/v4-5-1-blind-review-regression.js` 专项回归套件（21 项断言）并接入 `test/run-all.js`
+
 ## [4.5.0] - 2026-12-24 · 教室按学校指定列排座与损坏/墙体缺座双态升级
 
 ### 新增与升级

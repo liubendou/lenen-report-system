@@ -111,10 +111,11 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['东校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidE = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '东校教务').id;
-    await adm.call('POST', '/api/users/add', { name: '东校老师', phone: '13800007001', position_id: pidE });
+    const uEastAdd = await adm.call('POST', '/api/users/add', { name: '东校老师', phone: '13800007001', position_id: pidE });
+    const pwEast = uEastAdd.j.initpass;
     const uEast = jar();
-    await uEast.call('POST', '/api/login', { username: '13800007001', password: '007001' });
-    await uEast.call('POST', '/api/my/password', { old: '007001', new: 'EastV45Pass!' });
+    await uEast.call('POST', '/api/login', { username: '13800007001', password: pwEast });
+    await uEast.call('POST', '/api/my/password', { old: pwEast, new: 'EastV45Pass!' });
 
     // ================= 1. 坏座/墙体无座双态 + col_tb 重编号 + 学校指定列模型 =================
     console.log('1. 坏座/墙体无座双态与学校指定列模型');

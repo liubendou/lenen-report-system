@@ -1,4 +1,4 @@
-// 一站式报到接待大厅：全局刷卡监听 + 5 步按权限流水线向导 + 一键队列胶囊 + 实时列表
+// 一站式报到接待大厅：全局刷卡监听 + 一人一岗专岗工作台 + 双层费用门禁 + 动态采集 + 实时列表
 import {
   api, state, has, fmtDT, statusTone, photoUrl, bumpPhoto,
   getClasses, getCampuses, getCampusItems, getFeePresets, invalidateMetaCache,
@@ -7,7 +7,7 @@ import {
 } from '../api.js';
 import { icon } from '../icons.js';
 import {
-  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, askConfirm,
+  el, btn, pill, pageHeader, emptyState, skeletonRows, toast, askConfirm, openDialog,
   fillSelect, quickPillsBar, segControl, classCombo, opText,
   idcardStatusHint, runAction,
 } from '../ui.js';
@@ -20,6 +20,81 @@ import { densityButton } from '../table.js';
 import { createCamController } from './checkin_cam.js';
 
 const PAGE_SIZE = 50;
+const STATION_LOCK_KEY = 'lenen-station-lock';
+const DEFAULT_ROOM_TYPES = ['4人间', '6人间', '8人间', '独卫4人间', '独卫6人间'];
+
+// 严格对齐 lib/perm.js 真实权限键：8 步流水线与一人一岗专岗映射
+const STATION_DEFS = [
+  { key: 'info',      label: '核对采集',     stationName: '报到采集专岗', actionLabel: '核对采集', perms: ['student.edit', 'student.create'], iconName: 'clipboard-check' },
+  { key: 'fees',      label: '收费确认',     stationName: '财务收费专岗', actionLabel: '办理收费', perms: ['fee.record', 'fee.edit'],         iconName: 'wallet' },
+  { key: 'dorm',      label: '分配宿舍',     stationName: '分宿宿管专岗', actionLabel: '办理分宿', perms: ['dorm.assign', 'dorm.manage'],     iconName: 'bed-double' },
+  { key: 'seat',      label: '分配教室座位', stationName: '教室排座专岗', actionLabel: '分配座位', perms: ['classroom.assign', 'classroom.manage'], iconName: 'grid' },
+  { key: 'supplies',  label: '领物资',       stationName: '物资发放专岗', actionLabel: '发放物资', perms: ['supply.record'],                  iconName: 'package' },
+  { key: 'watercard', label: '登记水卡',     stationName: '水卡办理专岗', actionLabel: '登记水卡', perms: ['watercard.issue', 'watercard.manage'], iconName: 'radio' },
+  { key: 'books',     label: '发教材',       stationName: '教材发放专岗', actionLabel: '发放教材', perms: ['book.give'],                      iconName: 'book-open' },
+  { key: 'sms',       label: '通知短信',     stationName: '短信通知专岗', actionLabel: '发送短信', perms: ['sms.send'],                       iconName: 'phone' },
+];
+
+const CN_ROOM_NUM = { '二': '2', '四': '4', '六': '6', '八': '8' };
+function normRoomTypeFE(s) {
+  const raw = String(s || '').trim();
+  if (!raw) return '';
+  const m = raw.match(/^([二四六八])人间$/);
+  if (m) return `${CN_ROOM_NUM[m[1]]}人间`;
+  return raw;
+}
+
+function parseExtraObj(stu) {
+  if (!stu) return {};
+  if (stu.extra && typeof stu.extra === 'object' && !Array.isArray(stu.extra)) return { ...stu.extra };
+  if (stu.extra_json) {
+    try {
+      const o = typeof stu.extra_json === 'string' ? JSON.parse(stu.extra_json) : stu.extra_json;
+      if (o && typeof o === 'object' && !Array.isArray(o)) return { ...o };
+    } catch {}
+  }
+  return {};
+}
+
+function parseFieldOptions(f) {
+  if (!f) return [];
+  if (Array.isArray(f.options)) return f.options.map(x => String(x || '').trim()).filter(Boolean);
+  if (f.options_json) {
+    try {
+      const arr = typeof f.options_json === 'string' ? JSON.parse(f.options_json) : f.options_json;
+      if (Array.isArray(arr)) return arr.map(x => String(x || '').trim()).filter(Boolean);
+    } catch {}
+  }
+  return [];
+}
+
+function resolveFeeFlags(d) {
+  const s = (d && d.student) || d || {};
+  const ff = (d && d.fee_flags) || {};
+  const fees = (d && Array.isArray(d.fees)) ? d.fees : [];
+  const tuitionRow = fees.find(f => f.item === '学费');
+  const lodgingRow = fees.find(f => f.item === '住宿费');
+  const lodging = String(s.lodging || '').trim();
+  const isWalkin = lodging === '走读';
+  const tuition_paid = (d && typeof d.tuition_paid === 'boolean') ? d.tuition_paid
+    : (typeof ff.tuition_paid === 'boolean' ? ff.tuition_paid
+    : (typeof s.tuition_paid === 'boolean' ? s.tuition_paid
+    : (tuitionRow ? Number(tuitionRow.paid) === 1 : Boolean(d && d.fee_ok))));
+  const lodging_exempt = isWalkin || Boolean((d && d.lodging_exempt) || ff.lodging_exempt || s.lodging_exempt);
+  const lodging_paid = lodging_exempt ? true
+    : ((d && typeof d.lodging_paid === 'boolean') ? d.lodging_paid
+    : (typeof ff.lodging_paid === 'boolean' ? ff.lodging_paid
+    : (typeof s.lodging_paid === 'boolean' ? s.lodging_paid
+    : (lodgingRow ? Number(lodgingRow.paid) === 1 : Boolean(d && d.fee_ok)))));
+  const arrears_tags = Array.isArray(d && d.arrears_tags) ? d.arrears_tags
+    : (Array.isArray(ff.arrears_tags) ? ff.arrears_tags
+    : (Array.isArray(s.arrears_tags) ? s.arrears_tags : []));
+  return { tuition_paid, lodging_exempt, lodging_paid, isWalkin, arrears_tags };
+}
+
+function canOverrideFee() {
+  return has('fee.override') || Boolean(state.me && state.me._system);
+}
 
 function checkinOp(s) {
   if (s.checkin_at) return s.checkin_by_name || s.checkin_by || s.created_by_name || '—';
@@ -63,6 +138,7 @@ export async function checkin(m) {
   );
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const scanHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite', hidden: true });
+  const stationBarHost = el('div');
   const qpHost = el('div');
   const workbench = el('div', { hidden: true });
   const listWrap = el('div');
@@ -77,10 +153,133 @@ export async function checkin(m) {
   let cachedClasses = [];
   let cachedCampuses = [];
   let cachedPresets = [];
+  let cachedFields = Array.isArray(state.student_fields)
+    ? state.student_fields
+    : (Array.isArray(state.me && state.me.student_fields) ? state.me.student_fields : []);
   let detachScanner = null;
   let unsubSse = null;
   let onKeyHandler = null;
-  let activeWizard = null; // { switchByIndex }
+  let activeWizard = null; // { switchByIndex, onStationModeChanged }
+
+  // 计算当前账号可操作工位（严格按 lib/perm.js 真实权限键）
+  const myStations = STATION_DEFS.filter(d => has(d.perms));
+  const effectiveStations = myStations.length ? myStations : [STATION_DEFS[0]];
+  const autoSingleStation = myStations.length === 1;
+  const savedLock = safeGet(STATION_LOCK_KEY, '');
+  let lockedStationKey = autoSingleStation
+    ? myStations[0].key
+    : (effectiveStations.some(d => d.key === savedLock) ? savedLock : '');
+
+  function isSingleStationMode() {
+    return autoSingleStation || Boolean(lockedStationKey);
+  }
+
+  function getActiveStationDef() {
+    const k = autoSingleStation ? myStations[0].key : lockedStationKey;
+    return effectiveStations.find(d => d.key === k) || null;
+  }
+
+  function defaultStartStepFor(stu) {
+    const stDef = getActiveStationDef();
+    if (stDef) return stDef.key;
+    const hasKey = (k) => effectiveStations.some(d => d.key === k);
+    if (stu) {
+      if (['已导入', '报到中'].includes(stu.status) && hasKey('info')) return 'info';
+      const fl = resolveFeeFlags(stu);
+      if (!fl.tuition_paid && hasKey('fees')) return 'fees';
+      if (!stu.fee_ok && hasKey('fees')) return 'fees';
+      if (stu.lodging !== '走读' && !stu.dorm_label && hasKey('dorm')) return 'dorm';
+    }
+    return effectiveStations[0].key;
+  }
+
+  function setLockedStation(nextKey) {
+    if (autoSingleStation) return;
+    lockedStationKey = effectiveStations.some(d => d.key === nextKey) ? nextKey : '';
+    safeSet(STATION_LOCK_KEY, lockedStationKey);
+    renderStationBar();
+    if (activeWizard && activeWizard.onStationModeChanged) {
+      activeWizard.onStationModeChanged();
+    }
+    loadList(false, true);
+  }
+
+  function renderStationBar() {
+    const stDef = getActiveStationDef();
+    if (autoSingleStation && stDef) {
+      stationBarHost.replaceChildren(el('div', { class: 'station-mode-bar' },
+        el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+          el('span', { class: 'station-badge' }, icon(stDef.iconName, 14), el('span', {}, `当前工位：${stDef.stationName}`)),
+          el('span', { class: 'muted-sm' }, '专岗极速单屏模式 — 搜手机号 / 姓名 / 报到号，直接单屏秒办')
+        )
+      ));
+      return;
+    }
+    if (effectiveStations.length <= 1) {
+      stationBarHost.replaceChildren();
+      return;
+    }
+    const lockSel = el('select', { class: 'select select-sm', 'aria-label': '锁定当前单工位' },
+      el('option', { value: '', selected: !lockedStationKey }, `全部步骤（${effectiveStations.length} 个工位）`),
+      ...effectiveStations.map(d => el('option', { value: d.key, selected: lockedStationKey === d.key }, `锁定专岗：${d.stationName}`))
+    );
+    lockSel.addEventListener('change', () => setLockedStation(lockSel.value));
+    stationBarHost.replaceChildren(el('div', { class: 'station-mode-bar' },
+      el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+        stDef
+          ? el('span', { class: 'station-badge' }, icon(stDef.iconName, 14), el('span', {}, `当前工位：${stDef.stationName}（专注锁定）`))
+          : el('span', { class: 'muted-sm' }, `全流程接待台（已授权 ${effectiveStations.length} 个工位，可按需锁定单工位专注办理）`)
+      ),
+      el('div', { class: 'row gap-2', style: 'align-items:center' },
+        lockSel,
+        stDef ? btn('退出单工位', { size: 'sm', variant: 'ghost', onClick: () => setLockedStation('') }) : null
+      )
+    ));
+  }
+
+  async function loadStudentFields() {
+    try {
+      const r = await api('/api/student-fields', undefined, 'GET', { silent: true });
+      const arr = Array.isArray(r) ? r : (r && (r.fields || r.items));
+      if (Array.isArray(arr)) {
+        cachedFields = arr;
+        state.student_fields = arr;
+      }
+    } catch {}
+  }
+
+  function getFieldDef(key) {
+    return (cachedFields || []).find(f => f && f.key === key) || null;
+  }
+
+  function getCheckinCustomFields() {
+    const builtinCore = new Set(['idcard', 'health_status', 'requests']);
+    return (cachedFields || []).filter(f => f && f.category === 'checkin' && f.rule !== 'closed' && !builtinCore.has(f.key));
+  }
+
+  function buildDynamicControl(f, currentVal, disabled = false) {
+    const valStr = currentVal === undefined || currentVal === null ? '' : String(currentVal);
+    if (f.field_type === 'select') {
+      const opts = parseFieldOptions(f);
+      const hasHist = valStr && !opts.includes(valStr);
+      const sel = el('select', { class: 'select', disabled, 'aria-label': f.label },
+        el('option', { value: '' }, `请选择${f.label}`),
+        ...opts.map(o => el('option', { value: o, selected: o === valStr }, o)),
+        hasHist ? el('option', { value: valStr, selected: true }, `${valStr}（历史值）`) : null
+      );
+      return sel;
+    }
+    return el('input', {
+      class: 'input',
+      value: valStr,
+      disabled,
+      placeholder: f.rule === 'required' ? `请输入${f.label}（必填）` : `请输入${f.label}`,
+    });
+  }
+
+  function fieldLabelNode(text, required = false) {
+    return el('label', {}, text, required ? el('span', { class: 'text-danger' }, ' *') : null);
+  }
 
   const camCtrl = createCamController({
     onCapture: (b64) => { photoB64 = b64; },
@@ -119,9 +318,17 @@ export async function checkin(m) {
   function toDatetimeLocal(val) {
     const raw = String(val || '').trim();
     if (!raw) {
+      const sh = fmtDT(new Date().toISOString());
+      const sm = sh.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+      if (sm) return `${sm[1]}T${sm[2]}`;
       const now = new Date();
       const pad = (n) => String(n).padStart(2, '0');
       return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    }
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+      const sh = fmtDT(raw);
+      const sm = sh.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+      if (sm) return `${sm[1]}T${sm[2]}`;
     }
     const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
     if (m) return `${m[1]}T${m[2]}`;
@@ -131,6 +338,11 @@ export async function checkin(m) {
   function fromDatetimeLocal(val) {
     const raw = String(val || '').trim();
     if (!raw) return '';
+    const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
+    if (m) {
+      const dt = new Date(`${m[1]}T${m[2]}:${m[3] || '00'}+08:00`);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+    }
     return raw.replace('T', ' ').slice(0, 19);
   }
 
@@ -218,18 +430,18 @@ export async function checkin(m) {
       class: 'checkin-match-card',
       onclick: () => {
         sfx('ok');
-        const start = ['已导入', '报到中'].includes(s.status) ? 'info' : (has('fee.record') && !s.fee_ok ? 'fees' : 'info');
-        openWizard(s.id, start, false);
+        openWizard(s.id, defaultStartStepFor(s), false);
       },
     },
       el('div', { class: 'row-between' },
-        el('strong', {}, `${s.name}（${s.sex || '未知'}）`),
+        el('strong', {}, `${s.name}（${s.sex || '未知'}）${s.report_no ? ` · ${s.report_no}` : ''}`),
         pill(s.fee_ok ? '费用已齐' : '缴费未齐', s.fee_ok ? 'ok' : 'warn')
       ),
       el('div', { class: 'muted-sm num' }, `手机：${s.phone || '未填'} · ${s.has_idcard === false || !s.idcard_mask ? '未采身份证' : s.idcard_mask}`),
       el('div', { class: 'row gap-1' },
         pill(s.campus || '未分校区', 'neutral'),
         pill(s.class_name || '未分班', 'neutral'),
+        s.lodging ? pill(s.lodging === '走读' ? '走读' : `住宿${s.room_type ? `·${s.room_type}` : ''}`, s.lodging === '走读' ? 'neutral' : 'info') : null,
         pill(s.status, statusTone(s.status))
       )
     )));
@@ -283,16 +495,34 @@ export async function checkin(m) {
 
     const nm = el('input', { class: 'input', value: prefillName || '', placeholder: '真实姓名（必填）' });
     const ph = el('input', { class: 'input num', value: prefillPhone || '', placeholder: '11 位手机号（必填）' });
-    const repNo = el('input', { class: 'input num', placeholder: '报到号（可选）' });
+    const repNo = el('input', { class: 'input num', placeholder: '留空则报到时自动生成（如 01001张）' });
     const cType = el('input', { class: 'input', placeholder: '课型（可选，如全程班/冲刺班）' });
     const eth = el('input', { class: 'input', placeholder: '民族（可选，如汉族）' });
     const sch = el('input', { class: 'input', placeholder: '学校（可选）' });
+    const origMaj = el('input', { class: 'input', placeholder: '原专业（可选）' });
     const grd = el('input', { class: 'input', placeholder: '年级（可选，如2026届）' });
     const c2n = el('input', { class: 'input', placeholder: '家长/备用联系人姓名（可选）' });
     const c2p = el('input', { class: 'input num', placeholder: '备用联系电话（可选）' });
     const maj = el('input', { class: 'input', placeholder: '报考专业（可选）' });
+    const lodgDef = getFieldDef('lodging');
+    const lodgOpts = parseFieldOptions(lodgDef).length ? parseFieldOptions(lodgDef) : ['住宿', '走读'];
+    const lodgSel = el('select', { class: 'select', 'aria-label': '是否住宿' },
+      el('option', { value: '' }, '未注明'),
+      ...lodgOpts.map(o => el('option', { value: o }, o))
+    );
+    const rtDef = getFieldDef('room_type');
+    const rtOpts = parseFieldOptions(rtDef).length ? parseFieldOptions(rtDef) : DEFAULT_ROOM_TYPES;
+    const rtSel = el('select', { class: 'select', 'aria-label': '意向房型' },
+      el('option', { value: '' }, '未指定房型'),
+      ...rtOpts.map(o => el('option', { value: o }, o))
+    );
+    lodgSel.addEventListener('change', () => {
+      const walkin = lodgSel.value === '走读';
+      rtSel.disabled = walkin;
+      if (walkin) rtSel.value = '';
+    });
     const hlth = el('input', { class: 'input', placeholder: '健康状况（如良好 / 过敏史 / 慢性病）' });
-    const reqs = el('input', { class: 'input', placeholder: '学生诉求（如靠窗/下铺/同舍等）' });
+    const reqs = el('input', { class: 'input', placeholder: '其它说明 / 学生诉求（如靠窗/下铺/同舍等）' });
     const arrInp = el('input', { class: 'input num', type: 'datetime-local', value: toDatetimeLocal('') });
     const cp = classCombo('', cachedCampuses, '选已有校区或输入新校区');
     const cl = classCombo('', cachedClasses, '选已有班级或输入新班级');
@@ -300,6 +530,11 @@ export async function checkin(m) {
     const rcDorm = el('input', { type: 'checkbox' });
     const rcSign = el('input', { type: 'checkbox' });
     const camArea = el('div');
+
+    const customNewFields = getCheckinCustomFields().map(f => ({
+      def: f,
+      ctrl: buildDynamicControl(f, '', false),
+    }));
 
     const submit = btn('确认建档并进入下一步', {
       iconName: 'check',
@@ -311,6 +546,12 @@ export async function checkin(m) {
         if (!ic && (!/^1[3-9]\d{9}$/.test(phoneVal) || !sexVal)) {
           throw new Error('无身份证号时，请填写正确的 11 位手机号并选择性别');
         }
+        const extra = {};
+        for (const cf of customNewFields) {
+          const v = cf.ctrl.value.trim();
+          if (cf.def.rule === 'required' && !v) throw new Error(`请填写必填项：${cf.def.label}`);
+          if (v) extra[cf.def.key] = v;
+        }
         try {
           return await api('/api/checkin/confirm', {
             idcard: ic,
@@ -321,7 +562,10 @@ export async function checkin(m) {
             course_type: cType.value.trim(),
             ethnicity: eth.value.trim(),
             school: sch.value.trim(),
+            orig_major: origMaj.value.trim(),
             grade: grd.value.trim(),
+            lodging: lodgSel.value,
+            room_type: lodgSel.value === '走读' ? '' : rtSel.value,
             receipts: {
               deposit_receipt: rcDep.checked,
               dorm_receipt: rcDorm.checked,
@@ -335,6 +579,7 @@ export async function checkin(m) {
             arrived_at: fromDatetimeLocal(arrInp.value),
             campus: cp.input.value.trim(),
             class_name: cl.input.value.trim(),
+            extra,
             photo_b64: photoB64,
           });
         } catch (e) {
@@ -349,15 +594,15 @@ export async function checkin(m) {
           invalidateMetaCache('campuses');
           bumpPhoto(r.student.id);
           sfx('ok');
-          toast(`${r.student.name} 已建档并完成报到`, 'ok');
+          toast(`${r.student.name} 已建档${r.student.report_no ? ` · 报到号 ${r.student.report_no}` : ''}`, 'ok');
           loadQueueCounts();
           loadList(false, true);
-          openWizard(r.student.id, has('fee.record') ? 'fees' : 'info');
+          openWizard(r.student.id, defaultStartStepFor(r.student));
         },
       }),
     });
     const onEnter = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit.click(); } };
-    [nm, ph, idInp, repNo, cType, eth, sch, grd, cp.input, cl.input, c2n, c2p, maj, hlth, reqs].forEach(x => x.addEventListener('keydown', onEnter));
+    [nm, ph, idInp, repNo, cType, eth, sch, origMaj, grd, cp.input, cl.input, c2n, c2p, maj, hlth, reqs].forEach(x => x.addEventListener('keydown', onEnter));
 
     const card = el('section', { class: 'panel stack' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
@@ -373,18 +618,22 @@ export async function checkin(m) {
         el('div', { class: 'field' }, el('label', {}, '真实姓名（必填）'), nm),
         el('div', { class: 'field' }, el('label', {}, '手机号（二次确认）'), ph),
         el('div', { class: 'field' }, el('label', {}, '报到号'), repNo),
+        el('div', { class: 'field' }, el('label', {}, '校区'), cp),
+        el('div', { class: 'field' }, el('label', {}, '班级'), cl),
+        el('div', { class: 'field' }, el('label', {}, '是否住宿'), lodgSel),
+        el('div', { class: 'field' }, el('label', {}, '意向房型'), rtSel),
         el('div', { class: 'field' }, el('label', {}, '课型'), cType),
         el('div', { class: 'field' }, el('label', {}, '民族'), eth),
         el('div', { class: 'field' }, el('label', {}, '学校'), sch),
+        el('div', { class: 'field' }, el('label', {}, '原专业'), origMaj),
         el('div', { class: 'field' }, el('label', {}, '年级'), grd),
         el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
         el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
         el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p),
-        el('div', { class: 'field' }, el('label', {}, '校区'), cp),
-        el('div', { class: 'field' }, el('label', {}, '班级'), cl),
         el('div', { class: 'field' }, el('label', {}, '到校时间'), arrInp),
         el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, buildHealthChips(hlth)),
-        el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs)
+        el('div', { class: 'field' }, el('label', {}, '其它说明 / 学生诉求'), reqs),
+        ...customNewFields.map(cf => el('div', { class: 'field' }, fieldLabelNode(cf.def.label, cf.def.rule === 'required'), cf.ctrl))
       ),
       el('div', { class: 'receipt-check-bar' },
         el('strong', { class: 'muted-sm' }, '领取凭证与签到：'),
@@ -402,8 +651,8 @@ export async function checkin(m) {
     (prefillName ? ph : nm).focus();
   }
 
-  /* ---- 一站式 5 步流水线向导 ---- */
-  async function openWizard(sid, startStep = 'info', fromScan = false) {
+  /* ---- 一站式流水线 / 专岗单屏向导 ---- */
+  async function openWizard(sid, startStep = '', fromScan = false) {
     releaseCamOnly();
     photoB64 = null;
     let detail;
@@ -412,7 +661,8 @@ export async function checkin(m) {
         api('/api/student/detail', { id: sid }),
         getClasses().catch(() => []),
         getCampuses().catch(() => []),
-        has('fee.record') ? getFeePresets().catch(() => []) : Promise.resolve([]),
+        has(['fee.record', 'fee.edit']) ? getFeePresets().catch(() => []) : Promise.resolve([]),
+        cachedFields.length ? Promise.resolve() : loadStudentFields(),
       ]);
       detail = d;
       cachedClasses = cls;
@@ -427,24 +677,42 @@ export async function checkin(m) {
     }
 
     let smsNotified = false;
-    const steps = [
-      { key: 'info', label: '核对/拍照', done: () => !!detail.student.checkin_at },
-      ...(has('fee.record') ? [{ key: 'fees', label: '极速缴费', done: () => !!detail.fee_ok }] : []),
-      ...(has('dorm.assign') ? [{ key: 'dorm', label: '秒分宿舍', done: () => !!detail.dorm }] : []),
-      ...(has(['classroom.assign', 'classroom.view']) ? [{ key: 'seat', label: '分配教室座位', done: () => Boolean(detail.seat && detail.seat.seat_id) }] : []),
-      ...(has('supply.record') ? [{ key: 'supplies', label: '领物资', done: () => (detail.supplies || []).some(x => x.status === '已领') }] : []),
-      ...(has(['watercard.issue', 'watercard.manage']) ? [{ key: 'watercard', label: '登记水卡', done: () => Boolean((detail.water_card && detail.water_card.card_no) || detail.student.water_card_no) }] : []),
-      ...(has('book.give') ? [{ key: 'books', label: '发教材', done: () => (detail.books || []).some(x => x.count > 0) }] : []),
-      { key: 'sms', label: '通知短信', done: () => smsNotified },
-    ];
-    let curStep = steps.some(x => x.key === startStep) ? startStep : steps[0].key;
+    let justCheckedIn = false;
+
+    const doneMap = {
+      info: () => Boolean(detail.student.checkin_at),
+      fees: () => Boolean(detail.fee_ok),
+      dorm: () => Boolean(detail.dorm) || detail.student.lodging === '走读',
+      seat: () => Boolean((detail.seat && detail.seat.seat_id) || detail.student.seat_no),
+      supplies: () => (detail.supplies || []).some(x => x.status === '已领'),
+      watercard: () => Boolean((detail.water_card && detail.water_card.card_no) || detail.student.water_card_no),
+      books: () => (detail.books || []).some(x => x.count > 0),
+      sms: () => smsNotified,
+    };
+
+    const getVisibleSteps = () => {
+      const activeSt = getActiveStationDef();
+      const base = activeSt ? [activeSt] : effectiveStations;
+      return base.map(d => ({ ...d, done: doneMap[d.key] || (() => false) }));
+    };
+
+    let steps = getVisibleSteps();
+    const initialWanted = startStep || defaultStartStepFor(s);
+    let curStep = steps.some(x => x.key === initialWanted) ? initialWanted : steps[0].key;
     const stepBar = el('div', { class: 'stepper' });
+    const wizardStationHost = el('div');
     const feeBanner = el('div');
     const stepBody = el('div');
-    const headBadges = el('div', { class: 'row', style: 'gap:6px' });
-    const stepOverride = {}; // { dorm: reason, supplies: reason, books: reason }
+    const headTitle = el('h2', { class: 'panel-title', style: 'font-size:1.1rem' }, '');
+    const headBadges = el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' });
+    const stepOverride = {}; // { info: reason, dorm: reason, seat: reason, supplies: reason, watercard: reason, books: reason }
 
     function isGateLocked(stepKey) {
+      if (stepKey === 'dorm') {
+        const fl = resolveFeeFlags(detail);
+        if (fl.isWalkin) return false;
+        return !fl.lodging_paid && state.settings.fee_gate_strict !== '0' && !stepOverride.dorm;
+      }
       return !detail.fee_ok && state.settings.fee_gate_strict !== '0' && !stepOverride[stepKey];
     }
 
@@ -453,35 +721,56 @@ export async function checkin(m) {
       return reason ? { override_fee: true, override_reason: reason } : {};
     }
 
-    function renderFeeBanner() {
-      if (detail.fee_ok) {
-        feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-paid' },
-          el('div', { class: 'row gap-2' },
-            icon('check-circle', 16),
-            el('span', {}, '费用已交清，可依次办理：分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 领教材')
-          )
-        ));
+    function goPayFee() {
+      if (effectiveStations.some(x => x.key === 'fees') && !isSingleStationMode()) {
+        switchStep('fees');
+      } else if (steps.some(x => x.key === 'fees')) {
+        switchStep('fees');
       } else {
-        const goPay = () => {
-          if (steps.some(x => x.key === 'fees')) switchStep('fees');
-          else navigate('#fees', { sid: s.id });
-        };
+        navigate('#fees', { sid: detail.student.id });
+      }
+    }
+
+    function renderFeeBanner() {
+      const fl = resolveFeeFlags(detail);
+      if (!fl.tuition_paid) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-unpaid' },
           el('div', { class: 'row gap-2' },
             icon('alert-triangle', 16),
-            el('span', {}, '费用未交清，请先交清费用后再办理：分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 领教材')
+            el('span', {}, '学费未交清：不能办理报到，请提示学生先去财务交费')
           ),
-          btn('去缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPay })
+          btn('去财务收费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
+        ));
+      } else if (!fl.isWalkin && !fl.lodging_paid) {
+        feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-unpaid' },
+          el('div', { class: 'row gap-2' },
+            icon('alert-triangle', 16),
+            el('span', {}, '学费已交清 · 住宿费未交清（住宿生不能分宿舍，请先去财务交住宿费）')
+          ),
+          btn('去财务收费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
+        ));
+      } else if (detail.fee_ok) {
+        feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-paid' },
+          el('div', { class: 'row gap-2' },
+            icon('check-circle', 16),
+            el('span', {}, fl.isWalkin
+              ? '学费已交清（走读生免住宿费），可办理排座 / 物资 / 水卡 / 教材'
+              : '费用已交清，可依次办理：分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 领教材')
+          )
+        ));
+      } else {
+        feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-unpaid' },
+          el('div', { class: 'row gap-2' },
+            icon('alert-triangle', 16),
+            el('span', {}, '学费已交清，但仍有必缴项未齐，请先交清后再办理后续环节')
+          ),
+          btn('去缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
         ));
       }
     }
 
-    function renderFeeGateLock(stepKey, stepLabel) {
-      const goPay = () => {
-        if (steps.some(x => x.key === 'fees')) switchStep('fees');
-        else navigate('#fees', { sid: s.id });
-      };
-      const reasonInp = el('input', { class: 'input input-sm', placeholder: '请输入特批放行原因（必填，如助学贷款/领导批示）' });
+    function renderHardStopGate({ title, desc, payLabel = '先去财务交费', overrideBtnLabel = '校长紧急特批放行（需填原因）', stepKey, onUnlocked, extraActions = [] }) {
+      const reasonInp = el('input', { class: 'input input-sm', placeholder: '请输入特批放行原因（必填，如领导批示/助学贷款）' });
       const overrideBox = el('div', { class: 'row gap-2 mt-2', hidden: true },
         reasonInp,
         btn('确认特批放行', {
@@ -493,54 +782,85 @@ export async function checkin(m) {
             if (!rs) { toast('请填写特批放行原因', 'warn'); reasonInp.focus(); return; }
             stepOverride[stepKey] = rs;
             toast(`已开启本步骤特批放行：${rs}`, 'warn');
-            switchStep(stepKey);
+            if (onUnlocked) onUnlocked(rs);
+            else switchStep(stepKey);
           },
         })
       );
-      const canOverride = has('fee.override');
-      const prevIdx = steps.findIndex(x => x.key === stepKey) - 1;
-      return el('div', { class: 'stack-sm' },
-        el('div', { class: 'fee-gate-lock' },
-          el('div', { class: 'row gap-2' },
-            icon('shield-alert', 20),
-            el('strong', {}, `当前未交清费用，暂不可办理「${stepLabel}」`)
-          ),
-          el('p', { class: 'muted', style: 'margin:0' }, '系统已开启缴费门禁。请先完成必缴费用，或由具备「未缴特批放行」权限的老师填写原因后特批办理。'),
-          el('div', { class: 'row gap-2' },
-            btn('先去缴费', { size: 'sm', iconName: 'wallet', onClick: goPay }),
-            canOverride ? btn('特批放行（需填原因）', {
-              size: 'sm',
-              variant: 'outline',
-              iconName: 'shield-alert',
-              onClick: () => { overrideBox.hidden = !overrideBox.hidden; if (!overrideBox.hidden) reasonInp.focus(); },
-            }) : null
-          ),
-          canOverride ? overrideBox : null
+      const canOv = canOverrideFee();
+      return el('div', { class: 'gate-hard-stop' },
+        el('div', { class: 'gate-hard-stop-title' },
+          icon('shield-alert', 20),
+          el('span', {}, title)
         ),
+        desc ? el('div', { class: 'gate-hard-stop-desc' }, desc) : null,
+        el('div', { class: 'gate-hard-stop-actions' },
+          btn(payLabel, { size: 'sm', iconName: 'wallet', onClick: goPayFee }),
+          canOv ? btn(overrideBtnLabel, {
+            size: 'sm',
+            variant: 'outline',
+            iconName: 'shield-alert',
+            onClick: () => { overrideBox.hidden = !overrideBox.hidden; if (!overrideBox.hidden) reasonInp.focus(); },
+          }) : null,
+          ...extraActions.filter(Boolean)
+        ),
+        canOv ? overrideBox : null
+      );
+    }
+
+    function renderFeeGateLock(stepKey, stepLabel, customTitle = '', customDesc = '') {
+      const prevIdx = steps.findIndex(x => x.key === stepKey) - 1;
+      const nk = nextStepKey();
+      return el('div', { class: 'stack-sm' },
+        renderHardStopGate({
+          title: customTitle || `当前未交清费用，暂不可办理「${stepLabel}」`,
+          desc: customDesc || '系统已开启缴费门禁。请先完成必缴费用，或由具备「未缴特批放行」权限的老师填写原因后特批办理。',
+          stepKey,
+          overrideBtnLabel: '特批放行（需填原因）',
+        }),
         el('div', { class: 'row-between' },
           prevIdx >= 0 ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[prevIdx].key) }) : el('span'),
-          nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
+          nk ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nk) }) : null
         )
       );
     }
 
     function refreshHeadBadges() {
-      const seatTxt = seatLabel(detail.seat) || seatLabel(detail.student);
-      const wcNo = (detail.water_card && detail.water_card.card_no) || detail.student.water_card_no || '';
+      const stu = detail.student;
+      const fl = resolveFeeFlags(detail);
+      const seatTxt = seatLabel(detail.seat) || seatLabel(stu);
+      const wcNo = (detail.water_card && detail.water_card.card_no) || stu.water_card_no || '';
+      headTitle.textContent = `${stu.name}（${stu.sex || '未知'} · ${stu.class_name || '未分班'}）`;
       headBadges.replaceChildren(...[
-        pill(detail.student.status, statusTone(detail.student.status)),
-        detail.student.has_idcard === false ? pill('未采身份证', 'warn') : null,
-        pill(detail.fee_ok ? '必缴已齐' : '缴费未齐', detail.fee_ok ? 'ok' : 'warn'),
-        detail.dorm ? pill(dormFullLabel(detail.dorm), 'info') : pill('未分宿', 'neutral'),
+        stu.report_no ? pill(`报到号 ${stu.report_no}`, 'info') : null,
+        pill(stu.status, statusTone(stu.status)),
+        fl.isWalkin
+          ? el('span', { class: 'badge-walkin' }, '走读生')
+          : (stu.lodging || stu.room_type ? pill(`住宿${stu.room_type ? ` · ${stu.room_type}` : ''}`, 'info') : null),
+        !fl.tuition_paid ? el('span', { class: 'badge-arrears-tuition' }, '欠学费·禁报到') : null,
+        !fl.isWalkin && !fl.lodging_paid ? el('span', { class: 'badge-arrears-lodging' }, '欠住宿费·禁分宿') : null,
+        stu.has_idcard === false ? pill('未采身份证', 'warn') : null,
+        fl.tuition_paid && fl.lodging_paid && detail.fee_ok ? pill('必缴已齐', 'ok') : null,
+        fl.isWalkin ? null : (detail.dorm ? pill(dormFullLabel(detail.dorm), 'info') : pill('未分宿', 'neutral')),
         seatTxt ? pill(seatTxt, 'info') : pill('未排座', 'neutral'),
         wcNo ? pill(`水卡 ${wcNo}`, 'ok') : pill('未绑水卡', 'neutral'),
       ].filter(Boolean));
       renderFeeBanner();
     }
 
+    function prevStepKey() {
+      const idx = steps.findIndex(x => x.key === curStep);
+      return idx > 0 ? steps[idx - 1].key : null;
+    }
+
     function nextStepKey() {
       const idx = steps.findIndex(x => x.key === curStep);
       return idx >= 0 && idx < steps.length - 1 ? steps[idx + 1].key : null;
+    }
+
+    function renderPrevBtn() {
+      const pk = prevStepKey();
+      return pk ? btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(pk) }) : el('span');
     }
 
     async function refreshDetail() {
@@ -554,22 +874,52 @@ export async function checkin(m) {
     }
 
     function renderStepBar() {
-      stepBar.replaceChildren(...steps.map((st, idx) => {
-        const isDone = st.done();
-        const isAct = st.key === curStep;
-        return el('button', {
-          type: 'button',
-          class: ['step-btn', isAct ? 'is-active' : '', isDone && !isAct ? 'is-done' : ''].filter(Boolean).join(' '),
-          title: `快捷键 Alt+${idx + 1}`,
-          onclick: () => switchStep(st.key),
-        },
-          el('span', { class: 'step-num' }, isDone ? '✓' : String(idx + 1)),
-          el('span', {}, st.label)
-        );
-      }));
+      const single = isSingleStationMode();
+      const stDef = getActiveStationDef();
+      if (single && stDef) {
+        stepBar.hidden = true;
+        stepBar.replaceChildren();
+        wizardStationHost.replaceChildren(el('div', { class: 'station-mode-bar', style: 'margin-bottom:10px' },
+          el('div', { class: 'row gap-2', style: 'align-items:center' },
+            el('span', { class: 'station-badge' }, icon(stDef.iconName, 14), el('span', {}, `当前工位：${stDef.stationName}`)),
+            steps[0] && steps[0].done() ? pill('本工位已办结', 'ok') : pill('待办理', 'warn')
+          ),
+          !autoSingleStation ? btn('展开全流程步骤', { size: 'sm', variant: 'ghost', onClick: () => setLockedStation('') }) : null
+        ));
+        return;
+      }
+      stepBar.hidden = false;
+      wizardStationHost.replaceChildren();
+      stepBar.replaceChildren(...[
+        ...steps.map((st, idx) => {
+          const isDone = st.done();
+          const isAct = st.key === curStep;
+          return el('button', {
+            type: 'button',
+            class: ['step-btn', isAct ? 'is-active' : '', isDone && !isAct ? 'is-done' : ''].filter(Boolean).join(' '),
+            title: `快捷键 Alt+${idx + 1}`,
+            onclick: () => switchStep(st.key),
+          },
+            el('span', { class: 'step-num' }, isDone ? '✓' : String(idx + 1)),
+            el('span', {}, st.label)
+          );
+        }),
+        effectiveStations.length > 1 ? btn('锁定当前单工位', {
+          size: 'sm',
+          variant: 'ghost',
+          title: '切换为专岗极速单屏模式，仅显示当前工位',
+          onClick: () => setLockedStation(curStep),
+        }) : null,
+      ].filter(Boolean));
     }
 
     function advanceOrFinish() {
+      if (isSingleStationMode()) {
+        const stDef = getActiveStationDef();
+        toast(`${detail.student.name}「${stDef ? stDef.label : '当前工位'}」已办结`, 'ok');
+        if (autoNext) closeWorkbench(true);
+        return;
+      }
       const nk = nextStepKey();
       if (nk) { switchStep(nk); return; }
       toast(`${detail.student.name} 接待流程已完成`, 'ok');
@@ -583,8 +933,14 @@ export async function checkin(m) {
       const stu = detail.student;
 
       if (key === 'info') {
+        const flags = resolveFeeFlags(detail);
         const canConfirm = has('student.edit') && ['已导入', '报到中'].includes(stu.status);
+        const tuitionGateOn = state.settings.tuition_gate_checkin !== '0' && state.settings.fee_gate_strict !== '0';
+        const tuitionBlocked = canConfirm && tuitionGateOn && !flags.tuition_paid && !stepOverride.info;
         const missingId = !stu.has_idcard;
+        const idFieldDef = getFieldDef('idcard');
+        const idClosed = idFieldDef && idFieldDef.rule === 'closed';
+        const idRequired = Boolean(idFieldDef && idFieldDef.rule === 'required');
         const idInp = el('input', {
           class: 'input num',
           value: '',
@@ -610,21 +966,67 @@ export async function checkin(m) {
         }
         const nm = el('input', { class: 'input', value: stu.name, disabled: !canConfirm });
         const ph = el('input', { class: 'input num', value: stu.phone || '', placeholder: '11 位手机号', disabled: !canConfirm });
-        const repNo = el('input', { class: 'input num', value: stu.report_no || '', placeholder: '报到号', disabled: !canConfirm });
-        const cType = el('input', { class: 'input', value: stu.course_type || '', placeholder: '课型（如全程班/冲刺班）', disabled: !canConfirm });
-        const eth = el('input', { class: 'input', value: stu.ethnicity || '', placeholder: '民族（如汉族）', disabled: !canConfirm });
-        const sch = el('input', { class: 'input', value: stu.school || '', placeholder: '学校', disabled: !canConfirm });
-        const grd = el('input', { class: 'input', value: stu.grade || '', placeholder: '年级', disabled: !canConfirm });
-        const c2n = el('input', { class: 'input', value: stu.contact2_name || '', placeholder: '家长/备用联系人姓名', disabled: !canConfirm });
-        const c2p = el('input', { class: 'input num', value: stu.contact2_phone || '', placeholder: '备用联系电话', disabled: !canConfirm });
-        const maj = el('input', { class: 'input', value: stu.major || '', placeholder: '报考专业', disabled: !canConfirm });
-        const hlth = el('input', { class: 'input', value: stu.health_status || '', placeholder: '如良好 / 过敏史 / 慢性病 / 需重点关注', disabled: !canConfirm });
-        const reqs = el('input', { class: 'input', value: stu.requests || '', placeholder: '学生诉求（如床位偏好等）', disabled: !canConfirm });
-        const arrInp = el('input', { class: 'input num', type: 'datetime-local', value: toDatetimeLocal(stu.arrived_at || stu.checkin_at || ''), disabled: !canConfirm });
+        const repNo = el('input', { class: 'input num', value: stu.report_no || '', placeholder: '留空则确认报到时自动生成（如 01001张）', disabled: !canConfirm });
         const cp = classCombo(stu.campus || '', cachedCampuses, '选已有校区或输入新校区');
         const cl = classCombo(stu.class_name || '', cachedClasses, '选已有班级或输入新班级');
         cp.input.disabled = !canConfirm;
         cl.input.disabled = !canConfirm;
+
+        // 是否住宿 & 房型
+        const lodgDef = getFieldDef('lodging');
+        const lodgOpts = parseFieldOptions(lodgDef).length ? parseFieldOptions(lodgDef) : ['住宿', '走读'];
+        const curLodg = String(stu.lodging || '').trim();
+        const lodgSel = el('select', { class: 'select', disabled: !canConfirm, 'aria-label': '是否住宿' },
+          el('option', { value: '' }, '未注明'),
+          ...lodgOpts.map(o => el('option', { value: o, selected: o === curLodg }, o)),
+          curLodg && !lodgOpts.includes(curLodg) ? el('option', { value: curLodg, selected: true }, `${curLodg}（历史值）`) : null
+        );
+        const rtDef = getFieldDef('room_type');
+        const rtOpts = parseFieldOptions(rtDef).length ? parseFieldOptions(rtDef) : DEFAULT_ROOM_TYPES;
+        const curRt = normRoomTypeFE(stu.room_type);
+        const rtSel = el('select', { class: 'select', disabled: !canConfirm || curLodg === '走读', 'aria-label': '意向房型' },
+          el('option', { value: '' }, '未指定房型'),
+          ...rtOpts.map(o => el('option', { value: o, selected: normRoomTypeFE(o) === curRt || o === curRt }, o)),
+          curRt && !rtOpts.some(o => normRoomTypeFE(o) === curRt || o === curRt) ? el('option', { value: curRt, selected: true }, `${curRt}（历史值）`) : null
+        );
+        lodgSel.addEventListener('change', () => {
+          const walkin = lodgSel.value === '走读';
+          rtSel.disabled = !canConfirm || walkin;
+          if (walkin) rtSel.value = '';
+        });
+
+        // 健康状况 & 其它说明（尊重 student_fields 动态配置）
+        const hlthDef = getFieldDef('health_status');
+        const hlthClosed = hlthDef && hlthDef.rule === 'closed';
+        const hlthRequired = Boolean(hlthDef && hlthDef.rule === 'required');
+        const hlth = (hlthDef && hlthDef.field_type === 'select')
+          ? buildDynamicControl(hlthDef, stu.health_status || '', !canConfirm)
+          : el('input', { class: 'input', value: stu.health_status || '', placeholder: '如良好 / 过敏史 / 慢性病 / 需重点关注', disabled: !canConfirm });
+
+        const reqDef = getFieldDef('requests');
+        const reqClosed = reqDef && reqDef.rule === 'closed';
+        const reqRequired = Boolean(reqDef && reqDef.rule === 'required');
+        const reqs = (reqDef && reqDef.field_type === 'select')
+          ? buildDynamicControl(reqDef, stu.requests || '', !canConfirm)
+          : el('input', { class: 'input', value: stu.requests || '', placeholder: '其它说明 / 学生诉求（如床位偏好等）', disabled: !canConfirm });
+
+        // 自定义 category='checkin' 动态字段
+        const existingExtra = parseExtraObj(stu);
+        const customCheckinCtrls = getCheckinCustomFields().map(f => ({
+          def: f,
+          ctrl: buildDynamicControl(f, existingExtra[f.key] ?? '', !canConfirm),
+        }));
+
+        // 导入预置核对字段
+        const cType = el('input', { class: 'input', value: stu.course_type || '', placeholder: '课型（如全程班/冲刺班）', disabled: !canConfirm });
+        const eth = el('input', { class: 'input', value: stu.ethnicity || '', placeholder: '民族（如汉族）', disabled: !canConfirm });
+        const sch = el('input', { class: 'input', value: stu.school || '', placeholder: '学校', disabled: !canConfirm });
+        const origMaj = el('input', { class: 'input', value: stu.orig_major || '', placeholder: '原专业', disabled: !canConfirm });
+        const grd = el('input', { class: 'input', value: stu.grade || '', placeholder: '年级', disabled: !canConfirm });
+        const c2n = el('input', { class: 'input', value: stu.contact2_name || '', placeholder: '家长/备用联系人姓名', disabled: !canConfirm });
+        const c2p = el('input', { class: 'input num', value: stu.contact2_phone || '', placeholder: '备用联系电话', disabled: !canConfirm });
+        const maj = el('input', { class: 'input', value: stu.major || '', placeholder: '报考专业', disabled: !canConfirm });
+        const arrInp = el('input', { class: 'input num', type: 'datetime-local', value: toDatetimeLocal(stu.arrived_at || stu.checkin_at || ''), disabled: !canConfirm });
         const rcs = parseReceipts(stu);
         const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt, disabled: !canConfirm });
         const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt, disabled: !canConfirm });
@@ -632,9 +1034,31 @@ export async function checkin(m) {
         const camArea = el('div');
         const canUndo = has('student.edit') && stu.status === '报到中' && !detail.fees.length && !detail.dorm && !detail.supplies.length && !detail.books.length && !detail.att.length && !detail.leaves.length;
 
-        const confirmBtn = canConfirm ? btn(stu.status === '已导入' ? '确认报到并下一步' : '保存核对并下一步', {
+        const confirmBtn = canConfirm ? btn(stu.status === '已导入' ? '确认报到并生成报到号' : '保存现场采集', {
           iconName: 'check',
+          disabled: tuitionBlocked,
+          title: tuitionBlocked ? '学费未交清，不能办理报到' : '',
           onClick: () => runAction(confirmBtn, async () => {
+            if (tuitionBlocked) {
+              throw new Error('学费未交清，请提示学生先去财务交费（不能办理报到）');
+            }
+            if (!idClosed && idRequired && missingId && !idInp.value.trim()) {
+              throw new Error(`请填写必填项：${(idFieldDef && idFieldDef.label) || '身份证号'}`);
+            }
+            if (!hlthClosed && hlthRequired && !hlth.value.trim()) {
+              throw new Error(`请填写必填项：${(hlthDef && hlthDef.label) || '健康状况'}`);
+            }
+            if (!reqClosed && reqRequired && !reqs.value.trim()) {
+              throw new Error(`请填写必填项：${(reqDef && reqDef.label) || '其它说明'}`);
+            }
+            const nextExtra = { ...existingExtra };
+            for (const cf of customCheckinCtrls) {
+              const v = cf.ctrl.value.trim();
+              if (cf.def.rule === 'required' && !v) {
+                throw new Error(`请填写必填项：${cf.def.label}`);
+              }
+              nextExtra[cf.def.key] = v;
+            }
             const payload = {
               student_id: stu.id,
               name: nm.value.trim(),
@@ -643,7 +1067,10 @@ export async function checkin(m) {
               course_type: cType.value.trim(),
               ethnicity: eth.value.trim(),
               school: sch.value.trim(),
+              orig_major: origMaj.value.trim(),
               grade: grd.value.trim(),
+              lodging: lodgSel.value,
+              room_type: lodgSel.value === '走读' ? '' : rtSel.value,
               receipts: {
                 deposit_receipt: rcDep.checked,
                 dorm_receipt: rcDorm.checked,
@@ -652,12 +1079,14 @@ export async function checkin(m) {
               contact2_name: c2n.value.trim(),
               contact2_phone: c2p.value.trim(),
               major: maj.value.trim(),
-              health_status: hlth.value.trim(),
-              requests: reqs.value.trim(),
+              health_status: hlthClosed ? (stu.health_status || '') : hlth.value.trim(),
+              requests: reqClosed ? (stu.requests || '') : reqs.value.trim(),
               arrived_at: fromDatetimeLocal(arrInp.value),
               campus: cp.input.value.trim(),
               class_name: cl.input.value.trim(),
+              extra: nextExtra,
               photo_b64: photoB64,
+              ...overridePayload('info'),
             };
             if (missingId && idInp.value.trim()) payload.idcard = idInp.value.trim().toUpperCase();
             try {
@@ -670,44 +1099,91 @@ export async function checkin(m) {
             onDone: async (r) => {
               if (!r) return;
               photoB64 = null;
+              justCheckedIn = true;
               invalidateMetaCache('classes');
               invalidateMetaCache('campuses');
               bumpPhoto(stu.id);
               sfx('ok');
               if (r.fee_ok) celebrate();
-              toast(`${r.student.name} 报到已确认`, 'ok');
+              const rNo = (r.student && r.student.report_no) || '';
+              toast(`${r.student.name} 报到已确认${rNo ? ` · 报到号 ${rNo}` : ''}`, 'ok');
               await refreshDetail();
               loadQueueCounts();
               loadList(false, true);
-              advanceOrFinish();
+              await switchStep('info');
             },
           }),
         }) : null;
-        if (canConfirm) {
-          [idInp, nm, ph, repNo, cType, eth, sch, grd, c2n, c2p, maj, hlth, reqs, cp.input, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
+        if (canConfirm && !tuitionBlocked) {
+          [idInp, nm, ph, repNo, cType, eth, sch, origMaj, grd, c2n, c2p, maj, cp.input, cl.input].forEach(x => x.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') { e.preventDefault(); confirmBtn.click(); }
           }));
         }
 
+        // 报到号英雄展示卡（刚报到成功或已生成报到号时展示）
+        const nkAfterInfo = nextStepKey();
+        const nkDef = nkAfterInfo ? steps.find(x => x.key === nkAfterInfo) : null;
+        const reportHero = (justCheckedIn || stu.report_no) ? el('div', { class: 'report-no-hero' },
+          el('div', { class: 'stack-sm', style: 'gap:4px' },
+            el('div', { class: 'report-no-lbl' }, justCheckedIn ? '报到确认成功 · 系统已生成报到号' : '学员报到号'),
+            el('div', { class: 'report-no-val num' }, stu.report_no || '已确认报到'),
+            el('div', { class: 'report-no-meta' },
+              `${stu.campus || '未分校区'} · ${stu.class_name || '未分班'} · ${flags.isWalkin ? '走读生（免住宿）' : `${stu.lodging || '住宿'}${stu.room_type ? ` · ${stu.room_type}` : ''}`}`
+            )
+          ),
+          el('div', { class: 'row gap-2', style: 'flex-wrap:wrap' },
+            btn('打印报到票据', { iconName: 'printer', onClick: () => printReceipt(detail) }),
+            justCheckedIn && nkDef ? btn(`下一步：${nkDef.label}`, { variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nkDef.key) }) : null,
+            justCheckedIn ? btn('接待下一位', { variant: 'outline', iconName: 'check', onClick: () => closeWorkbench(true) }) : null
+          )
+        ) : null;
+
         stepBody.replaceChildren(el('div', { class: 'stack' },
-          !canConfirm ? el('div', { class: 'notice', 'data-tone': 'info' }, `该生当前状态为「${stu.status}」，可直接切换上方步骤查看或办理缴费/宿舍/物资/发书。`) : null,
+          tuitionBlocked ? renderHardStopGate({
+            title: '学费未交清，请提示学生先去财务交费（不能办理报到）',
+            desc: '系统已启用报到前学费核验硬门禁，财务交清学费后自动解锁；仅校长或具备「未缴特批放行」权限的人员可填写原因紧急特批放行。',
+            payLabel: '去财务交费',
+            overrideBtnLabel: '校长紧急特批放行',
+            stepKey: 'info',
+          }) : null,
+          stepOverride.info ? el('div', { class: 'notice', 'data-tone': 'warn' },
+            el('div', { class: 'row-between' },
+              el('span', {}, `已启用学费未缴紧急特批放行（原因：${stepOverride.info}）`),
+              btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.info; switchStep('info'); } })
+            )
+          ) : null,
+          reportHero,
+          !canConfirm ? el('div', { class: 'notice', 'data-tone': 'info' }, `该生当前状态为「${stu.status}」，可直接打印报到票据或切换其他工位继续办理。`) : null,
           el('div', { class: 'grid-2' },
-            el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp, idHint),
-            el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
-            el('div', { class: 'field' }, el('label', {}, '手机号（二次确认）'), ph),
-            el('div', { class: 'field' }, el('label', {}, '报到号'), repNo),
-            el('div', { class: 'field' }, el('label', {}, '课型'), cType),
-            el('div', { class: 'field' }, el('label', {}, '民族'), eth),
-            el('div', { class: 'field' }, el('label', {}, '学校'), sch),
-            el('div', { class: 'field' }, el('label', {}, '年级'), grd),
-            el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
-            el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
-            el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p),
-            el('div', { class: 'field' }, el('label', {}, '校区'), cp),
-            el('div', { class: 'field' }, el('label', {}, '班级'), cl),
-            el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, buildHealthChips(hlth, !canConfirm)),
-            el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs),
-            el('div', { class: 'field' }, el('label', {}, '到校时间'), arrInp)
+            !idClosed ? el('div', { class: 'field' }, fieldLabelNode((idFieldDef && idFieldDef.label) || '身份证号', idRequired), idInp, idHint) : null,
+            el('div', { class: 'field' }, fieldLabelNode('姓名', true), nm),
+            el('div', { class: 'field' }, fieldLabelNode('手机号（二次确认）', true), ph),
+            el('div', { class: 'field' }, el('label', {}, '报到号（留空自动生成）'), repNo),
+            el('div', { class: 'field' }, el('label', {}, '面授校区'), cp),
+            el('div', { class: 'field' }, el('label', {}, '面授班级'), cl),
+            el('div', { class: 'field' }, el('label', {}, (lodgDef && lodgDef.label) || '是否住宿'), lodgSel),
+            el('div', { class: 'field' }, el('label', {}, (rtDef && rtDef.label) || '意向房型'), rtSel),
+            !hlthClosed ? el('div', { class: 'field' },
+              fieldLabelNode((hlthDef && hlthDef.label) || '健康状况', hlthRequired),
+              hlth,
+              !(hlthDef && hlthDef.field_type === 'select') ? buildHealthChips(hlth, !canConfirm) : null
+            ) : null,
+            !reqClosed ? el('div', { class: 'field' }, fieldLabelNode((reqDef && reqDef.label) || '其它说明 / 学生诉求', reqRequired), reqs) : null,
+            ...customCheckinCtrls.map(cf => el('div', { class: 'field' }, fieldLabelNode(cf.def.label, cf.def.rule === 'required'), cf.ctrl))
+          ),
+          el('details', { class: 'stack-sm', open: false },
+            el('summary', { class: 'muted-sm', style: 'cursor:pointer;font-weight:600' }, '展开核对导入档案信息（课型 / 学校 / 原专业 / 报考专业 / 备用联系人 / 到校时间）'),
+            el('div', { class: 'grid-2 mt-2' },
+              el('div', { class: 'field' }, el('label', {}, '课型'), cType),
+              el('div', { class: 'field' }, el('label', {}, '民族'), eth),
+              el('div', { class: 'field' }, el('label', {}, '就读学校'), sch),
+              el('div', { class: 'field' }, el('label', {}, '原专业'), origMaj),
+              el('div', { class: 'field' }, el('label', {}, '年级'), grd),
+              el('div', { class: 'field' }, el('label', {}, '报考专业'), maj),
+              el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
+              el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p),
+              el('div', { class: 'field' }, el('label', {}, '到校时间'), arrInp)
+            )
           ),
           el('div', { class: 'receipt-check-bar' },
             el('strong', { class: 'muted-sm' }, '领取凭证与签到：'),
@@ -717,8 +1193,9 @@ export async function checkin(m) {
           ),
           camArea,
           el('div', { class: 'row-between' },
-            el('div', { class: 'row', style: 'gap:8px' },
+            el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
               confirmBtn,
+              btn('打印报到票据', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
               !canConfirm && nextStepKey() ? btn('下一步', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
             ),
             canUndo ? btn('撤销报到', {
@@ -741,7 +1218,7 @@ export async function checkin(m) {
         ));
         if (canConfirm) {
           renderCamControls(camArea, detail.has_photo ? photoUrl(stu.id, detail.photo_at) : '');
-          setTimeout(() => (missingId ? idInp : ph).focus(), 20);
+          if (!tuitionBlocked) setTimeout(() => (missingId && !idClosed ? idInp : ph).focus(), 20);
         } else if (detail.has_photo) {
           camArea.replaceChildren(el('img', { class: 'photo-box', src: photoUrl(stu.id, detail.photo_at), alt: `${stu.name}照片` }));
         }
@@ -762,8 +1239,8 @@ export async function checkin(m) {
         stepBody.replaceChildren(el('div', { class: 'stack-sm' },
           editor,
           el('div', { class: 'row-between', style: 'margin-top:4px' },
-            btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep('info') }),
-            nextStepKey() ? btn('下一步：分宿 / 物资', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+            renderPrevBtn(),
+            nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { size: 'sm', iconName: 'check', onClick: () => closeWorkbench(true) })
           )
         ));
       } else if (key === 'seat') {
@@ -957,13 +1434,22 @@ export async function checkin(m) {
                 onClick: (e) => runAction(e.currentTarget, async () => {
                   const text = msgBox.value.trim();
                   if (!text) throw new Error('通知内容不能为空');
+                  let copied = false;
                   try {
-                    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                      await navigator.clipboard.writeText(text);
+                      copied = true;
+                    }
                   } catch {}
+                  if (!has('sms.send')) {
+                    if (!copied) toast('当前浏览器限制自动复制，请手动全选复制文案', 'warn');
+                    return { localOnly: true };
+                  }
                   return await api('/api/sms/send', { student_id: stu.id, mode: 'copy', content: text });
                 }, {
-                  okMsg: '通知文案已复制并记录留痕',
-                  onDone: async () => {
+                  okMsg: (ret) => (ret && ret.localOnly) ? '文案已复制到剪贴板（无短信留痕权限）' : '通知文案已复制并记录留痕',
+                  onDone: async (ret) => {
+                    if (ret && ret.localOnly) return;
                     smsNotified = true;
                     renderStepBar();
                     try {
@@ -1061,8 +1547,40 @@ export async function checkin(m) {
           return;
         }
         if (key === 'dorm') {
+          const flags = resolveFeeFlags(detail);
+          // 1. 走读生无需分宿舍
+          if (!detail.dorm && flags.isWalkin) {
+            const nkDorm = nextStepKey();
+            stepBody.replaceChildren(el('div', { class: 'stack' },
+              el('div', { class: 'notice', 'data-tone': 'info', style: 'padding:16px' },
+                el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:10px' },
+                  el('div', { class: 'row gap-2', style: 'align-items:center' },
+                    el('span', { class: 'badge-walkin' }, '走读生'),
+                    el('strong', {}, '走读生无需分宿舍')
+                  ),
+                  el('div', { class: 'row gap-2' },
+                    nkDorm
+                      ? btn('一键跳过，进入下一步', { iconName: 'arrow-right', onClick: () => switchStep(nkDorm) })
+                      : btn('完成并接待下一位', { iconName: 'check', onClick: () => closeWorkbench(true) })
+                  )
+                ),
+                el('p', { class: 'muted-sm', style: 'margin:8px 0 0' }, '该学员住宿方式为「走读」，系统已自动豁免住宿费且禁止分配宿舍。如实际需改为住宿，请先在「核对采集」或学员档案修改住宿方式。')
+              ),
+              el('div', { class: 'row-between' },
+                renderPrevBtn(),
+                nkDorm ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nkDorm) }) : null
+              )
+            ));
+            return;
+          }
+          // 2. 住宿生未交清住宿费硬门禁
           if (!detail.dorm && isGateLocked('dorm')) {
-            stepBody.replaceChildren(renderFeeGateLock('dorm', '分配宿舍及床铺'));
+            stepBody.replaceChildren(renderFeeGateLock(
+              'dorm',
+              '分配宿舍及床铺',
+              '该住宿生尚未交清住宿费，请提示先去财务交费（不能操作分宿舍）',
+              '住宿生须在财务交清住宿费后方可分配宿舍与床位；仅校长或具备「未缴特批放行」权限的人员可填因特批放行。'
+            ));
             return;
           }
           stepBody.replaceChildren(skeletonRows(2));
@@ -1072,6 +1590,7 @@ export async function checkin(m) {
           catch (e) { stepBody.replaceChildren(el('div', { class: 'text-danger' }, e.message)); return; }
           const stuCampus = String(stu.campus || '').trim();
           const stuClass = String(stu.class_name || '').trim();
+          const stuRt = normRoomTypeFE(stu.room_type);
           const occByDorm = new Map();
           (dj.occupants || []).forEach(o => {
             if (!occByDorm.has(o.dorm_id)) occByDorm.set(o.dorm_id, new Set());
@@ -1079,7 +1598,7 @@ export async function checkin(m) {
           });
           const getFreeBeds = (d) => {
             if (Array.isArray(d.beds_map) && d.beds_map.length) {
-              return d.beds_map.filter(b => !b.occupant && !b.student_id).map(b => ({
+              return d.beds_map.filter(b => !b.occupied && !b.masked && !b.occupant && !b.student_id).map(b => ({
                 bed_no: Number(b.bed_no),
                 bed_name: b.bed_name || `${b.bed_no}号床`,
               }));
@@ -1092,38 +1611,65 @@ export async function checkin(m) {
             }
             return free;
           };
+          const getDormRt = (d) => normRoomTypeFE(d.room_type) || (/^\d+人间$/.test(stuRt) ? `${d.beds}人间` : '');
+          const isDormRtMatch = (d) => {
+            if (!stuRt) return true;
+            const dRt = getDormRt(d);
+            return !dRt || dRt === stuRt;
+          };
+          const sortByRtMatch = (a, b) => Number(isDormRtMatch(b)) - Number(isDormRtMatch(a));
+
           const allAvail = (dj.dorms || []).filter(d => !d.bad && d.sex === stu.sex && d.used < d.beds && String(d.campus || '').trim() === stuCampus);
-          const classDorms = allAvail.filter(d => d.class_id && stuClass && d.class_name === stuClass);
-          const mixedDorms = allAvail.filter(d => !d.class_id);
+          const classDorms = allAvail.filter(d => d.class_id && stuClass && d.class_name === stuClass).sort(sortByRtMatch);
+          const mixedDorms = allAvail.filter(d => !d.class_id).sort(sortByRtMatch);
           const avail = [...classDorms, ...mixedDorms];
 
-          const assignBed = (btnEl, dormObj, bedObj) => runAction(btnEl, async () => {
-            try {
-              return await api('/api/dorm/assign', {
-                student_id: stu.id,
-                dorm_id: dormObj.id,
-                ...(bedObj ? { bed_no: bedObj.bed_no } : {}),
-                ...overridePayload('dorm'),
-              });
-            } catch (err) {
-              sfx('err');
-              throw err;
-            }
-          }, {
-            onDone: async (r) => {
-              if (!r) return;
-              sfx('ok');
-              toast(`已分配：${dormObj.building} ${dormObj.room} · ${r.bed_name || (r.bed_no ? `${r.bed_no}号床` : '')}`, 'ok');
-              await refreshDetail();
-              loadQueueCounts();
-              loadList(false, true);
-              advanceOrFinish();
-            },
-          });
+          const assignBed = async (btnEl, dormObj, bedObj) => {
+            const targetBtn = btnEl;
+            const dRt = getDormRt(dormObj);
+            const postAssign = (extraFlags = {}) => api('/api/dorm/assign', {
+              student_id: stu.id,
+              dorm_id: dormObj.id,
+              ...(bedObj ? { bed_no: bedObj.bed_no } : {}),
+              ...overridePayload('dorm'),
+              ...extraFlags,
+            });
+            const r = await runAction(targetBtn, async () => {
+              try {
+                return await postAssign();
+              } catch (err) {
+                if (err && err.code === 'ROOM_TYPE_MISMATCH') {
+                  const sType = err.student_room_type || (err.data && err.data.student_room_type) || stuRt || '未指定';
+                  const tType = err.dorm_room_type || (err.data && err.data.dorm_room_type) || dRt || `${dormObj.beds}人间`;
+                  const okMismatch = await askConfirm(
+                    '确认跨户型调配宿舍？',
+                    `学员意向房型为「${sType}」，目标宿舍「${dormObj.building} ${dormObj.room}」户型为「${tType}」。跨户型调配请提醒核对住宿费差价，确认继续分配吗？`,
+                    { ok: '确认跨户型调配' }
+                  );
+                  if (!okMismatch) return { _cancelled: true };
+                  return await postAssign({ allow_room_type_mismatch: true });
+                }
+                sfx('err');
+                throw err;
+              }
+            });
+            if (!r || r._cancelled) return;
+            sfx('ok');
+            toast(`已分配：${dormObj.building} ${dormObj.room} · ${r.bed_name || (r.bed_no ? `${r.bed_no}号床` : '')}`, 'ok');
+            await refreshDetail();
+            loadQueueCounts();
+            loadList(false, true);
+            advanceOrFinish();
+          };
 
           const sel = el('select', { class: 'select', 'aria-label': '选择同性空床宿舍' },
             avail.length
-              ? avail.map(d => el('option', { value: d.id }, `${d.class_id ? '[本班优先] ' : '[混合宿舍] '}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}）`))
+              ? avail.map(d => {
+                  const dRt = getDormRt(d) || `${d.beds}人间`;
+                  const matched = isDormRtMatch(d);
+                  const rtTag = stuRt ? (matched ? ` ✓${dRt}` : ` [跨户型:${dRt}]`) : ` · ${dRt}`;
+                  return el('option', { value: d.id }, `${d.class_id ? '[本班优先] ' : '[混合宿舍] '}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}${rtTag}）`);
+                })
               : el('option', { value: '' }, `「${stuCampus || '未分校区'}」暂无可分配的「${stu.sex}」宿舍床位`)
           );
           const quickAssign = (btnEl, strategy) => runAction(btnEl, async () => {
@@ -1154,14 +1700,25 @@ export async function checkin(m) {
             const chips = [];
             for (const d of dormsList) {
               const freeBeds = getFreeBeds(d);
+              const dRt = getDormRt(d) || `${d.beds}人间`;
+              const matched = isDormRtMatch(d);
               for (const b of freeBeds.slice(0, 8)) {
                 chips.push(el('button', {
                   type: 'button',
-                  class: isClassTier ? 'bed-pick-chip is-priority is-exclusive' : 'bed-pick-chip is-mixed',
+                  class: [
+                    'bed-pick-chip',
+                    isClassTier ? 'is-priority is-exclusive' : 'is-mixed',
+                    stuRt ? (matched ? 'is-match' : 'is-mismatch') : '',
+                  ].filter(Boolean).join(' '),
                   onclick: (e) => assignBed(e.currentTarget, d, b),
                 },
                   el('strong', {}, `${d.building} ${d.room} · ${b.bed_name}`),
-                  el('span', { class: 'muted-sm' }, isClassTier ? '本班优先' : '混合宿舍')
+                  el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+                    el('span', { class: 'muted-sm' }, isClassTier ? '本班优先' : '混合宿舍'),
+                    el('span', {
+                      class: ['room-type-pill', stuRt ? (matched ? 'is-match' : 'is-mismatch') : ''].filter(Boolean).join(' '),
+                    }, stuRt ? (matched ? `${dRt} · 匹配` : `${dRt} · 跨户型`) : dRt)
+                  )
                 ));
               }
             }
@@ -1178,15 +1735,18 @@ export async function checkin(m) {
           stepBody.replaceChildren(...[el('div', { class: 'stack' },
             stepOverride.dorm ? el('div', { class: 'notice', 'data-tone': 'warn' },
               el('div', { class: 'row-between' },
-                el('span', {}, `已启用未缴特批放行（原因：${stepOverride.dorm}）`),
+                el('span', {}, `已启用住宿费未缴特批放行（原因：${stepOverride.dorm}）`),
                 btn('取消特批', { size: 'sm', variant: 'ghost', onClick: () => { delete stepOverride.dorm; switchStep('dorm'); } })
               )
             ) : null,
-            stuCampus ? el('div', { class: 'muted-sm' }, `仅显示「${stuCampus}」同性别可分配床位（优先本班专属宿舍，其次混合宿舍）`) : null,
+            el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+              stuCampus ? el('span', { class: 'muted-sm' }, `仅显示「${stuCampus}」同性别可分配床位（优先同户型、本班专属宿舍）`) : null,
+              stuRt ? el('span', { class: 'room-type-pill is-match' }, `学员意向房型：${stuRt}`) : el('span', { class: 'room-type-pill' }, '学员未指定意向房型')
+            ),
             detail.dorm
               ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
                   el('div', {},
-                    el('strong', { style: 'font-size:1.1rem' }, `已入住：${dormFullLabel(detail.dorm)}`),
+                    el('strong', { style: 'font-size:1.1rem' }, `已入住：${dormFullLabel(detail.dorm)}${detail.dorm.room_type ? `（${detail.dorm.room_type}）` : ''}`),
                     el('div', { class: 'muted num' }, `分配时间 ${fmtDT(detail.dorm.at)} · 经办 ${opText(detail.dorm)}`)
                   ),
                   btn('退床重分', {
@@ -1203,7 +1763,7 @@ export async function checkin(m) {
                 )
               : el('div', { class: 'stack' },
                   el('div', { class: 'row gap-2' },
-                    btn('一键优先分宿（含床号）', { iconName: 'sparkles', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'class') }),
+                    btn('一键优先分宿（严格匹配户型）', { iconName: 'sparkles', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'class') }),
                     btn('顺序紧凑一键秒分', { variant: 'outline', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'compact') })
                   ),
                   renderBedGroup(`本班（${stuClass || '—'}）专属空铺`, classDorms, true),
@@ -1221,8 +1781,8 @@ export async function checkin(m) {
                   )
                 ),
             el('div', { class: 'row-between' },
-              btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'dorm') - 1].key) }),
-              nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : null
+              renderPrevBtn(),
+              nextStepKey() ? btn('下一步', { size: 'sm', variant: 'outline', iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { size: 'sm', iconName: 'check', onClick: () => closeWorkbench(true) })
             )
           )].filter(Boolean));
         } else if (key === 'supplies') {
@@ -1295,7 +1855,7 @@ export async function checkin(m) {
               })
             ),
             el('div', { class: 'row-between' },
-              btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'supplies') - 1].key) }),
+              renderPrevBtn(),
               el('div', { class: 'row gap-2' },
                 cat.length ? btn('保存物资并下一步', {
                   iconName: 'check',
@@ -1587,9 +2147,9 @@ export async function checkin(m) {
               })
             ),
             el('div', { class: 'row-between' },
-              btn('上一步', { size: 'sm', variant: 'outline', iconName: 'arrow-left', onClick: () => switchStep(steps[steps.findIndex(x => x.key === 'books') - 1].key) }),
+              renderPrevBtn(),
               el('div', { class: 'row', style: 'gap:8px' },
-                btn('打印入住回执', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
+                btn('打印报到票据', { variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
                 nextStepKey() ? btn('下一步：通知短信', { iconName: 'arrow-right', onClick: () => switchStep(nextStepKey()) }) : btn('完成并接待下一位', { iconName: 'check', onClick: () => { toast(`${stu.name} 接待完成`, 'ok'); closeWorkbench(true); } })
               )
             )
@@ -1599,23 +2159,30 @@ export async function checkin(m) {
     }
 
     activeWizard = {
-      switchByIndex: (i) => { if (steps[i]) switchStep(steps[i].key); },
+      switchByIndex: (i) => { if (!isSingleStationMode() && steps[i]) switchStep(steps[i].key); },
+      onStationModeChanged: () => {
+        steps = getVisibleSteps();
+        if (!steps.some(x => x.key === curStep)) curStep = steps[0].key;
+        renderStepBar();
+        switchStep(curStep);
+      },
     };
 
     refreshHeadBadges();
     renderStepBar();
     const card = el('section', { class: 'panel', style: 'border-color:var(--primary);box-shadow:var(--shadow-sm)' },
       el('div', { class: 'panel-head', style: 'margin-bottom:10px' },
-        el('div', { class: 'row', style: 'gap:10px' },
-          el('h2', { class: 'panel-title', style: 'font-size:1.1rem' }, `${s.name}（${s.sex} · ${s.class_name || '未分班'}）`),
+        el('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:center' },
+          headTitle,
           headBadges
         ),
         el('div', { class: 'row', style: 'gap:6px' },
-          btn('打印回执', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
+          btn('打印报到票据', { size: 'sm', variant: 'outline', iconName: 'printer', onClick: () => printReceipt(detail) }),
           btn('完整档案', { size: 'sm', variant: 'outline', onClick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { listIds: currentIds }) }),
           btn('收起', { size: 'sm', variant: 'ghost', iconName: 'x', onClick: () => closeWorkbench(true) })
         )
       ),
+      wizardStationHost,
       feeBanner,
       stepBar,
       stepBody
@@ -1633,8 +2200,7 @@ export async function checkin(m) {
       const j = await api('/api/checkin/lookup', { q });
       if (j.found) {
         sfx('ok');
-        const start = ['已导入', '报到中'].includes(j.student.status) ? 'info' : (has('fee.record') && !j.fee_ok ? 'fees' : 'info');
-        await openWizard(j.student.id, start, false);
+        await openWizard(j.student.id, defaultStartStepFor(j.student), false);
         return;
       }
       if (j.multiple && Array.isArray(j.matches) && j.matches.length) {
@@ -1676,8 +2242,7 @@ export async function checkin(m) {
         return;
       }
       sfx('ok');
-      const start = ['已导入', '报到中'].includes(j.student.status) ? 'info' : (has('fee.record') && !j.fee_ok ? 'fees' : 'info');
-      await openWizard(j.student.id, start, fromScan);
+      await openWizard(j.student.id, defaultStartStepFor(j.student), fromScan);
     } catch (e) {
       sfx('err');
       shake(input);
@@ -1760,50 +2325,74 @@ export async function checkin(m) {
         return;
       }
 
-      const canEdit = has('student.edit');
+      const activeSt = getActiveStationDef();
       const tbl = el('table', { class: 'tbl' },
         el('thead', {}, el('tr', {},
-          el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '班级'), el('th', {}, '手机号'),
-          el('th', {}, '状态'), el('th', {}, '缴费'), el('th', {}, '宿舍'),
+          el('th', {}, '报到号'), el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '班级'), el('th', {}, '手机号'),
+          el('th', {}, '住宿 / 房型'), el('th', {}, '状态'), el('th', {}, '缴费'), el('th', {}, '宿舍'),
           el('th', {}, '报到时间'), el('th', {}, '经办人'), el('th', {}, '操作')
         )),
         el('tbody', {}, rows.map(s => {
           const pending = ['已导入', '报到中'].includes(s.status);
+          const fl = resolveFeeFlags(s);
+          const openForRow = () => openWizard(s.id, defaultStartStepFor(s));
+          const actLabel = activeSt
+            ? activeSt.actionLabel
+            : (pending ? (s.status === '已导入' ? '办理报到' : '继续接待') : '接待/档案');
+          const lodgCell = fl.isWalkin
+            ? el('span', { class: 'badge-walkin' }, '走读')
+            : (s.lodging || s.room_type
+                ? el('span', {}, s.lodging || '住宿', s.room_type ? el('span', { class: 'muted-sm' }, ` · ${s.room_type}`) : null)
+                : el('span', { class: 'muted' }, '—'));
+          const feeCell = s.fee_ok
+            ? pill('已齐', 'ok')
+            : (!fl.tuition_paid
+                ? el('span', { class: 'badge-arrears-tuition' }, '欠学费')
+                : (!fl.isWalkin && !fl.lodging_paid
+                    ? el('span', { class: 'badge-arrears-lodging' }, '欠住宿费')
+                    : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')));
           return el('tr', {},
+            el('td', { class: 'num nowrap' }, s.report_no ? el('strong', {}, s.report_no) : el('span', { class: 'muted' }, '—')),
             el('td', {}, el('button', {
               type: 'button', class: 'link-btn',
-              onclick: () => pending && canEdit ? openWizard(s.id, 'info') : (state.openStudentDrawer && state.openStudentDrawer(s.id, { listIds: currentIds, onChanged: () => loadList(false, true) })),
+              onclick: () => (activeSt || pending) ? openForRow() : (state.openStudentDrawer && state.openStudentDrawer(s.id, { listIds: currentIds, onChanged: () => loadList(false, true) })),
             }, s.name)),
             el('td', {}, s.sex),
             el('td', {}, s.class_name || el('span', { class: 'muted' }, '未分班')),
             el('td', { class: 'num nowrap' }, s.phone || el('span', { class: 'muted' }, '未填')),
+            el('td', { class: 'nowrap' }, lodgCell),
             el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
-            el('td', { class: 'nowrap' }, s.fee_ok ? pill('已齐', 'ok') : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')),
-            el('td', { class: 'muted nowrap' }, s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分配'),
+            el('td', { class: 'nowrap' }, feeCell),
+            el('td', { class: 'muted nowrap' }, fl.isWalkin ? '走读免宿' : (s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分配')),
             el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
             el('td', { class: 'muted nowrap' }, checkinOp(s)),
             el('td', { class: 'nowrap' }, el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
-              pending && canEdit
-                ? btn(s.status === '已导入' ? '办理报到' : '继续接待', { size: 'sm', onClick: () => openWizard(s.id, s.status === '报到中' && !s.fee_ok && has('fee.record') ? 'fees' : (s.fee_ok && !s.dorm_label && has('dorm.assign') ? 'dorm' : 'info')) })
-                : btn('接待/档案', { size: 'sm', variant: 'outline', onClick: () => openWizard(s.id, 'info') })
+              btn(actLabel, {
+                size: 'sm',
+                variant: (activeSt || pending) ? 'primary' : 'outline',
+                onClick: openForRow,
+              })
             ))
           );
         }))
       );
-      const cards = el('div', { class: 'dt-mobile' }, ...rows.map(s => el('article', { class: 'm-card' },
-        el('div', { class: 'm-card-head' },
-          el('span', {}, s.name, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.class_name || '未分班'}`)),
-          pill(s.status, statusTone(s.status))
-        ),
-        el('div', { class: 'm-card-grid' },
-          el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
-          el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '缴费 / 宿舍'), el('span', {}, `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分'}`))
-        ),
-        el('div', { class: 'row' },
-          btn('一站式接待', { size: 'sm', onClick: () => openWizard(s.id, 'info') }),
-          btn('360° 档案', { size: 'sm', variant: 'outline', onClick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { listIds: currentIds }) })
-        )
-      )));
+      const cards = el('div', { class: 'dt-mobile' }, ...rows.map(s => {
+        const fl = resolveFeeFlags(s);
+        return el('article', { class: 'm-card' },
+          el('div', { class: 'm-card-head' },
+            el('span', {}, s.name, s.report_no ? el('span', { class: 'num muted', style: 'margin-left:6px;font-weight:600' }, s.report_no) : null, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.class_name || '未分班'}`)),
+            pill(s.status, statusTone(s.status))
+          ),
+          el('div', { class: 'm-card-grid' },
+            el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
+            el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '住宿 / 宿舍'), el('span', {}, fl.isWalkin ? '走读（免住宿）' : `${s.room_type || '住宿'} · ${s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分'}`))
+          ),
+          el('div', { class: 'row' },
+            btn(activeSt ? activeSt.actionLabel : '一站式接待', { size: 'sm', onClick: () => openWizard(s.id, defaultStartStepFor(s)) }),
+            btn('360° 档案', { size: 'sm', variant: 'outline', onClick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { listIds: currentIds }) })
+          )
+        );
+      }));
       listWrap.replaceChildren(el('div', { class: 'table-wrap dt-desktop is-sticky' }, tbl), cards);
 
       const pageNo = Math.floor(offset / PAGE_SIZE) + 1;
@@ -1883,7 +2472,8 @@ export async function checkin(m) {
     if (scanLive) lookupScan(parsed, true);
   });
 
-  unsubSse = onDataChange(['students', 'checkin', 'fees', 'dorms'], () => {
+  unsubSse = onDataChange(['students', 'checkin', 'fees', 'dorms', 'settings'], (ev) => {
+    if (ev && ev.topic === 'settings') loadStudentFields();
     loadQueueCounts();
     if (workbench.hidden) loadList(false, true);
   });
@@ -1898,12 +2488,17 @@ export async function checkin(m) {
   };
   document.addEventListener('keydown', onKeyHandler);
 
+  const headerSub = autoSingleStation && getActiveStationDef()
+    ? `专岗极速工作台（${getActiveStationDef().stationName}）— 刷身份证或搜姓名/手机号/报到号，单屏秒办`
+    : '一人一岗流水线工作台：核对采集 → 收费确认 → 分配宿舍 → 分配教室座位 → 领物资 → 登记水卡 → 发教材 → 通知短信';
+
   m.append(
-    pageHeader('报到接待大厅', '1 屏走完「建档拍照 → 缴费 → 分宿床位 → 分配教室座位 → 领物资 → 登记水卡 → 发教材 → 通知短信」，按账号权限自动裁剪', [
+    pageHeader('报到接待大厅', headerSub, [
       liveBtn,
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),
     el('div', { class: 'stack' },
+      stationBarHost,
       el('section', { class: 'panel stack-sm' },
         el('div', { class: 'scan-bar' },
           input,
@@ -1926,11 +2521,13 @@ export async function checkin(m) {
     )
   );
 
+  renderStationBar();
   renderQuickPills();
+  loadStudentFields();
   loadQueueCounts(true);
   await loadList(true);
   const preSid = Number(hp.get('sid') || safeSessionGet('checkin_sid', '') || 0);
   safeSessionRemove('checkin_sid');
-  if (preSid) openWizard(preSid, hp.get('step') || 'info');
+  if (preSid) openWizard(preSid, hp.get('step') || defaultStartStepFor(null));
   else input.focus();
 }

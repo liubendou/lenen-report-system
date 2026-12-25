@@ -117,6 +117,12 @@ export function recordRecentStudent(stu) {
   } catch {}
 }
 
+export function clearRecentStudents() {
+  try {
+    safeRemove(RECENT_STU_KEY);
+  } catch {}
+}
+
 export function closeAllOverlays() {
   try {
     document.querySelectorAll('dialog.modal').forEach((d) => {
@@ -182,7 +188,10 @@ export async function api(path, body, method, opts = {}) {
       }
       const err = new Error(j.error || ('请求失败（HTTP ' + r.status + '）'));
       err.status = r.status;
+      err.data = j;
       if (j.code) err.code = j.code;
+      if (j.student_room_type !== undefined) err.student_room_type = j.student_room_type;
+      if (j.dorm_room_type !== undefined) err.dorm_room_type = j.dorm_room_type;
       throw err;
     }
     return j;
@@ -212,7 +221,7 @@ export async function downloadFile(path, fallbackName) {
   if (!r.ok) {
     if (r.status === 401 && state.me) {
       handleUnauthorized();
-      return;
+      return new Promise(() => {});
     }
     const ct = r.headers.get('content-type') || '';
     if (ct.includes('json')) {
@@ -237,7 +246,7 @@ export async function downloadFile(path, fallbackName) {
 export function downloadCsvRows(rows, filename) {
   const esc = (c) => {
     let s = String(c ?? '');
-    if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    if (/^[\s\t\r]*[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   const text = '\uFEFF' + rows.map(r => r.map(esc).join(',')).join('\r\n');
@@ -488,7 +497,16 @@ export function formatScopeSummary(scope, dormLookup = null) {
   parts.push(campuses.length ? `校区：${campuses.join('、')}` : '所有校区');
   if (classes.length) parts.push(`班级：${classes.join('、')}`);
   const dormParts = [];
-  if (buildings.length) dormParts.push(...buildings);
+  if (buildings.length) {
+    dormParts.push(...buildings.map(b => {
+      const s = String(b || '');
+      const sep = s.indexOf('||');
+      if (sep < 0) return s;
+      const cp = s.slice(0, sep);
+      const bld = s.slice(sep + 2);
+      return cp ? `${cp} · ${bld}` : bld;
+    }));
+  }
   if (dorms.length) {
     let roomLabels = [];
     if (dormLookup instanceof Map) {

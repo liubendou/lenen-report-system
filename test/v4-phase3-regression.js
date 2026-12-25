@@ -199,10 +199,10 @@ async function stopServer(srv) {
       scope: { type: 'custom', campuses: ['通达校区'], classes: [], buildings: [], dorms: [] },
     });
     const pidTD = (await adm.call('GET', '/api/positions')).j.positions.find(p => p.name === '通达库管前台').id;
-    await adm.call('POST', '/api/users/add', { name: '通达小李', phone: '13800004001', position_id: pidTD });
+    const pwTD = (await adm.call('POST', '/api/users/add', { name: '通达小李', phone: '13800004001', position_id: pidTD })).j.initpass;
     const uTD = jar();
-    await uTD.call('POST', '/api/login', { username: '13800004001', password: '004001' });
-    await uTD.call('POST', '/api/my/password', { old: '004001', new: 'TdPassV43!' });
+    await uTD.call('POST', '/api/login', { username: '13800004001', password: pwTD });
+    await uTD.call('POST', '/api/my/password', { old: pwTD, new: 'TdPassV43!' });
 
     // ================= 2. 办公物资借还闭环 =================
     console.log('2. 办公物资借还闭环');

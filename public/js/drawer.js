@@ -43,8 +43,11 @@ export function closeDrawer() {
 
 export function openDrawer(opts = {}) {
   const h = ensureHost();
-  if (current && current.open && current.onClose) {
-    try { current.onClose(); } catch {}
+  if (current && current.open) {
+    current.open = false;
+    if (current.onClose) {
+      try { current.onClose(); } catch {}
+    }
     document.removeEventListener('keydown', current.onKey);
   }
   const prevFocus = (current && current.prevFocus) || document.activeElement;

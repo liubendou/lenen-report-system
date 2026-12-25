@@ -1,6 +1,6 @@
 // 全站 360° 学生档案右侧滑出抽屉：7 页签 + ↑/↓ 切换 + 直接办理 + 打印回执
 import {
-  api, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl,
+  api, state, has, fmtDT, fmtTime, fmtMoney, statusTone, photoUrl,
   getClasses, getCampuses, getFeePresets, invalidateMetaCache, recordRecentStudent, navigate,
 } from './api.js';
 import { icon } from './icons.js';
@@ -41,6 +41,75 @@ export async function openStudentDrawer(studentId, opts = {}) {
   }
 
   const HEALTH_OPTIONS = ['良好', '过敏史', '慢性病', '需重点关注'];
+  const DEFAULT_LODGING_OPTS = ['住宿', '走读'];
+  const DEFAULT_ROOM_TYPES = ['4人间', '6人间', '8人间', '独卫4人间', '独卫6人间'];
+  const DEFAULT_FACE_AUDIT_OPTS = ['定金住宿费已交', '定金住宿费未交'];
+
+  function normalizeOptions(raw) {
+    if (Array.isArray(raw)) return raw.map(x => String(x || '').trim()).filter(Boolean);
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(x => String(x || '').trim()).filter(Boolean);
+      } catch {
+        return raw.split(/[,，\n]/).map(x => x.trim()).filter(Boolean);
+      }
+    }
+    return [];
+  }
+
+  function extractFields(resp) {
+    const arr = Array.isArray(resp) ? resp : (resp && Array.isArray(resp.fields) ? resp.fields : (resp && Array.isArray(resp.items) ? resp.items : []));
+    return arr.map(f => ({ ...f, options: normalizeOptions(f.options) }));
+  }
+
+  let studentFields = extractFields(state.me && state.me.student_fields);
+
+  function getFieldCfg(key) {
+    return studentFields.find(f => f.key === key) || null;
+  }
+  function isFieldClosed(key) {
+    const cfg = getFieldCfg(key);
+    return Boolean(cfg && cfg.rule === 'closed');
+  }
+  function isFieldRequired(key) {
+    const cfg = getFieldCfg(key);
+    return Boolean(cfg && cfg.rule === 'required');
+  }
+  function getCustomActiveFields() {
+    return studentFields.filter(f => !f.is_builtin && f.rule !== 'closed');
+  }
+
+  function parseExtra(stu) {
+    if (!stu) return {};
+    if (stu.extra && typeof stu.extra === 'object') return stu.extra;
+    if (typeof stu.extra_json === 'string' && stu.extra_json.trim()) {
+      try {
+        const obj = JSON.parse(stu.extra_json);
+        return obj && typeof obj === 'object' ? obj : {};
+      } catch { return {}; }
+    }
+    return {};
+  }
+
+  function fieldLabel(text, required) {
+    return el('label', {}, text, required ? el('span', { class: 'text-danger' }, ' *') : null);
+  }
+
+  function makeFieldControl(cfg, curVal, { placeholder = '', type = 'text', defaultOpts = [], className = 'input' } = {}) {
+    const valStr = curVal == null ? '' : String(curVal);
+    const opts = cfg && cfg.field_type === 'select'
+      ? (normalizeOptions(cfg.options).length ? normalizeOptions(cfg.options) : defaultOpts)
+      : (defaultOpts.length && (!cfg || cfg.field_type === 'select') ? defaultOpts : []);
+    if (opts.length) {
+      const merged = valStr && !opts.includes(valStr) ? [valStr, ...opts] : opts;
+      return el('select', { class: 'select' },
+        el('option', { value: '' }, placeholder || '请选择'),
+        ...merged.map(o => el('option', { value: o, selected: o === valStr }, o))
+      );
+    }
+    return el('input', { class: className, type, value: valStr, placeholder });
+  }
 
   function parseReceipts(stu) {
     if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false };
@@ -235,18 +304,55 @@ export async function openStudentDrawer(studentId, opts = {}) {
   function toDtLocal(val) {
     const raw = String(val || '').trim();
     if (!raw) return '';
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+      const sh = fmtDT(raw);
+      const sm = sh.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/);
+      if (sm) return `${sm[1]}T${sm[2]}`;
+    }
     const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
     return m ? `${m[1]}T${m[2]}` : raw.slice(0, 16);
   }
 
   function fromDtLocal(val) {
     const raw = String(val || '').trim();
-    return raw ? raw.replace('T', ' ').slice(0, 19) : '';
+    if (!raw) return '';
+    const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
+    if (m) {
+      const dt = new Date(`${m[1]}T${m[2]}:${m[3] || '00'}+08:00`);
+      if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+    }
+    return raw.replace('T', ' ').slice(0, 19);
   }
 
   async function openEditModal(s, hasDorm = false) {
-    const [classes, campuses] = await Promise.all([getClasses().catch(() => []), getCampuses().catch(() => [])]);
+    const [classes, campuses, fieldsResp] = await Promise.all([
+      getClasses().catch(() => []),
+      getCampuses().catch(() => []),
+      api('/api/student-fields', undefined, 'GET', { silent: true }).catch(() => null),
+    ]);
+    if (fieldsResp) {
+      studentFields = extractFields(fieldsResp);
+      if (state.me) state.me.student_fields = studentFields;
+    }
+    const canSeeFeeEdit = has(['fee.record', 'fee.edit', 'fee.override', 'deposit.refund', 'depart.process', 'report.view']);
+    const curExtra = parseExtra(s);
+    const requiredChecks = [];
+
+    const bindField = (key, fallbackLabel, curVal, opts = {}) => {
+      const cfg = getFieldCfg(key);
+      if (cfg && cfg.rule === 'closed') return null;
+      const lbl = (cfg && cfg.label) || fallbackLabel;
+      const req = Boolean(opts.forceRequired || (cfg && cfg.rule === 'required'));
+      const ctrl = opts.ctrl || makeFieldControl(cfg, curVal, opts);
+      if (req) requiredChecks.push({ key, label: lbl, ctrl });
+      return {
+        ctrl,
+        node: el('div', { class: 'field' }, fieldLabel(lbl, req), ctrl, opts.extraNode || null),
+      };
+    };
+
     const missingId = !s.has_idcard && !s.idcard_mask;
+    const idClosed = isFieldClosed('idcard');
     const idInp = el('input', {
       class: 'input num',
       maxlength: 18,
@@ -280,13 +386,36 @@ export async function openStudentDrawer(studentId, opts = {}) {
     const nm = el('input', { class: 'input', value: s.name });
     const ph = el('input', { class: 'input num', value: s.phone || '', placeholder: '11 位手机号' });
     const repNo = el('input', { class: 'input num', value: s.report_no || '', placeholder: '报到号' });
-    const cType = el('input', { class: 'input', value: s.course_type || '', placeholder: '课型' });
-    const eth = el('input', { class: 'input', value: s.ethnicity || '', placeholder: '民族' });
-    const sch = el('input', { class: 'input', value: s.school || '', placeholder: '学校' });
-    const grd = el('input', { class: 'input', value: s.grade || '', placeholder: '年级' });
     const c2n = el('input', { class: 'input', value: s.contact2_name || '', placeholder: '第二联系人姓名' });
-    const c2p = el('input', { class: 'input num', value: s.contact2_phone || '', placeholder: '第二联系人电话' });
-    const maj = el('input', { class: 'input', value: s.major || '', placeholder: '报考专业' });
+
+    const cTypeF = bindField('course_type', '课型', s.course_type || '', { placeholder: '课型' });
+    const ethF = bindField('ethnicity', '民族', s.ethnicity || '', { placeholder: '民族' });
+    const schF = bindField('school', '学校', s.school || '', { placeholder: '学校' });
+    const origMajF = bindField('orig_major', '原专业', s.orig_major || '', { placeholder: '原专业' });
+    const grdF = bindField('grade', '年级', s.grade || '', { placeholder: '年级' });
+    const majF = bindField('major', '报考专业', s.major || '', { placeholder: '报考专业' });
+    const c2pF = bindField('contact2_phone', '第二联系人电话', s.contact2_phone || '', { placeholder: '第二联系人电话', className: 'input num' });
+    const lodgingF = bindField('lodging', '是否住宿', s.lodging || '', {
+      placeholder: '请选择住宿 / 走读',
+      defaultOpts: DEFAULT_LODGING_OPTS,
+      extraNode: hasDorm ? el('div', { class: 'muted-sm' }, '该生当前已分配宿舍，若需改走读请先办理退宿') : null,
+    });
+    const roomTypeF = bindField('room_type', '意向房型', s.room_type || '', {
+      placeholder: '请选择意向房型',
+      defaultOpts: DEFAULT_ROOM_TYPES,
+    });
+    const lodgingFeeInp = canSeeFeeEdit ? el('input', {
+      class: 'input num', type: 'number', min: 0, step: '0.01',
+      value: s.lodging_fee_target != null && Number(s.lodging_fee_target) > 0 ? String(s.lodging_fee_target) : '',
+      placeholder: '住宿费应收金额（元）',
+    }) : null;
+    const faceDepF = canSeeFeeEdit ? bindField('face_deposit', '面授定金（元）', s.face_deposit != null && Number(s.face_deposit) > 0 ? String(s.face_deposit) : '', {
+      type: 'number', placeholder: '0', className: 'input num',
+    }) : null;
+    const faceAuditF = canSeeFeeEdit ? bindField('face_audit', '面授审查', s.face_audit || '', {
+      placeholder: '请选择审查状态', defaultOpts: DEFAULT_FACE_AUDIT_OPTS,
+    }) : null;
+
     const hlth = el('input', { class: 'input', value: s.health_status || '', placeholder: '如良好 / 过敏史 / 慢性病' });
     const healthChips = el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
       ...HEALTH_OPTIONS.map(opt => el('button', {
@@ -294,8 +423,10 @@ export async function openStudentDrawer(studentId, opts = {}) {
         onclick: () => { hlth.value = opt; },
       }, opt))
     );
-    const reqs = el('input', { class: 'input', value: s.requests || '', placeholder: '学生诉求' });
+    const hlthF = bindField('health_status', '健康状况', s.health_status || '', { ctrl: hlth, extraNode: healthChips });
+    const reqsF = bindField('requests', '学生诉求', s.requests || '', { placeholder: '学生诉求' });
     const signupInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.signup_at || '') });
+    const signupF = bindField('signup_at', '报名时间', s.signup_at || '', { ctrl: signupInp });
     const arrivedInp = el('input', { class: 'input num', type: 'datetime-local', value: toDtLocal(s.arrived_at || s.checkin_at || '') });
     const cp = classCombo(s.campus || '', campuses, '选已有校区或输入新校区');
     const cl = classCombo(s.class_name || '', classes, '选已有班级或输入新班级');
@@ -303,43 +434,66 @@ export async function openStudentDrawer(studentId, opts = {}) {
     const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt });
     const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt });
     const rcSign = el('input', { type: 'checkbox', checked: rcs.signed });
+
+    const customEntries = getCustomActiveFields().map(f => {
+      const ctrl = makeFieldControl(f, curExtra[f.key] || '', {
+        placeholder: f.field_type === 'select' ? `请选择${f.label}` : `请输入${f.label}`,
+      });
+      if (f.rule === 'required') requiredChecks.push({ key: f.key, label: f.label, ctrl });
+      return {
+        field: f,
+        ctrl,
+        node: el('div', { class: 'field' }, fieldLabel(f.label, f.rule === 'required'), ctrl),
+      };
+    });
+
+    const pairRow = (a, b) => {
+      const items = [a, b].filter(Boolean);
+      if (!items.length) return null;
+      return items.length === 2
+        ? el('div', { class: 'grid-2', style: 'gap:10px' }, items[0], items[1])
+        : items[0];
+    };
+
     openDialog({
       title: `编辑学生：${s.name}`,
+      size: 'lg',
       content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '身份证号'), idInp, idHint),
-          el('div', { class: 'field' }, el('label', {}, canEditSex ? '性别（未采身份证且未分宿可改）' : '性别'), sexSel)
+        pairRow(
+          !idClosed ? el('div', { class: 'field' }, fieldLabel('身份证号', missingId && isFieldRequired('idcard')), idInp, idHint) : null,
+          el('div', { class: 'field' }, fieldLabel(canEditSex ? '性别（未采身份证且未分宿可改）' : '性别', true), sexSel)
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '姓名'), nm),
-          el('div', { class: 'field' }, el('label', {}, '手机号'), ph)
+        pairRow(
+          el('div', { class: 'field' }, fieldLabel('姓名', true), nm),
+          !isFieldClosed('phone') ? el('div', { class: 'field' }, fieldLabel('手机号', isFieldRequired('phone')), ph) : null
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
+        pairRow(
           el('div', { class: 'field' }, el('label', {}, '报到号'), repNo),
-          el('div', { class: 'field' }, el('label', {}, '课型'), cType)
+          cTypeF && cTypeF.node
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '民族'), eth),
-          el('div', { class: 'field' }, el('label', {}, '学校'), sch)
+        pairRow(ethF && ethF.node, schF && schF.node),
+        pairRow(origMajF && origMajF.node, grdF && grdF.node),
+        pairRow(majF && majF.node, lodgingF && lodgingF.node),
+        pairRow(
+          roomTypeF && roomTypeF.node,
+          lodgingFeeInp ? el('div', { class: 'field' }, el('label', {}, '住宿费应收（元）'), lodgingFeeInp) : null
         ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '年级'), grd),
-          el('div', { class: 'field' }, el('label', {}, '报考专业'), maj)
-        ),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
+        canSeeFeeEdit ? pairRow(faceDepF && faceDepF.node, faceAuditF && faceAuditF.node) : null,
+        pairRow(
           el('div', { class: 'field' }, el('label', {}, '第二联系人姓名'), c2n),
-          el('div', { class: 'field' }, el('label', {}, '第二联系人电话'), c2p)
+          c2pF && c2pF.node
         ),
         el('div', { class: 'grid-2', style: 'gap:10px' },
           el('div', { class: 'field' }, el('label', {}, '校区'), cp),
           el('div', { class: 'field' }, el('label', {}, '班级'), cl)
         ),
-        el('div', { class: 'field' }, el('label', {}, '健康状况'), hlth, healthChips),
-        el('div', { class: 'field' }, el('label', {}, '学生诉求'), reqs),
-        el('div', { class: 'grid-2', style: 'gap:10px' },
-          el('div', { class: 'field' }, el('label', {}, '报名时间'), signupInp),
+        hlthF && hlthF.node,
+        reqsF && reqsF.node,
+        pairRow(
+          signupF && signupF.node,
           el('div', { class: 'field' }, el('label', {}, '到校时间'), arrivedInp)
         ),
+        customEntries.length ? el('div', { class: 'grid-2', style: 'gap:10px' }, ...customEntries.map(x => x.node)) : null,
         el('div', { class: 'receipt-check-bar' },
           el('strong', { class: 'muted-sm' }, '凭证与签到：'),
           el('label', { class: 'check-label' }, rcDep, '定金收据'),
@@ -352,31 +506,61 @@ export async function openStudentDrawer(studentId, opts = {}) {
         {
           label: '保存修改', variant: 'primary',
           onClick: async ({ event }) => {
+            if (!nm.value.trim()) { toast('请填写学生姓名', 'warn'); nm.focus(); return false; }
+            if (!isFieldClosed('phone') && isFieldRequired('phone') && !ph.value.trim()) {
+              toast('请填写手机号', 'warn'); ph.focus(); return false;
+            }
+            for (const chk of requiredChecks) {
+              if (!String(chk.ctrl.value || '').trim()) {
+                toast(`请填写必填项：${chk.label}`, 'warn');
+                chk.ctrl.focus();
+                return false;
+              }
+            }
+            const nextExtra = { ...curExtra };
+            for (const item of customEntries) {
+              const v = String(item.ctrl.value || '').trim();
+              if (v) nextExtra[item.field.key] = v;
+              else delete nextExtra[item.field.key];
+            }
             const payload = {
               id: s.id,
               name: nm.value.trim(),
-              phone: ph.value.trim(),
+              phone: isFieldClosed('phone') ? (s.phone || '') : ph.value.trim(),
               report_no: repNo.value.trim(),
-              course_type: cType.value.trim(),
-              ethnicity: eth.value.trim(),
-              school: sch.value.trim(),
-              grade: grd.value.trim(),
+              course_type: cTypeF ? cTypeF.ctrl.value.trim() : (s.course_type || ''),
+              ethnicity: ethF ? ethF.ctrl.value.trim() : (s.ethnicity || ''),
+              school: schF ? schF.ctrl.value.trim() : (s.school || ''),
+              orig_major: origMajF ? origMajF.ctrl.value.trim() : (s.orig_major || ''),
+              grade: grdF ? grdF.ctrl.value.trim() : (s.grade || ''),
               receipts: {
                 deposit_receipt: rcDep.checked,
                 dorm_receipt: rcDorm.checked,
                 signed: rcSign.checked,
               },
               contact2_name: c2n.value.trim(),
-              contact2_phone: c2p.value.trim(),
-              major: maj.value.trim(),
-              health_status: hlth.value.trim(),
-              requests: reqs.value.trim(),
-              signup_at: fromDtLocal(signupInp.value),
+              contact2_phone: c2pF ? c2pF.ctrl.value.trim() : (s.contact2_phone || ''),
+              major: majF ? majF.ctrl.value.trim() : (s.major || ''),
+              lodging: lodgingF ? lodgingF.ctrl.value.trim() : (s.lodging || ''),
+              room_type: roomTypeF ? roomTypeF.ctrl.value.trim() : (s.room_type || ''),
+              health_status: hlthF ? hlthF.ctrl.value.trim() : (s.health_status || ''),
+              requests: reqsF ? reqsF.ctrl.value.trim() : (s.requests || ''),
+              signup_at: signupF ? fromDtLocal(signupInp.value) : (s.signup_at || ''),
               arrived_at: fromDtLocal(arrivedInp.value),
               campus: cp.input.value.trim(),
               class_name: cl.input.value.trim(),
+              extra: nextExtra,
             };
-            if (missingId && idInp.value.trim()) payload.idcard = idInp.value.trim().toUpperCase();
+            if (lodgingFeeInp) {
+              payload.lodging_fee_target = lodgingFeeInp.value.trim() === '' ? 0 : (Number(lodgingFeeInp.value) || 0);
+            }
+            if (faceDepF) {
+              payload.face_deposit = faceDepF.ctrl.value.trim() === '' ? 0 : (Number(faceDepF.ctrl.value) || 0);
+            }
+            if (faceAuditF) {
+              payload.face_audit = faceAuditF.ctrl.value.trim();
+            }
+            if (!idClosed && missingId && idInp.value.trim()) payload.idcard = idInp.value.trim().toUpperCase();
             if (canEditSex) payload.sex = sexSel.value;
             const r = await runAction(event && event.currentTarget, () => api('/api/student/edit', payload), { okMsg: '学生资料已更新' });
             if (r === undefined) return false;
@@ -393,13 +577,14 @@ export async function openStudentDrawer(studentId, opts = {}) {
   async function load() {
     const my = ++seq;
     updateNav();
-    let j, presets = [], knownCampuses = [], bookList = null;
+    let j, presets = [], knownCampuses = [], bookList = null, fieldsResp = null;
     try {
-      [j, presets, knownCampuses, bookList] = await Promise.all([
+      [j, presets, knownCampuses, bookList, fieldsResp] = await Promise.all([
         api('/api/student/detail', { id: curId }),
         has('fee.record') ? getFeePresets().catch(() => []) : Promise.resolve([]),
         getCampuses().catch(() => []),
         has('book.give') ? api('/api/book/list', { student_id: curId }, undefined, { silent: true }).catch(() => null) : Promise.resolve(null),
+        api('/api/student-fields', undefined, 'GET', { silent: true }).catch(() => null),
       ]);
     } catch (e) {
       if (my !== seq) return;
@@ -407,7 +592,14 @@ export async function openStudentDrawer(studentId, opts = {}) {
       return;
     }
     if (my !== seq || !dlg.open) return;
+    if (fieldsResp) {
+      studentFields = extractFields(fieldsResp);
+      if (state.me) state.me.student_fields = studentFields;
+    } else if (!studentFields.length && state.me && Array.isArray(state.me.student_fields)) {
+      studentFields = extractFields(state.me.student_fields);
+    }
     const s = j.student;
+    const extraObj = parseExtra(s);
     recordRecentStudent(s);
 
     const canSeeFee = has(['fee.record', 'fee.edit', 'fee.override', 'deposit.refund', 'depart.process', 'report.view']);
@@ -438,14 +630,34 @@ export async function openStudentDrawer(studentId, opts = {}) {
               : el('div', { class: 'photo-empty' }, icon('user', 24), el('span', {}, '无照片')),
             el('div', { class: 'stack-sm', style: 'flex:1;min-width:200px' },
               el('div', { class: 'grid-2', style: 'gap:8px' },
-                el('div', {}, el('div', { class: 'muted' }, '身份证号'), s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : el('div', { class: 'num' }, s.idcard_mask)),
-                el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')),
+                !isFieldClosed('idcard') ? el('div', {}, el('div', { class: 'muted' }, '身份证号'), s.has_idcard === false || !s.idcard_mask ? pill('未采身份证', 'warn') : el('div', { class: 'num' }, s.idcard_mask)) : null,
+                !isFieldClosed('phone') ? el('div', {}, el('div', { class: 'muted' }, '手机号'), s.phone ? el('a', { href: `tel:${s.phone}`, class: 'link-btn num' }, s.phone) : el('span', { class: 'muted' }, '未填')) : null,
                 el('div', {}, el('div', { class: 'muted' }, '报到号 / 课型'), el('div', { class: 'num' }, `${s.report_no || '—'} · ${s.course_type || '—'}`)),
                 el('div', {}, el('div', { class: 'muted' }, '民族 / 学校 / 年级'), el('div', {}, `${s.ethnicity || '—'} · ${s.school || '—'} · ${s.grade || '—'}`)),
+                !isFieldClosed('orig_major') ? el('div', {}, el('div', { class: 'muted' }, '原专业'), el('div', {}, s.orig_major || '—')) : null,
+                !isFieldClosed('major') ? el('div', {}, el('div', { class: 'muted' }, '报考专业'), el('div', {}, s.major || '—')) : null,
+                !isFieldClosed('lodging') ? el('div', {}, el('div', { class: 'muted' }, '是否住宿'),
+                  s.lodging === '走读'
+                    ? el('span', { class: 'badge-walkin' }, '走读')
+                    : (s.lodging ? pill(s.lodging, 'info') : el('div', {}, '—'))
+                ) : null,
+                !isFieldClosed('room_type') ? el('div', {}, el('div', { class: 'muted' }, '意向房型'),
+                  s.room_type ? el('span', { class: 'room-type-pill' }, s.room_type) : el('div', {}, '—')
+                ) : null,
+                canSeeFee && (!isFieldClosed('face_deposit') || !isFieldClosed('face_audit')) ? el('div', {},
+                  el('div', { class: 'muted' }, '面授定金 / 审查'),
+                  el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+                    el('span', { class: 'num' }, Number(s.face_deposit) > 0 ? fmtMoney(s.face_deposit) : '—'),
+                    s.face_audit ? pill(s.face_audit, s.face_audit.includes('已交') ? 'ok' : 'warn') : null
+                  )
+                ) : null,
+                canSeeFee && Number(s.lodging_fee_target) > 0 ? el('div', {},
+                  el('div', { class: 'muted' }, '住宿费应收标准'),
+                  el('div', { class: 'num' }, fmtMoney(s.lodging_fee_target))
+                ) : null,
                 el('div', {}, el('div', { class: 'muted' }, '第二联系人'), el('div', {}, s.contact2_name || s.contact2_phone ? `${s.contact2_name || '—'}${s.contact2_phone ? `（${s.contact2_phone}）` : ''}` : '—')),
-                el('div', {}, el('div', { class: 'muted' }, '报考专业'), el('div', {}, s.major || '—')),
                 el('div', {}, el('div', { class: 'muted' }, '性别 / 校区 / 班级'), el('div', {}, `${s.sex} · ${s.campus || '未分校区'} · ${s.class_name || '未分班'}`)),
-                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}${bedSuffix(j.dorm)}` : '未分配')),
+                el('div', {}, el('div', { class: 'muted' }, '当前宿舍'), el('div', {}, j.dorm ? `${j.dorm.campus ? j.dorm.campus + ' · ' : ''}${j.dorm.building} ${j.dorm.floor}层 ${j.dorm.room}${bedSuffix(j.dorm)}` : (s.lodging === '走读' ? '走读免分宿' : '未分配'))),
                 el('div', {}, el('div', { class: 'muted' }, '教室座位'),
                   el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
                     el('span', {}, j.seat && j.seat.seat_no ? `${j.seat.classroom_name || ''} · ${j.seat.seat_no}号座` : (s.seat_no ? `${s.classroom_name || ''} · ${s.seat_no}号座` : '未排座')),
@@ -475,11 +687,15 @@ export async function openStudentDrawer(studentId, opts = {}) {
                     )
                   );
                 })(),
-                el('div', {}, el('div', { class: 'muted' }, '健康状况'), el('div', {}, s.health_status || '—')),
-                el('div', {}, el('div', { class: 'muted' }, '学生诉求'), el('div', {}, s.requests || '—')),
-                el('div', {}, el('div', { class: 'muted' }, '报名时间'), el('div', { class: 'num' }, fmtDT(s.signup_at) || '—')),
+                !isFieldClosed('health_status') ? el('div', {}, el('div', { class: 'muted' }, '健康状况'), el('div', {}, s.health_status || '—')) : null,
+                !isFieldClosed('requests') ? el('div', {}, el('div', { class: 'muted' }, '学生诉求'), el('div', {}, s.requests || '—')) : null,
+                !isFieldClosed('signup_at') ? el('div', {}, el('div', { class: 'muted' }, '报名时间'), el('div', { class: 'num' }, fmtDT(s.signup_at) || '—')) : null,
                 el('div', {}, el('div', { class: 'muted' }, '到校时间'), el('div', { class: 'num' }, fmtDT(s.arrived_at || s.checkin_at) || '未到校')),
                 el('div', {}, el('div', { class: 'muted' }, '报到 / 录入经办'), el('div', {}, s.checkin_at ? (s.checkin_by_name || s.created_by_name || '—') : `${s.created_by_name || '—'}（导入）`)),
+                ...getCustomActiveFields().map(f => el('div', {},
+                  el('div', { class: 'muted' }, f.label),
+                  el('div', {}, extraObj[f.key] ? String(extraObj[f.key]) : '—')
+                )),
                 (() => {
                   const rcs = parseReceipts(s);
                   return el('div', {},
@@ -777,6 +993,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
       subtitle: `${s.sex} · ${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'} · ${s.has_idcard === false || !s.idcard_mask ? '未采身份证' : s.idcard_mask}${listIds.length > 1 ? ` · 第 ${listIds.indexOf(curId) + 1}/${listIds.length} 位` : ''}`,
       badges: [
         pill(s.status, statusTone(s.status)),
+        ...(s.lodging === '走读' ? [el('span', { class: 'badge-walkin' }, '走读')] : []),
         ...(canSeeFee ? [pill(j.fee_ok ? '必缴已齐' : '缴费未齐', j.fee_ok ? 'ok' : 'warn')] : []),
       ],
       actions: [

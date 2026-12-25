@@ -58,47 +58,92 @@ function triggerPrint(node, paper = 'a4', orientation = 'portrait') {
 function buildReceiptNode(detail) {
   const s = detail.student || {};
   const org = getOrgLabel();
-  const paidItems = (detail.fees || []).filter(f => f.paid === 1);
+  const fees = detail.fees || [];
+  const paidItems = fees.filter(f => f.paid === 1);
   const paidSum = paidItems.reduce((a, b) => a + (Number(b.amount) || 0), 0);
+  const lodging = String(s.lodging || '').trim();
+  const isWalkin = lodging === '走读';
+  const roomType = String(s.room_type || '').trim();
+  const lodgingTxt = isWalkin
+    ? '走读（免住宿）'
+    : (lodging ? `${lodging}${roomType ? ` · ${roomType}` : ''}` : (roomType ? `住宿 · ${roomType}` : '未注明'));
+
+  const tuitionRow = fees.find(f => f.item === '学费');
+  const lodgingRow = fees.find(f => f.item === '住宿费');
+  const ff = detail.fee_flags || {};
+  const tuitionPaid = typeof detail.tuition_paid === 'boolean' ? detail.tuition_paid
+    : (typeof ff.tuition_paid === 'boolean' ? ff.tuition_paid
+    : (typeof s.tuition_paid === 'boolean' ? s.tuition_paid
+    : (tuitionRow ? Number(tuitionRow.paid) === 1 : Boolean(detail.fee_ok))));
+  const lodgingPaid = isWalkin ? true
+    : (typeof detail.lodging_paid === 'boolean' ? detail.lodging_paid
+    : (typeof ff.lodging_paid === 'boolean' ? ff.lodging_paid
+    : (typeof s.lodging_paid === 'boolean' ? s.lodging_paid
+    : (lodgingRow ? Number(lodgingRow.paid) === 1 : Boolean(detail.fee_ok)))));
+  const feeVerifyTxt = `学费${tuitionPaid ? '已交清' : '未交清'} · 住宿费${isWalkin ? '走读免缴' : (lodgingPaid ? '已交清' : '未交清')}`;
+
   const dormBase = detail.dorm ? `${detail.dorm.building} ${detail.dorm.floor}层 ${detail.dorm.room}` : '暂未分配';
   const bedPart = detail.dorm && (detail.dorm.bed_name || detail.dorm.bed_no)
     ? ` · ${detail.dorm.bed_name || `${detail.dorm.bed_no}号床`}`
     : '';
-  const dormTxt = `${dormBase}${bedPart}`;
+  const dormRtPart = detail.dorm && detail.dorm.room_type ? `（${detail.dorm.room_type}）` : '';
+  const dormTxt = isWalkin ? '走读生（无需分宿）' : `${dormBase}${bedPart}${dormRtPart}`;
+
   const seatObj = detail.seat || null;
   const seatCls = (seatObj && seatObj.classroom_name) || s.classroom_name || '';
   const seatNo = (seatObj && seatObj.seat_no) || s.seat_no || '';
-  const seatTxt = seatObj || seatNo ? `${seatCls ? seatCls + ' · ' : ''}${seatNo ? `${seatNo}号座` : '已分配'}` : '';
+  const seatTxt = seatObj || seatNo ? `${seatCls ? seatCls + ' · ' : ''}${seatNo ? `${seatNo}号座` : '已分配'}` : '暂未分配';
   const wcNo = (detail.water_card && detail.water_card.card_no) || s.water_card_no || '';
-  const supTxt = (detail.supplies || []).filter(x => x.status === '已领').map(x => x.name).join('、') || '暂无';
-  const bookTxt = (detail.books || []).filter(x => x.count > 0).map(x => `${x.name}×${x.count}`).join('、') || '暂无';
+  const supList = (detail.supplies || []).filter(x => x.status === '已领');
+  const supTxt = supList.map(x => x.name).join('、') || '暂无';
+  const bookList = (detail.books || []).filter(x => x.count > 0);
+  const bookTxt = bookList.map(x => `${x.name}×${x.count}`).join('、') || '暂无';
 
   const row = (k, v) => el('div', { class: 'pr-row' }, el('span', { class: 'pr-k' }, k), el('strong', { class: 'pr-v' }, v));
+
+  const stamps = [
+    { label: '1. 报到采集', status: s.checkin_at ? '✓ 已核对' : '□ 待核对' },
+    { label: '2. 财务核验', status: tuitionPaid && lodgingPaid ? '✓ 已核验' : '□ 待交费' },
+    { label: '3. 分宿宿管', status: isWalkin ? '— 走读免' : (detail.dorm ? '✓ 已分宿' : '□ 待分宿') },
+    { label: '4. 教室排座', status: (seatObj || seatNo) ? '✓ 已排座' : '□ 待排座' },
+    { label: '5. 宿舍物资', status: supList.length > 0 ? '✓ 已领取' : '□ 待领取' },
+    { label: '6. 水卡办理', status: wcNo ? `✓ ${wcNo}` : '□ 待办理' },
+    { label: '7. 教材发放', status: bookList.length > 0 ? '✓ 已领书' : '□ 待领书' },
+    { label: '8. 入营确认', status: s.status === '在训' ? '✓ 已完成' : '□ 签章确认' },
+  ];
 
   return el('article', { class: 'pr-receipt' },
     el('div', { class: 'pr-head' },
       el('div', { class: 'pr-org' }, org),
-      el('div', { class: 'pr-title' }, '报到入住回执单')
+      el('div', { class: 'pr-title' }, '报到入住票据'),
+      el('div', { class: 'pr-report-no' }, `报到号：${s.report_no || '待生成'}`)
     ),
     el('div', { class: 'pr-grid' },
       row('姓名', `${s.name || ''}${s.sex ? `（${s.sex}）` : ''}`),
-      s.report_no ? row('报到号', s.report_no) : null,
+      row('报到号', s.report_no || '待生成'),
       row('校区 / 班级', `${s.campus ? s.campus + ' · ' : ''}${s.class_name || '未分班'}`),
+      row('是否住宿 / 房型', lodgingTxt),
       s.course_type ? row('课型', s.course_type) : null,
       s.school ? row('就读学校', s.school) : null,
-      s.major ? row('专业', s.major) : null,
+      s.orig_major ? row('原专业', s.orig_major) : null,
+      s.major ? row('报考专业', s.major) : null,
       row('手机号', s.phone || '未填'),
-      row('身份证号', s.idcard_mask || ''),
+      row('身份证号', s.idcard_mask || '未采集'),
       row('分配宿舍', dormTxt),
-      seatTxt ? row('教室座位', seatTxt) : null,
+      row('教室座位', seatTxt),
       wcNo ? row('水卡编号', wcNo) : null,
-      row('缴费状态', `${detail.fee_ok ? '必缴已齐' : '未齐'}（实缴 ${fmtMoney(paidSum)}）`),
+      row('费用核验', `${feeVerifyTxt}（实缴 ${fmtMoney(paidSum)}）`),
       row('报到时间', fmtDT(s.checkin_at) || '未报到'),
       row('经办人', s.checkin_by_name || (state.me && state.me.name) || '—')
     ),
     paidItems.length ? el('div', { class: 'pr-line' }, '已缴明细：', paidItems.map(f => `${f.item} ${fmtMoney(f.amount)}`).join(' · ')) : null,
     el('div', { class: 'pr-line' }, '已领物资：', supTxt),
     el('div', { class: 'pr-line' }, '已发教材：', bookTxt),
+    el('div', { class: 'pr-line', style: 'font-weight:700;margin-top:8px' }, '报到流水线各专岗签章打卡栏'),
+    el('div', { class: 'pr-stamp-grid' }, ...stamps.map(st => el('div', { class: 'pr-stamp-box' },
+      el('div', { class: 'pr-stamp-title' }, st.label),
+      el('div', { class: 'pr-stamp-meta' }, `${st.status} · 签章：____`)
+    ))),
     el('div', { class: 'pr-sign' },
       el('span', {}, '学生签字：____________'),
       el('span', {}, '经办签字：____________')
@@ -116,8 +161,8 @@ export function printReceipt(detail) {
   };
   render();
   openDialog({
-    title: `打印回执：${detail.student.name}`,
-    description: '支持 A4 常规纸与 80mm 热敏小票纸切换',
+    title: `打印报到票据：${detail.student.name}${detail.student.report_no ? `（${detail.student.report_no}）` : ''}`,
+    description: '含报到号、费用核验、宿舍/座位与各专岗签章栏，支持 A4 常规纸与 80mm 热敏小票纸切换',
     size: 'lg',
     content: el('div', { class: 'stack-sm' },
       el('div', { class: 'row-between' },
@@ -157,14 +202,26 @@ export function printDormDoorCards(dorms, occupants, subtitle = '') {
         el('div', { class: 'pr-door-room' }, `${d.building} · ${d.room}`),
         el('div', { class: 'pr-door-meta' }, `${d.floor} 层 · ${d.sex}生宿舍 · ${occ.length}/${d.beds} 床`),
         el('ul', { class: 'pr-door-list' },
-          ...Array.from({ length: d.beds }, (_, i) => {
-            const p = occ[i];
-            return el('li', {},
-              el('span', { class: 'num' }, `${i + 1}号床`),
-              el('strong', {}, p ? p.name : '（空床）'),
-              el('span', { class: 'pr-door-cls' }, p ? (p.class_name || '未分班') : '')
-            );
-          })
+          ...(() => {
+            const byBed = new Map();
+            const extra = [];
+            for (const o of occ) {
+              const bn = Number(o.bed_no) || 0;
+              if (bn >= 1 && bn <= d.beds && !byBed.has(bn)) byBed.set(bn, o);
+              else extra.push(o);
+            }
+            const names = Array.isArray(d.bed_names) ? d.bed_names : [];
+            return Array.from({ length: d.beds }, (_, i) => {
+              const bn = i + 1;
+              const p = byBed.get(bn) || extra.shift() || null;
+              const label = names[i] || `${bn}号床`;
+              return el('li', {},
+                el('span', { class: 'num' }, label),
+                el('strong', {}, p ? p.name : '（空床）'),
+                el('span', { class: 'pr-door-cls' }, p ? (p.class_name || '未分班') : '')
+              );
+            });
+          })()
         )
       );
     })

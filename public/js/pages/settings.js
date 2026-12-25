@@ -312,7 +312,7 @@ export async function settings(m) {
     const keySecretField = el('div', { class: 'field' },
       el('label', {}, 'AccessKey Secret / SecretKey'),
       sKeySecret,
-      smsCfg.has_secret ? el('label', { class: 'check-label', style: 'margin-top:4px;font-size:12px' }, sClearSecret, '清空已保存的 Secret / ID') : null
+      (smsCfg.has_secret || smsCfg.has_access_key_id) ? el('label', { class: 'check-label', style: 'margin-top:4px;font-size:12px' }, sClearSecret, '清空已保存的 Secret / ID') : null
     );
     const webhookUrlField = el('div', { class: 'field' }, el('label', {}, 'Webhook URL（POST JSON）'), sWebhookUrl);
     const webhookTokenField = el('div', { class: 'field' },
@@ -352,7 +352,7 @@ export async function settings(m) {
           sms_sign_name: sSignName.value.trim(),
           sms_template_code: sTplCode.value.trim(),
           sms_sdk_app_id: sSdkAppId.value.trim(),
-          sms_region: sRegion.value.trim() || 'ap-guangzhou',
+          sms_region: sProvider.value === 'tencent' ? (sRegion.value.trim() || 'ap-guangzhou') : (sProvider.value === 'aliyun' ? 'cn-hangzhou' : ''),
           sms_webhook_url: sWebhookUrl.value.trim(),
           sms_message_tpl: sMsgTpl.value.trim() || defaultSmsTpl,
         };
