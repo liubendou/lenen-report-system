@@ -28,6 +28,7 @@ export function captureCropped3x4(source, sw, sh) {
 
 export function createCamController({ onCapture }) {
   let cam = null;
+  let currentPreviewFn = null;
 
   function release() {
     if (cam) {
@@ -38,6 +39,13 @@ export function createCamController({ onCapture }) {
 
   function emit(b64) {
     if (typeof onCapture === 'function') onCapture(b64);
+  }
+
+  function setPreview(url, caption = '') {
+    if (typeof currentPreviewFn === 'function' && url) {
+      release();
+      currentPreviewFn(url, caption);
+    }
   }
 
   function mount(area, existingPhotoUrl = '') {
@@ -72,15 +80,17 @@ export function createCamController({ onCapture }) {
       ));
     };
 
-    const showPreview = (url) => {
+    const showPreview = (url, caption = '') => {
       area.replaceChildren(el('div', { class: 'row', style: 'align-items:flex-end' },
-        el('img', { class: 'photo-box', src: url, alt: '新拍摄照片' }),
+        el('img', { class: 'photo-box', src: url, alt: caption || '新拍摄照片' }),
         el('div', { class: 'stack-sm' },
+          caption ? el('span', { class: 'muted-sm', style: 'color:var(--tone-ok);font-weight:600' }, caption) : null,
           btn('重拍', { size: 'sm', variant: 'outline', iconName: 'camera', onClick: () => { emit(null); startLiveCam(); } }),
           btn('清除', { size: 'sm', variant: 'ghost', onClick: () => { emit(null); showIdle(); } })
         )
       ));
     };
+    currentPreviewFn = showPreview;
 
     const startLiveCam = async () => {
       release();
@@ -135,5 +145,5 @@ export function createCamController({ onCapture }) {
     showIdle();
   }
 
-  return { mount, release };
+  return { mount, release, setPreview };
 }

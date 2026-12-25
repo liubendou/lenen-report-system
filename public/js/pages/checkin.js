@@ -13,6 +13,7 @@ import {
 } from '../ui.js';
 import { pageEnter, celebrate, sfx, shake } from '../fx.js';
 import { parseScanInput, attachGlobalScanner } from '../scanner.js';
+import { subscribeIdCardReader, createReaderStatusPill, readIdCardNow, cardPhotoToJpegB64 } from '../idcard_reader.js';
 import { mountFeeEditor } from '../fee_editor.js';
 import { openCatalogBatchDialog } from '../catalog_dialog.js';
 import { printReceipt } from '../print.js';
@@ -165,6 +166,8 @@ export async function checkin(m) {
     ? state.student_fields
     : (Array.isArray(state.me && state.me.student_fields) ? state.me.student_fields : []);
   let detachScanner = null;
+  let detachHwReader = null;
+  let readerPill = null;
   let unsubSse = null;
   let onKeyHandler = null;
   let activeWizard = null; // { switchByIndex, onStationModeChanged }
@@ -326,6 +329,8 @@ export async function checkin(m) {
     countsTimer = null;
     releaseCamOnly();
     if (detachScanner) { detachScanner(); detachScanner = null; }
+    if (detachHwReader) { detachHwReader(); detachHwReader = null; }
+    if (readerPill) { readerPill.destroy(); readerPill = null; }
     if (unsubSse) { unsubSse(); unsubSse = null; }
     if (onKeyHandler) { document.removeEventListener('keydown', onKeyHandler); onKeyHandler = null; }
   }
@@ -452,7 +457,7 @@ export async function checkin(m) {
     pageEnter(card);
   }
 
-  function showMatchListCard(queryText, matches) {
+  function showMatchListCard(queryText, matches, scannedCard = null) {
     releaseCamOnly();
     photoB64 = null;
     activeWizard = null;
@@ -461,7 +466,7 @@ export async function checkin(m) {
       class: 'checkin-match-card',
       onclick: () => {
         sfx('ok');
-        openWizard(s.id, defaultStartStepFor(s), false);
+        openWizard(s.id, defaultStartStepFor(s), Boolean(scannedCard), scannedCard);
       },
     },
       el('div', { class: 'row-between' },
@@ -492,7 +497,7 @@ export async function checkin(m) {
   }
 
   /* ---- 新生建档卡（支持带身份证 或 无身份证+手机号+性别预建档） ---- */
-  function openNewStudentCard(idcard = '', sex = '', prefillName = '', prefillPhone = '') {
+  function openNewStudentCard(idcard = '', sex = '', prefillName = '', prefillPhone = '', scannedCard = null) {
     releaseCamOnly();
     photoB64 = null;
     if (!has('student.create')) {
@@ -528,7 +533,7 @@ export async function checkin(m) {
     const ph = el('input', { class: 'input num', value: prefillPhone || '', placeholder: '11 位手机号（必填）' });
     const repNo = el('input', { class: 'input num', placeholder: '留空则报到时自动生成（如 01001张）' });
     const cType = el('input', { class: 'input', placeholder: '课型（可选，如全程班/冲刺班）' });
-    const eth = el('input', { class: 'input', placeholder: '民族（可选，如汉族）' });
+    const eth = el('input', { class: 'input', value: (scannedCard && scannedCard.ethnicity) || '', placeholder: '民族（可选，如汉族）' });
     const sch = el('input', { class: 'input', placeholder: '学校（可选）' });
     const origMaj = el('input', { class: 'input', placeholder: '原专业（可选）' });
     const grd = el('input', { class: 'input', placeholder: '年级（可选，如2026届）' });
@@ -678,12 +683,20 @@ export async function checkin(m) {
     workbench.hidden = false;
     workbench.replaceChildren(card);
     renderCamControls(camArea, '');
+    if (scannedCard && scannedCard.photo_b64) {
+      cardPhotoToJpegB64(scannedCard.photo_b64).then((conv) => {
+        if (conv && document.contains(camArea)) {
+          photoB64 = conv.b64;
+          camCtrl.setPreview(conv.dataUrl, '已从身份证读取证件照');
+        }
+      });
+    }
     pageEnter(card);
     (prefillName ? ph : nm).focus();
   }
 
   /* ---- 一站式流水线 / 专岗单屏向导 ---- */
-  async function openWizard(sid, startStep = '', fromScan = false) {
+  async function openWizard(sid, startStep = '', fromScan = false, pendingCard = null) {
     releaseCamOnly();
     photoB64 = null;
     let detail;
@@ -709,6 +722,8 @@ export async function checkin(m) {
 
     let smsNotified = false;
     let justCheckedIn = false;
+    let pendingScanCard = pendingCard || null;
+    let currentRegisterFill = null;
 
     const doneMap = {
       register: () => Boolean(detail.student.checkin_at),
@@ -957,6 +972,7 @@ export async function checkin(m) {
     async function switchStep(rawKey) {
       const key = normalizeStationKey(rawKey) || rawKey;
       releaseCamOnly();
+      currentRegisterFill = null;
       curStep = key;
       renderStepBar();
       const stu = detail.student;
@@ -1210,6 +1226,50 @@ export async function checkin(m) {
           }),
         }) : null;
 
+        const idReadInlineBtn = (canConfirm && missingId && !idClosed) ? btn('刷身份证填入', {
+          size: 'sm',
+          variant: 'outline',
+          iconName: 'scan-line',
+          onClick: async () => {
+            const r = await readIdCardNow();
+            if (r.ok && r.card) {
+              applyRegisterCard(r.card, true);
+            } else {
+              toast(r.error || '未检测到身份证，请放卡后重试', 'warn');
+            }
+          },
+        }) : null;
+
+        function applyRegisterCard(card, forcePhoto = false) {
+          if (!card || !canConfirm) return;
+          const filled = [];
+          if (missingId && !idClosed && card.idcard) {
+            idInp.value = String(card.idcard).trim().toUpperCase();
+            idInp.dispatchEvent(new Event('input'));
+            filled.push('身份证号');
+          }
+          if (card.ethnicity && !eth.value.trim()) {
+            eth.value = card.ethnicity;
+            filled.push('民族');
+          }
+          if (card.photo_b64 && (forcePhoto || (!detail.has_photo && !photoB64))) {
+            cardPhotoToJpegB64(card.photo_b64).then((conv) => {
+              if (conv && document.contains(camArea)) {
+                photoB64 = conv.b64;
+                camCtrl.setPreview(conv.dataUrl, '已从身份证读取证件照');
+              }
+            });
+            filled.push('证件照');
+          }
+          sfx('ok');
+          if (filled.length) {
+            toast(`已读取身份证（${card.name || stu.name}）：自动填入${filled.join('、')}`, 'ok');
+          } else {
+            toast(`已识别身份证：${card.name || stu.name}`, 'ok');
+          }
+        }
+        currentRegisterFill = canConfirm ? applyRegisterCard : null;
+
         stepBody.replaceChildren(el('div', { class: 'stack' },
           tuitionBlocked ? renderHardStopGate({
             title: '学费未交清，请提示学生先去财务交费（不能办理报到）',
@@ -1228,7 +1288,14 @@ export async function checkin(m) {
           preSeatBar,
           !canConfirm ? el('div', { class: 'notice', 'data-tone': 'info' }, `该生当前状态为「${stu.status}」，可直接打印报到票据、补勾承诺书与票据核验，或切换其他到校站点办理。`) : null,
           el('div', { class: 'grid-2' },
-            !idClosed ? el('div', { class: 'field' }, fieldLabelNode((idFieldDef && idFieldDef.label) || '身份证号', idRequired), idInp, idHint) : null,
+            !idClosed ? el('div', { class: 'field' },
+              el('div', { class: 'row-between', style: 'gap:6px;align-items:center' },
+                fieldLabelNode((idFieldDef && idFieldDef.label) || '身份证号', idRequired),
+                idReadInlineBtn
+              ),
+              idInp,
+              idHint
+            ) : null,
             el('div', { class: 'field' }, fieldLabelNode('姓名', true), nm),
             el('div', { class: 'field' }, fieldLabelNode('手机号（二次确认）', true), ph),
             el('div', { class: 'field' }, el('label', {}, '报到号（留空自动生成）'), repNo),
@@ -1294,7 +1361,12 @@ export async function checkin(m) {
         ));
         if (canConfirm) {
           renderCamControls(camArea, detail.has_photo ? photoUrl(stu.id, detail.photo_at) : '');
-          if (!tuitionBlocked) setTimeout(() => (missingId && !idClosed ? idInp : ph).focus(), 20);
+          if (pendingScanCard) {
+            const cardToApply = pendingScanCard;
+            pendingScanCard = null;
+            applyRegisterCard(cardToApply, false);
+          }
+          if (!tuitionBlocked) setTimeout(() => (missingId && !idClosed && !idInp.value.trim() ? idInp : ph).focus(), 20);
         } else if (detail.has_photo) {
           camArea.replaceChildren(el('img', { class: 'photo-box', src: photoUrl(stu.id, detail.photo_at), alt: `${stu.name}照片` }));
         }
@@ -2102,6 +2174,15 @@ export async function checkin(m) {
 
     activeWizard = {
       switchByIndex: (i) => { if (!isSingleStationMode() && steps[i]) switchStep(steps[i].key); },
+      canApplyCardInPlace: (card) => {
+        if (!card || !currentRegisterFill || curStep !== 'register') return false;
+        const curStu = detail && detail.student;
+        if (!curStu || curStu.has_idcard) return false;
+        return Boolean(card.name && curStu.name && card.name.trim() === curStu.name.trim());
+      },
+      applyScannedCard: (card) => {
+        if (currentRegisterFill) currentRegisterFill(card, true);
+      },
       onStationModeChanged: () => {
         steps = getVisibleSteps();
         if (!steps.some(x => x.key === curStep)) curStep = steps[0].key;
@@ -2185,6 +2266,53 @@ export async function checkin(m) {
       }
       sfx('ok');
       await openWizard(j.student.id, defaultStartStepFor(j.student), fromScan);
+    } catch (e) {
+      sfx('err');
+      shake(input);
+      toast(e.message, 'err');
+    }
+  }
+
+  async function lookupHardwareCard(card) {
+    if (!card || !card.idcard) return;
+    // 若当前正在给同名的「未采身份证」学员办理报到，直接在当前表单内无缝回填，不打断已填内容
+    if (activeWizard && activeWizard.canApplyCardInPlace && activeWizard.canApplyCardInPlace(card)) {
+      activeWizard.applyScannedCard(card);
+      return;
+    }
+    releaseCamOnly();
+    photoB64 = null;
+    try {
+      const j = await api('/api/checkin/lookup', {
+        idcard: card.idcard,
+        name: card.name || '',
+        sex: card.sex || '',
+      });
+      if (j.found) {
+        sfx('ok');
+        if (j.matched_by === 'name_no_idcard') {
+          toast(`已按姓名匹配预导入学员「${j.student.name}」，自动回填身份证信息`, 'ok');
+        }
+        await openWizard(j.student.id, defaultStartStepFor(j.student), true, card);
+        return;
+      }
+      if (j.multiple && Array.isArray(j.matches) && j.matches.length) {
+        sfx('warn');
+        toast(`匹配到 ${j.matches.length} 位同名学员，请点击对应卡片自动回填身份证`, 'warn');
+        showMatchListCard(card.name || card.idcard, j.matches, card);
+        return;
+      }
+      if (!has('student.create')) {
+        showNoPermissionCreateCard(card.name || card.idcard);
+        return;
+      }
+      [cachedClasses, cachedCampuses] = await Promise.all([
+        getClasses().catch(() => cachedClasses),
+        getCampuses().catch(() => cachedCampuses),
+      ]);
+      sfx('ok');
+      toast(`已读取身份证「${card.name || card.idcard}」，信息库无此人，已预填新增建档`, 'info');
+      openNewStudentCard(j.idcard || card.idcard, j.sex || card.sex || '', card.name || '', '', card);
     } catch (e) {
       sfx('err');
       shake(input);
@@ -2415,8 +2543,16 @@ export async function checkin(m) {
     onchange: () => { autoNext = autoChk.checked; safeSet('lenen-auto-next', autoNext ? '1' : '0'); },
   });
 
+  readerPill = createReaderStatusPill({
+    onCard: (card) => lookupHardwareCard(card),
+  });
+
   detachScanner = attachGlobalScanner((parsed) => {
     if (scanLive) lookupScan(parsed, true);
+  });
+
+  detachHwReader = subscribeIdCardReader((card) => {
+    if (scanLive) lookupHardwareCard(card);
   });
 
   unsubSse = onDataChange(['students', 'checkin', 'fees', 'dorms', 'settings'], (ev) => {
@@ -2441,6 +2577,7 @@ export async function checkin(m) {
 
   m.append(
     pageHeader('学员到校', headerSub, [
+      readerPill.el,
       liveBtn,
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),

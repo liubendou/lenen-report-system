@@ -11,6 +11,7 @@ import {
 } from '../ui.js';
 import { icon } from '../icons.js';
 import { densityButton } from '../table.js';
+import { subscribeIdCardReader, readIdCardNow } from '../idcard_reader.js';
 
 const PAGE_SIZE = 50;
 const COLS_STORAGE_KEY = 'lenen-stu-cols';
@@ -844,12 +845,62 @@ export async function students(m) {
         : items[0];
     };
 
+    const applyCardToAddForm = (card) => {
+      if (!card) return;
+      if (card.name) nmInp.value = card.name;
+      if (card.sex && (card.sex === '男' || card.sex === '女')) {
+        sexSelNew.value = card.sex;
+        sexTouched = true;
+      }
+      if (!idClosed && card.idcard) {
+        idInp.value = String(card.idcard).trim().toUpperCase();
+        idInp.dispatchEvent(new Event('input'));
+      }
+      if (ethF && ethF.ctrl && card.ethnicity) {
+        const ctrl = ethF.ctrl;
+        if (ctrl.tagName === 'SELECT') {
+          const opts = Array.from(ctrl.options).map(o => o.value);
+          const shortEth = card.ethnicity.replace(/族$/, '');
+          const hit = opts.find(v => v === card.ethnicity) || opts.find(v => v === shortEth);
+          if (hit) ctrl.value = hit;
+        } else {
+          ctrl.value = card.ethnicity;
+        }
+      }
+      toast(`已读取身份证：${card.name || card.idcard}，已自动填入姓名、性别与证件号`, 'ok');
+    };
+
+    const readIdCardBtn = btn('刷身份证填入', {
+      size: 'sm',
+      variant: 'outline',
+      iconName: 'scan-line',
+      onClick: async () => {
+        readIdCardBtn.disabled = true;
+        try {
+          const r = await readIdCardNow();
+          if (r.ok && r.card) applyCardToAddForm(r.card);
+          else toast(r.error || '未检测到身份证，请放卡后重试', 'warn');
+        } finally {
+          readIdCardBtn.disabled = false;
+        }
+      },
+    });
+    const readerTopBar = el('div', { class: 'reader-bar-inline' },
+      el('div', { class: 'row gap-2', style: 'align-items:center' },
+        icon('scan-line', 15),
+        el('span', {}, '已接身份证读卡器时，直接放卡即可自动填入姓名、性别、身份证号与民族')
+      ),
+      readIdCardBtn
+    );
+
+    const unsubCardAdd = subscribeIdCardReader((card) => applyCardToAddForm(card));
     const ckChk = el('input', { type: 'checkbox' });
-    openDialog({
+    const addDlg = openDialog({
       title: '新增单个学生',
-      description: '已按「字段设置」动态渲染；填写身份证号将自动推导性别，报到号留空则在现场报到时自动生成',
+      description: '已按「字段设置」动态渲染；支持直接刷二代身份证填入，报到号留空则在现场报到时自动生成',
       size: 'lg',
       content: el('div', { class: 'stack-sm' },
+        readerTopBar,
         pairRow(
           el('div', { class: 'field' }, fieldLabel('真实姓名', true), nmInp),
           el('div', { class: 'field' }, fieldLabel('性别', true), sexSelNew)
@@ -961,6 +1012,7 @@ export async function students(m) {
         },
       ],
     });
+    addDlg.promise.finally(() => unsubCardAdd());
     setTimeout(() => nmInp.focus(), 30);
   }
 

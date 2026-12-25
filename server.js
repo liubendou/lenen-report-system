@@ -1,5 +1,5 @@
 'use strict';
-// 乐恩办公系统 v5.3.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
+// 乐恩办公系统 v5.4.0 · 纯 Node 零依赖（http + node:sqlite，需 Node >= 22.13）
 const http = require('node:http');
 const zlib = require('node:zlib');
 const { promisify } = require('node:util');
@@ -8,8 +8,8 @@ const path = require('node:path');
 const { URL } = require('node:url');
 
 const gzipAsync = promisify(zlib.gzip);
-const VERSION = '5.3.0';
-const ASSET_VER = '49';
+const VERSION = '5.4.0';
+const ASSET_VER = '50';
 const ASSET_CACHE = new Map(); // path -> { mtimeMs, size, raw, gz, etag }
 const GZ_TYPES = new Set([
   'text/css',
@@ -157,7 +157,7 @@ const CSP = [
   "media-src 'self' blob:",
   "style-src 'self' 'unsafe-inline'",
   "script-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' http://127.0.0.1:19196 http://localhost:19196",
   "font-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",

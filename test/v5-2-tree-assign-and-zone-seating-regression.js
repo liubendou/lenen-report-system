@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.3.0 与 170 条路由',
-      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.3.0'),
+    ok('服务启动日志确认版本 5.4.0 与 170 条路由',
+      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.4.0'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -508,7 +508,40 @@ function walkJsFiles(dir, out = []) {
       prSrc.includes('pr-seat-zone-head') && mainSrc.includes('男生宿舍') && mainSrc.includes('女生宿舍') && dormSrc.includes('getScopedDorms'),
       JSON.stringify({ innerHtmlHits, storageHits, verHits, nullChildHits }));
 
-    console.log(`\nv5.3.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // v5.4.0: 身份证读卡器 CSP connect-src + idcard_reader.js 模块服务 + 刷卡按姓名匹配预导入无证学员
+    const idxHtml = await fetch(BASE + '/');
+    const cspHdr = idxHtml.headers.get('content-security-policy') || '';
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=50');
+    const readerJsText = await readerJs.text();
+    ok('v5.4.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=50 正常重写依赖版本',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=50'),
+      JSON.stringify({ cspHdr, st: readerJs.status }));
+
+    // 预导入无身份证学员，通过读卡器传入 { idcard, name, sex } 自动唯一命中并标记 name_no_idcard
+    const addNoId1 = await adm.call('POST', '/api/student/add', {
+      name: '刷卡预导入甲', sex: '男', phone: '13800138901', campus: '东校区', class_name: '临床1班',
+    });
+    const lkUniq = await adm.call('POST', '/api/checkin/lookup', {
+      idcard: '110105199901010016', name: '刷卡预导入甲', sex: '男',
+    });
+    // 再加一名同名无身份证学员，验证同名多候选不会误绑
+    const addNoId2 = await adm.call('POST', '/api/student/add', {
+      name: '刷卡预导入甲', sex: '男', phone: '13800138902', campus: '东校区', class_name: '临床1班',
+    });
+    const lkMulti = await adm.call('POST', '/api/checkin/lookup', {
+      idcard: '110105199901010016', name: '刷卡预导入甲', sex: '男',
+    });
+    const lkMiss = await adm.call('POST', '/api/checkin/lookup', {
+      idcard: '110105199901010016', name: '库里不存在的人', sex: '男',
+    });
+    ok('v5.4.0 读卡器 lookup：单人无证预导入自动命中 name_no_idcard、同名多候选返回 multiple、无此人返回 found:false',
+      addNoId1.status === 200 && addNoId2.status === 200 &&
+      lkUniq.status === 200 && lkUniq.j.found === true && lkUniq.j.matched_by === 'name_no_idcard' && lkUniq.j.student.id === addNoId1.j.student.id &&
+      lkMulti.status === 200 && lkMulti.j.found === false && lkMulti.j.multiple === true && lkMulti.j.matched_by === 'name_multiple' && lkMulti.j.matches.length === 2 &&
+      lkMiss.status === 200 && lkMiss.j.found === false && !lkMiss.j.multiple,
+      JSON.stringify({ lkUniq: lkUniq.j && lkUniq.j.matched_by, lkMulti: lkMulti.j && lkMulti.j.matched_by, lkMiss: lkMiss.j }));
+
+    console.log(`\nv5.4.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

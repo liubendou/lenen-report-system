@@ -10,6 +10,7 @@ import {
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { parseScanInput, attachGlobalScanner } from '../scanner.js';
+import { subscribeIdCardReader, createReaderStatusPill } from '../idcard_reader.js';
 import { printTableSheet } from '../print.js';
 import { pageEnter, sfx, shake, speak, isTtsEnabled, toggleTts } from '../fx.js';
 
@@ -345,6 +346,10 @@ async function mountCheckinTab(m, hp) {
   dateInput.addEventListener('change', () => loadDay(false));
 
   const detach = attachGlobalScanner((p) => { if (scanLive) doTap(p.idcard); });
+  const unsubHw = subscribeIdCardReader((card) => { if (scanLive && card && card.idcard) doTap(card.idcard); });
+  const readerPill = createReaderStatusPill({
+    onCard: (card) => { if (card && card.idcard) doTap(card.idcard); },
+  });
   const unsub = onDataChange(['attendance', 'leaves', 'students'], () => loadDay(true));
   const onEsc = (e) => { if (e.key === 'Escape' && kioskEl) closeKiosk(); };
   document.addEventListener('keydown', onEsc);
@@ -359,6 +364,7 @@ async function mountCheckinTab(m, hp) {
   }, icon('radio', 13), el('span', {}, '持续监听刷卡：开'));
 
   const toolbar = el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;justify-content:flex-end' },
+    readerPill.el,
     liveBtn,
     btn('全屏门禁打卡', { size: 'sm', iconName: 'maximize-2', onClick: openKiosk }),
     btn('打印点名表', {
@@ -412,7 +418,7 @@ async function mountCheckinTab(m, hp) {
   await loadDay(false);
   if (hp.get('kiosk') === '1') openKiosk();
 
-  return () => { detach(); unsub(); closeKiosk(); document.removeEventListener('keydown', onEsc); };
+  return () => { detach(); unsubHw(); readerPill.destroy(); unsub(); closeKiosk(); document.removeEventListener('keydown', onEsc); };
 }
 
 /* ---- 页签 2：学员考勤上报（5 秒极速点名网格） ---- */

@@ -1,0 +1,344 @@
+// 本地二代身份证读卡助手客户端（连接 http://127.0.0.1:19196，兼容 Windows 绿色版与 Linux 免驱版）
+// 设计原则：未运行助手时静默退避不刷屏报错；连接后通过 SSE 实时推送放卡事件，并支持点击手动读卡与 BMP->JPEG 证件照转换
+import { icon } from './icons.js';
+import { el, btn, openDialog, toast } from './ui.js';
+import { captureCropped3x4 } from './pages/checkin_cam.js';
+
+const BRIDGE_BASE = 'http://127.0.0.1:19196';
+const PROBE_INTERVAL_MS = 8000;
+
+const cardListeners = new Set();
+const statusListeners = new Set();
+
+let status = {
+  bridgeUp: false,
+  readerConnected: false,
+  samId: '',
+  platform: '',
+  photoDecoder: 'none',
+  lastChecked: 0,
+};
+
+let sse = null;
+let probeTimer = null;
+let probing = false;
+let lastCardKey = '';
+let lastCardAt = 0;
+
+function notifyStatus() {
+  const snap = { ...status };
+  for (const fn of statusListeners) {
+    try { fn(snap); } catch {}
+  }
+}
+
+function setStatus(patch) {
+  const prev = `${status.bridgeUp}|${status.readerConnected}|${status.samId}|${status.photoDecoder}`;
+  status = { ...status, ...patch, lastChecked: Date.now() };
+  const next = `${status.bridgeUp}|${status.readerConnected}|${status.samId}|${status.photoDecoder}`;
+  if (prev !== next) notifyStatus();
+}
+
+function emitCard(card) {
+  if (!card || !card.idcard) return;
+  const now = Date.now();
+  const key = `${card.idcard}|${card.read_at || ''}`;
+  // 防止同一张卡短时间内重复推送给页面（如刚手动读完紧接着收到 SSE）
+  if (key === lastCardKey && now - lastCardAt < 1200) return;
+  lastCardKey = key;
+  lastCardAt = now;
+  for (const fn of cardListeners) {
+    try { fn(card); } catch {}
+  }
+}
+
+function closeSse() {
+  if (sse) {
+    try { sse.close(); } catch {}
+    sse = null;
+  }
+}
+
+function scheduleProbe() {
+  clearTimeout(probeTimer);
+  if (!cardListeners.size && !statusListeners.size) return;
+  probeTimer = setTimeout(() => {
+    probeTimer = null;
+    if (!sse) probeReaderHealth();
+  }, PROBE_INTERVAL_MS);
+}
+
+function connectSse() {
+  if (sse || typeof EventSource === 'undefined') return;
+  if (!cardListeners.size && !statusListeners.size) return;
+  try {
+    const es = new EventSource(`${BRIDGE_BASE}/events`);
+    sse = es;
+    es.addEventListener('status', (ev) => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        setStatus({
+          bridgeUp: true,
+          readerConnected: Boolean(d.reader_connected),
+          samId: String(d.sam_id || ''),
+          platform: String(d.platform || ''),
+          photoDecoder: String(d.photo_decoder || 'none'),
+        });
+      } catch {}
+    });
+    es.addEventListener('card', (ev) => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        if (d && d.idcard) emitCard(d);
+      } catch {}
+    });
+    es.onerror = () => {
+      closeSse();
+      setStatus({ bridgeUp: false, readerConnected: false, samId: '' });
+      scheduleProbe();
+    };
+  } catch {
+    closeSse();
+    scheduleProbe();
+  }
+}
+
+export async function probeReaderHealth() {
+  if (probing) return { ...status };
+  probing = true;
+  clearTimeout(probeTimer);
+  probeTimer = null;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), 1400) : null;
+  try {
+    const res = await fetch(`${BRIDGE_BASE}/health`, {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    if (d && d.ok) {
+      setStatus({
+        bridgeUp: true,
+        readerConnected: Boolean(d.reader_connected),
+        samId: String(d.sam_id || ''),
+        platform: String(d.platform || ''),
+        photoDecoder: String(d.photo_decoder || 'none'),
+      });
+      connectSse();
+      return { ...status };
+    }
+    throw new Error('Invalid health');
+  } catch {
+    closeSse();
+    setStatus({ bridgeUp: false, readerConnected: false, samId: '' });
+    scheduleProbe();
+    return { ...status };
+  } finally {
+    if (tid) clearTimeout(tid);
+    probing = false;
+  }
+}
+
+function ensureRunning() {
+  if (!sse && !probing) probeReaderHealth();
+}
+
+function maybeStop() {
+  if (!cardListeners.size && !statusListeners.size) {
+    clearTimeout(probeTimer);
+    probeTimer = null;
+    closeSse();
+  }
+}
+
+export function getReaderStatus() {
+  return { ...status };
+}
+
+export function subscribeIdCardReader(onCard) {
+  if (typeof onCard !== 'function') return () => {};
+  cardListeners.add(onCard);
+  ensureRunning();
+  return () => {
+    cardListeners.delete(onCard);
+    maybeStop();
+  };
+}
+
+export function subscribeReaderStatus(onStatus) {
+  if (typeof onStatus !== 'function') return () => {};
+  statusListeners.add(onStatus);
+  try { onStatus({ ...status }); } catch {}
+  ensureRunning();
+  return () => {
+    statusListeners.delete(onStatus);
+    maybeStop();
+  };
+}
+
+export async function readIdCardNow() {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const tid = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+  try {
+    const res = await fetch(`${BRIDGE_BASE}/read`, {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    if (d && d.ok && d.card) {
+      setStatus({ bridgeUp: true, readerConnected: true });
+      lastCardKey = `${d.card.idcard}|${d.card.read_at || ''}`;
+      lastCardAt = Date.now();
+      return { ok: true, card: d.card };
+    }
+    if (d && d.code === 'NO_READER') {
+      setStatus({ bridgeUp: true, readerConnected: false });
+    }
+    return { ok: false, code: (d && d.code) || 'ERR', error: (d && d.error) || '未读取到身份证，请放卡后重试' };
+  } catch {
+    setStatus({ bridgeUp: false, readerConnected: false });
+    return {
+      ok: false,
+      code: 'BRIDGE_OFFLINE',
+      error: '未检测到本地「乐恩读卡助手」，请先在电脑上双击启动「乐恩读卡助手.exe」',
+    };
+  } finally {
+    if (tid) clearTimeout(tid);
+  }
+}
+
+/* 将读卡器返回的 BMP/PNG/JPEG DataURL 统一压缩裁剪为 3:4 JPEG（后端 /api/checkin/confirm 仅接收 JPG/PNG/WebP） */
+export function cardPhotoToJpegB64(photoDataUrl) {
+  return new Promise((resolve) => {
+    const src = String(photoDataUrl || '').trim();
+    if (!src) { resolve(null); return; }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) { resolve(null); return; }
+        const dataUrl = captureCropped3x4(img, w, h);
+        const b64 = dataUrl.split(',')[1] || '';
+        resolve(b64 ? { b64, dataUrl } : null);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export function openReaderHelpDialog() {
+  const st = getReaderStatus();
+  const statusLine = el('div', { class: 'notice', 'data-tone': st.bridgeUp && st.readerConnected ? 'ok' : (st.bridgeUp ? 'warn' : 'info') },
+    st.bridgeUp && st.readerConnected
+      ? `读卡助手已就绪（${st.platform === 'win32' ? 'Windows 原生版' : 'Linux 免驱版'}${st.photoDecoder === 'wlt.dll' ? ' · 支持自动读取证件照' : ''}）`
+      : (st.bridgeUp
+          ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢并已安装官方 USB 驱动。'
+          : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请按以下步骤操作：')
+  );
+  openDialog({
+    title: '二代身份证读卡器连接指引',
+    description: '支持山东卡尔 KT8003(M) 及标准公安部 USB-SAM 二代证读卡器',
+    content: el('div', { class: 'stack-sm' },
+      statusLine,
+      el('div', { class: 'stack-sm', style: 'font-size:var(--text-sm);line-height:1.7' },
+        el('strong', {}, 'Windows 现场电脑 3 步即用：'),
+        el('div', {}, '1. 将「乐恩身份证读卡助手-Win」整个文件夹解压到桌面或 D 盘（切勿在压缩包内直接双击）。'),
+        el('div', {}, '2. 首次插读卡器时，双击运行文件夹内的「首次使用-安装USB驱动.bat」安装官方驱动。'),
+        el('div', {}, '3. 双击启动「乐恩读卡助手.exe」（最小化挂后台即可），回到本网页放身份证自动识别并带入证件照。'),
+        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若未启动读卡助手，系统仍完全支持传统键盘仿真读卡器及手动输入身份证号/姓名/手机号。')
+      )
+    ),
+    actions: [
+      { label: '关闭', variant: 'outline' },
+      {
+        label: '重新检测连接',
+        variant: 'primary',
+        onClick: async () => {
+          const next = await probeReaderHealth();
+          if (next.bridgeUp && next.readerConnected) {
+            toast('身份证读卡器已连接就绪', 'ok');
+            return true;
+          }
+          if (next.bridgeUp) {
+            toast('读卡助手已运行，但尚未检测到 USB 读卡器', 'warn');
+            return false;
+          }
+          toast('仍未检测到本地读卡助手，请确认已启动「乐恩读卡助手.exe」', 'warn');
+          return false;
+        },
+      },
+    ],
+  });
+}
+
+/* 顶部/工具栏紧凑型读卡器状态胶囊 + 主动读卡按钮 */
+export function createReaderStatusPill({ onCard, showReadBtn = true } = {}) {
+  const dot = el('span', { class: 'reader-dot', 'aria-hidden': 'true' });
+  const lbl = el('span', {}, '检测读卡器…');
+  const pillBtn = el('button', {
+    type: 'button',
+    class: 'reader-pill is-off',
+    title: '点击查看二代身份证读卡器连接状态与指引',
+    onclick: () => openReaderHelpDialog(),
+  }, dot, lbl);
+
+  let reading = false;
+  const readBtn = showReadBtn ? btn('读身份证', {
+    size: 'sm',
+    variant: 'outline',
+    iconName: 'scan-line',
+    onClick: async () => {
+      if (reading) return;
+      reading = true;
+      readBtn.disabled = true;
+      try {
+        const r = await readIdCardNow();
+        if (r.ok && r.card) {
+          if (typeof onCard === 'function') onCard(r.card);
+        } else if (r.code === 'BRIDGE_OFFLINE') {
+          toast(r.error, 'warn', { duration: 4000 });
+          openReaderHelpDialog();
+        } else {
+          toast(r.error || '未检测到身份证', 'warn');
+        }
+      } finally {
+        reading = false;
+        readBtn.disabled = false;
+      }
+    },
+  }) : null;
+  if (readBtn) readBtn.hidden = true;
+
+  const wrap = el('div', { class: 'row gap-1', style: 'align-items:center' }, pillBtn, readBtn);
+
+  const unsub = subscribeReaderStatus((st) => {
+    if (st.bridgeUp && st.readerConnected) {
+      pillBtn.className = 'reader-pill is-ready';
+      lbl.textContent = st.photoDecoder === 'wlt.dll' ? '读卡器就绪(含照)' : '读卡器就绪';
+      if (readBtn) readBtn.hidden = false;
+    } else if (st.bridgeUp) {
+      pillBtn.className = 'reader-pill is-warn';
+      lbl.textContent = '读卡器未插USB';
+      if (readBtn) readBtn.hidden = true;
+    } else {
+      pillBtn.className = 'reader-pill is-off';
+      lbl.textContent = '读卡助手未启动';
+      if (readBtn) readBtn.hidden = true;
+    }
+  });
+
+  return {
+    el: wrap,
+    destroy: () => unsub(),
+  };
+}
