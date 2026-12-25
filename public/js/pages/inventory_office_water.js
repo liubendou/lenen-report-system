@@ -1,4 +1,4 @@
-// 统一库管中心（v4.3.0：宿舍物资 + 教材发书 + 办公物资借还 + 水卡库与 ID 读卡器采集）
+// 统一库管中心（v5.1.0：宿舍物资 + 教材发书 + 办公物资借还 + 校园卡库与 ID 读卡器采集）
 import {
   api, state, has, fmtDT, statusTone, navigate,
   getCampusItems, getHashParams, onDataChange,
@@ -494,7 +494,7 @@ async function mountOfficeTab(host) {
 }
 
 /* ============================================================================
- * 页签 4：水卡库（ID 读卡器采集 + 批量连刷入库 + 绑定/退卡/挂失补卡/流水）
+ * 页签 4：校园卡库（ID 读卡器采集 + 批量连刷入库 + 绑定/退卡/挂失补卡/流水）
  * ============================================================================ */
 async function mountWaterCardsTab(host) {
   const canManage = has('watercard.manage');
@@ -524,7 +524,7 @@ async function mountWaterCardsTab(host) {
   async function issueCardToStudent(stu, cardNoRaw, btnEl, overrideExtra = {}) {
     const card_no = String(cardNoRaw || '').trim();
     if (!CARD_NO_RE.test(card_no)) {
-      toast('水卡号须为 2–40 位字母、数字、下划线或短横线', 'warn');
+      toast('校园卡号须为 2–40 位字母、数字、下划线或短横线', 'warn');
       return false;
     }
     try {
@@ -532,7 +532,7 @@ async function mountWaterCardsTab(host) {
         student_id: stu.id, card_no, ...overrideExtra,
       });
       sfx('ok');
-      toast(r.auto_created ? `已自动入库并绑定水卡 ${card_no} 给 ${stu.name}` : `已将水卡 ${card_no} 绑定给 ${stu.name}`, 'ok');
+      toast(r.auto_created ? `已自动入库并绑定校园卡 ${card_no} 给 ${stu.name}` : `已将校园卡 ${card_no} 绑定给 ${stu.name}`, 'ok');
       await reload(true);
       return true;
     } catch (e) {
@@ -540,7 +540,7 @@ async function mountWaterCardsTab(host) {
       if (!overrideExtra.override_fee && /未交清|必缴|缴费/.test(msg) && isFeeGateStrict()) {
         openFeeGateOverrideDialog({
           studentName: stu.name,
-          actionLabel: `绑定水卡 ${card_no}`,
+          actionLabel: `绑定校园卡 ${card_no}`,
           onConfirm: (reason, ovBtn) => issueCardToStudent(stu, card_no, ovBtn, { override_fee: true, override_reason: reason }),
         });
         return false;
@@ -554,14 +554,14 @@ async function mountWaterCardsTab(host) {
     const newInp = el('input', {
       class: 'input reader-input',
       maxlength: 40,
-      placeholder: '贴近 ID 读卡器自动刷入新水卡号…',
+      placeholder: '贴近 ID 读卡器自动刷入新校园卡号…',
     });
     const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '可选备注（如原卡遗失补办）' });
     openDialog({
       title: `挂失补卡：${card.student_name || ''}`,
-      description: `原水卡 ${card.card_no} 将标记为「挂失」并释放，同时将新卡号直接绑定给该学员。`,
+      description: `原校园卡 ${card.card_no} 将标记为「挂失」并释放，同时将新卡号直接绑定给该学员。`,
       content: el('div', { class: 'stack-sm' },
-        el('div', { class: 'field' }, el('label', {}, '新水卡号（支持读卡器直刷）'), newInp),
+        el('div', { class: 'field' }, el('label', {}, '新校园卡号（支持读卡器直刷）'), newInp),
         el('div', { class: 'field' }, el('label', {}, '补卡备注'), noteInp)
       ),
       actions: [
@@ -571,7 +571,7 @@ async function mountWaterCardsTab(host) {
           variant: 'primary',
           onClick: async ({ event }) => {
             const nc = newInp.value.trim();
-            if (!CARD_NO_RE.test(nc)) { toast('新水卡号格式不正确（2–40位字母数字_-）', 'warn'); newInp.focus(); return false; }
+            if (!CARD_NO_RE.test(nc)) { toast('新校园卡号格式不正确（2–40位字母数字_-）', 'warn'); newInp.focus(); return false; }
             const r = await runAction(event && event.currentTarget, () => api('/api/watercards/status', {
               card_id: card.id, action: 'replace', new_card_no: nc, note: noteInp.value.trim(),
             }), { okMsg: `已补发新卡 ${nc}，原卡 ${card.card_no} 已挂失` });
@@ -596,23 +596,23 @@ async function mountWaterCardsTab(host) {
       const cardInp = el('input', {
         class: 'input reader-input',
         maxlength: 40,
-        placeholder: '请将水卡放到 ID 读卡器上自动刷入，或手动输入卡号后回车',
+        placeholder: '请将校园卡放到 ID 读卡器上自动刷入，或手动输入卡号后回车',
       });
       const bindBtn = btn('确认绑定', { size: 'sm', variant: 'primary', iconName: 'radio' });
       const stuPicker = pickStudent('搜索学员姓名 / 手机号 / 身份证…', (s) => {
         pickedStu = s;
-        stuSummary.textContent = `已选：${s.name}（${s.campus || '未分校区'} · ${s.class_name || '未分班'}${s.water_card_no ? ` · 当前已绑 ${s.water_card_no}` : ' · 未绑水卡'}）`;
+        stuSummary.textContent = `已选：${s.name}（${s.campus || '未分校区'} · ${s.class_name || '未分班'}${s.water_card_no ? ` · 当前已绑 ${s.water_card_no}` : ' · 未绑校园卡'}）`;
         setTimeout(() => cardInp.focus(), 30);
       }, { fillInput: true });
 
       const doBind = async () => {
         if (!pickedStu) { toast('请先搜索并选择学员', 'warn'); stuPicker.input.focus(); return; }
         const val = cardInp.value.trim();
-        if (!val) { toast('请刷入或输入水卡号', 'warn'); cardInp.focus(); return; }
+        if (!val) { toast('请刷入或输入校园卡号', 'warn'); cardInp.focus(); return; }
         if (pickedStu.fee_ok === false && isFeeGateStrict()) {
           openFeeGateOverrideDialog({
             studentName: pickedStu.name,
-            actionLabel: `绑定水卡 ${val}`,
+            actionLabel: `绑定校园卡 ${val}`,
             onConfirm: async (reason, ovBtn) => {
               const ok = await issueCardToStudent(pickedStu, val, ovBtn, { override_fee: true, override_reason: reason });
               if (ok) { cardInp.value = ''; pickedStu = null; stuPicker.input.value = ''; }
@@ -645,7 +645,7 @@ async function mountWaterCardsTab(host) {
     if (canManage) {
       const campusNames = campusItems.map(c => c.name).filter(Boolean);
       const defCp = currentCampusParam() || campusNames[0] || '';
-      const cpSel = el('select', { class: 'select select-sm', 'aria-label': '水卡入库校区' },
+      const cpSel = el('select', { class: 'select select-sm', 'aria-label': '校园卡入库校区' },
         ...campusNames.map(nm => el('option', { value: nm, selected: nm === defCp }, nm)),
         el('option', { value: '', selected: defCp === '' }, '未归属校区')
       );
@@ -702,7 +702,7 @@ async function mountWaterCardsTab(host) {
         el('div', { class: 'row-between', style: 'align-items:center' },
           el('div', { class: 'row gap-1', style: 'align-items:center' },
             icon('package-plus', 16),
-            el('h3', { class: 'panel-title', style: 'margin:0' }, '水卡批量入库（连刷采集）')
+            el('h3', { class: 'panel-title', style: 'margin:0' }, '校园卡批量入库（刷读卡器连刷采集）')
           ),
           cntMeta
         ),
@@ -715,13 +715,13 @@ async function mountWaterCardsTab(host) {
             size: 'sm', variant: 'primary', iconName: 'check',
             onClick: async (e) => {
               if (scanInp.value.trim()) { pushRaw(scanInp.value); scanInp.value = ''; }
-              if (!scannedNos.length) { toast('请先刷入或输入至少 1 张水卡号', 'warn'); scanInp.focus(); return; }
+              if (!scannedNos.length) { toast('请先刷入或输入至少 1 张校园卡号', 'warn'); scanInp.focus(); return; }
               const r = await runAction(e && e.currentTarget, () => api('/api/watercards/batch-add', {
                 campus: cpSel.value, card_nos: scannedNos, note: noteInp.value.trim(),
               }), {
                 okMsg: (ret) => {
                   const invN = Array.isArray(ret.invalid) ? ret.invalid.length : (Number(ret.invalid) || 0);
-                  return `已入库 ${ret.added || 0} 张水卡${ret.skipped ? `（跳过重复 ${ret.skipped}）` : ''}${invN ? `（无效 ${invN}）` : ''}`;
+                  return `已入库 ${ret.added || 0} 张校园卡${ret.skipped ? `（跳过重复 ${ret.skipped}）` : ''}${invN ? `（无效 ${invN}）` : ''}`;
                 },
               });
               if (r === undefined) return;
@@ -742,7 +742,7 @@ async function mountWaterCardsTab(host) {
 
   function renderTableAndLogs() {
     kpiHost.replaceChildren(
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '水卡总数'), el('div', { class: 'kpi-val' }, String(summary.total || 0))),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '校园卡总数'), el('div', { class: 'kpi-val' }, String(summary.total || 0))),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '空闲待发'), el('div', { class: 'kpi-val' }, String(summary.idle || 0))),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已绑定学员'), el('div', { class: 'kpi-val' }, String(summary.issued || 0))),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '挂失 / 报废'), el('div', { class: 'kpi-val' }, String((summary.lost || 0) + (summary.damaged || 0))))
@@ -756,11 +756,11 @@ async function mountWaterCardsTab(host) {
       { key: 'damaged', label: '报废', tone: 'warn', count: summary.damaged || 0 },
     ], statusFilter, (v) => { statusFilter = v; renderTableAndLogs(); });
 
-    const kwInp = el('input', { type: 'search', class: 'input input-sm filter-kw', value: kw, placeholder: '搜水卡号 / 持卡人 / 手机号 / 班级…' });
+    const kwInp = el('input', { type: 'search', class: 'input input-sm filter-kw', value: kw, placeholder: '搜校园卡号 / 持卡人 / 手机号 / 班级…' });
     const dtCards = createDataTable({
       rowId: c => c.id,
       columns: [
-        { key: 'card_no', label: '水卡号', sortable: true, class: 'num nowrap', render: c => el('strong', {}, c.card_no) },
+        { key: 'card_no', label: '校园卡号', sortable: true, class: 'num nowrap', render: c => el('strong', {}, c.card_no) },
         { key: 'campus', label: '校区', sortable: true, class: 'nowrap', render: c => c.campus || el('span', { class: 'muted' }, '未归属') },
         { key: 'status', label: '状态', sortable: true, render: c => wcBadge(c.status) },
         {
@@ -781,8 +781,8 @@ async function mountWaterCardsTab(host) {
               size: 'sm', variant: 'outline',
               onClick: async (e) => {
                 const target = e && e.currentTarget;
-                if (!(await askConfirm('退卡回库？', `收回 ${c.student_name || ''} 的水卡「${c.card_no}」？`))) return;
-                const r = await runAction(target, () => api('/api/watercards/return', { card_id: c.id }), { okMsg: '水卡已退回库存' });
+                if (!(await askConfirm('退卡回库？', `收回 ${c.student_name || ''} 的校园卡「${c.card_no}」？`))) return;
+                const r = await runAction(target, () => api('/api/watercards/return', { card_id: c.id }), { okMsg: '校园卡已退回库存' });
                 if (r !== undefined) await reload(true);
               },
             }) : null,
@@ -793,7 +793,7 @@ async function mountWaterCardsTab(host) {
               size: 'sm', variant: 'destructive-outline',
               onClick: async (e) => {
                 const target = e && e.currentTarget;
-                if (!(await askConfirm('挂失水卡？', `标记水卡「${c.card_no}」为已挂失并解绑学员？`, { danger: true }))) return;
+                if (!(await askConfirm('挂失校园卡？', `标记校园卡「${c.card_no}」为已挂失并解绑学员？`, { danger: true }))) return;
                 const r = await runAction(target, () => api('/api/watercards/status', { card_id: c.id, action: 'lost' }), { okMsg: '已登记挂失' });
                 if (r !== undefined) await reload(true);
               },
@@ -809,7 +809,7 @@ async function mountWaterCardsTab(host) {
               size: 'sm', variant: 'ghost',
               onClick: async (e) => {
                 const target = e && e.currentTarget;
-                if (!(await askConfirm('标记报废？', `确认将水卡「${c.card_no}」标为已报废？`, { danger: true }))) return;
+                if (!(await askConfirm('标记报废？', `确认将校园卡「${c.card_no}」标为已报废？`, { danger: true }))) return;
                 const r = await runAction(target, () => api('/api/watercards/status', { card_id: c.id, action: 'damaged' }), { okMsg: '已标记报废' });
                 if (r !== undefined) await reload(true);
               },
@@ -818,7 +818,7 @@ async function mountWaterCardsTab(host) {
               size: 'sm', variant: 'destructive-outline',
               onClick: async (e) => {
                 const target = e && e.currentTarget;
-                if (!(await askConfirm('删除水卡？', `彻底删除水卡记录「${c.card_no}」？`, { danger: true }))) return;
+                if (!(await askConfirm('删除校园卡？', `彻底删除校园卡记录「${c.card_no}」？`, { danger: true }))) return;
                 const r = await runAction(target, () => api('/api/watercards/delete', { card_id: c.id }), { okMsg: '已删除' });
                 if (r !== undefined) await reload(true);
               },
@@ -827,7 +827,7 @@ async function mountWaterCardsTab(host) {
         },
       ],
       emptyIcon: 'radio',
-      emptyTitle: '暂无水卡记录',
+      emptyTitle: '暂无校园卡记录',
     });
 
     const refreshRows = () => dtCards.setRows(cards.filter(c => {
@@ -846,7 +846,7 @@ async function mountWaterCardsTab(host) {
       dtCards.el
     ));
 
-    // 水卡流转日志
+    // 校园卡流转日志
     const dtLogs = createDataTable({
       rowId: l => l.id,
       columns: [
@@ -859,11 +859,11 @@ async function mountWaterCardsTab(host) {
         { key: 'by_name', label: '经办人', class: 'muted nowrap', render: l => opText(l) },
       ],
       emptyIcon: 'radio',
-      emptyTitle: '暂无水卡流转日志',
+      emptyTitle: '暂无校园卡流转日志',
     });
     dtLogs.setRows(logs, { resetPage: true });
     logsHost.replaceChildren(el('details', { class: 'panel stack-sm', open: false },
-      el('summary', { style: 'cursor:pointer;font-weight:600;font-size:var(--text-sm)' }, `水卡流转日志（最近 ${logs.length} 条）`),
+      el('summary', { style: 'cursor:pointer;font-weight:600;font-size:var(--text-sm)' }, `校园卡流转日志（最近 ${logs.length} 条）`),
       dtLogs.el
     ));
   }
@@ -900,6 +900,17 @@ async function mountWaterCardsTab(host) {
 }
 
 /* ============================================================================
+ * 独立子模块导出（供 campus_hub.js 直接挂载）
+ * ============================================================================ */
+export async function renderOfficeLoans(m) {
+  return mountOfficeTab(m);
+}
+
+export async function renderCampusCards(m) {
+  return mountWaterCardsTab(m);
+}
+
+/* ============================================================================
  * 统一库管中心容器（导出 inventoryHub）
  * ============================================================================ */
 export async function inventoryHub(m) {
@@ -907,11 +918,11 @@ export async function inventoryHub(m) {
     { key: 'supplies', label: '宿舍物资', iconName: 'package', ok: has(['student.view', 'supply.record']) },
     { key: 'books', label: '教材发书', iconName: 'book-open', ok: has(['student.view', 'book.give']) },
     { key: 'office', label: '办公借还', iconName: 'clipboard-list', ok: has(['office.manage', 'office.loan', 'report.view']) },
-    { key: 'watercards', label: '水卡库', iconName: 'radio', ok: has(['watercard.manage', 'watercard.issue', 'depart.process', 'report.view']) },
+    { key: 'watercards', label: '校园卡库', iconName: 'radio', ok: has(['watercard.manage', 'watercard.issue', 'depart.process', 'report.view']) },
   ].filter(t => t.ok);
 
   if (!tabDefs.length) {
-    m.append(emptyState('package', '无库管访问权限', '请联系校长分配物资、教材、办公物资或水卡相关权限'));
+    m.append(emptyState('package', '无库管访问权限', '请联系校长分配物资、教材、办公物资或校园卡相关权限'));
     return;
   }
 
@@ -975,7 +986,7 @@ export async function inventoryHub(m) {
     el('div', { class: 'inv-hub-bar' },
       el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
         tabSeg,
-        el('span', { class: 'muted-sm' }, '统一库管中心 · 宿舍物资 / 教材发书 / 办公物资借还 / 水卡库 ID 读卡器采集')
+        el('span', { class: 'muted-sm' }, '统一库管中心 · 宿舍物资 / 教材发书 / 办公物资借还 / 校园卡库 ID 读卡器采集')
       )
     ),
     tabHost

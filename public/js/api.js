@@ -542,11 +542,38 @@ export function getHashParams() {
   return new URLSearchParams(idx >= 0 ? raw.slice(idx + 1) : '');
 }
 
+const HUB_CTX_KEYS = {
+  '#campus-hub': {
+    keep: ['tab', 'sub', 'campus'],
+    validTabs: new Set(['campuses', 'dorm', 'classrooms', 'supplies', 'books']),
+  },
+  '#class-hub': {
+    keep: ['tab', 'campus', 'class_name'],
+    validTabs: new Set(['classes', 'seats', 'attendance', 'patrol']),
+  },
+};
+
 export function setHashParams(obj) {
   const raw = location.hash || '#dash';
   const base = raw.split('?')[0] || '#dash';
   const qs = new URLSearchParams();
+  const hubCfg = HUB_CTX_KEYS[base];
+  if (hubCfg) {
+    const cur = getHashParams();
+    for (const ck of hubCfg.keep) {
+      const cv = cur.get(ck);
+      if (cv) qs.set(ck, cv);
+    }
+  }
   for (const [k, v] of Object.entries(obj || {})) {
+    if (hubCfg && k === 'tab') {
+      if (v && hubCfg.validTabs.has(String(v))) qs.set('tab', String(v));
+      continue;
+    }
+    if (hubCfg && hubCfg.keep.includes(k)) {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+      continue;
+    }
     if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
   }
   const next = qs.toString() ? `${base}?${qs.toString()}` : base;

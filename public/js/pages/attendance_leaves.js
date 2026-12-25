@@ -931,7 +931,8 @@ export async function attendance(m, defaultTab = '') {
     return;
   }
 
-  const reqTab = hp.get('tab') || defaultTab;
+  const inClassHub = (location.hash || '').split('?')[0] === '#class-hub';
+  const reqTab = (inClassHub ? hp.get('att_tab') : hp.get('tab')) || defaultTab;
   let activeTab = availTabs.some(t => t.value === reqTab)
     ? reqTab
     : (has('att.report') && !has('att.manual') && availTabs.some(t => t.value === 'report') ? 'report' : availTabs[0].value);
@@ -962,7 +963,8 @@ export async function attendance(m, defaultTab = '') {
     activeTab = tabKey;
     const tabHp = firstMount ? hp : new URLSearchParams();
     firstMount = false;
-    setHashParams({ tab: tabKey });
+    const isHubNow = (location.hash || '').split('?')[0] === '#class-hub';
+    setHashParams(isHubNow ? { att_tab: tabKey } : { tab: tabKey });
 
     let fnCleanup = null;
     try {

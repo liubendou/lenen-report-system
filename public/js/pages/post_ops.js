@@ -14,6 +14,7 @@ import { sfx } from '../fx.js';
 
 const ISSUE_CATEGORIES = ['纪律', '安全', '卫生', '教学', '宿舍', '餐饮', '心理', '其他'];
 const PATROL_SLOTS = ['早查', '午查', '晚查', '夜查', '专项'];
+const CLASS_PATROL_SLOTS = ['早读', '正课', '午自习', '晚自习', '专项'];
 const REPAIR_STATUS_META = {
   open: { label: '待维修', cls: 'ops-status-open' },
   hold: { label: '暂缓待料', cls: 'ops-status-hold' },
@@ -35,7 +36,8 @@ const ISSUE_PRIO_META = {
 function setTabInHash(tabKey) {
   const qs = getHashParams();
   qs.set('tab', tabKey);
-  const next = `#ops?${qs.toString()}`;
+  const base = (location.hash || '').split('?')[0] === '#campus-ops' ? '#campus-ops' : '#ops';
+  const next = `${base}?${qs.toString()}`;
   if (location.hash !== next) history.replaceState(null, '', next);
 }
 
@@ -444,13 +446,14 @@ async function mountPatrolsTab(host) {
             const hitUser = assignees.find(u => String(u.id) === assSel.value);
             const r = await runAction(event && event.currentTarget, () => api('/api/patrols/task/save', {
               campus: cpSel.value,
+              patrol_type: 'campus',
               location,
               time_slot,
               schedule_date: dateInp.value || todaySh(),
               assignee_id: hitUser ? hitUser.id : null,
               assignee_name: hitUser ? (hitUser.name || hitUser.username) : '',
               note: noteInp.value.trim(),
-            }), { okMsg: '巡查任务已发布' });
+            }), { okMsg: '校园巡查任务已发布' });
             if (r === undefined) return false;
             sfx('ok');
             await reload(true);
@@ -519,13 +522,14 @@ async function mountPatrolsTab(host) {
             const r = await runAction(event && event.currentTarget, () => api('/api/patrols/log/submit', {
               task_id: task ? task.id : null,
               campus: cpSel.value,
+              patrol_type: 'campus',
               location,
               time_slot: slotInp.value.trim(),
               content,
               result: resultVal,
               media_id,
               escalate: resultVal === 'abnormal' ? escalateSel.value : '',
-            }), { okMsg: (ret) => ret.escalated_type ? `打卡成功，已自动转报${ret.escalated_type === 'repair' ? '维修单' : '问题单'}` : '巡查打卡成功' });
+            }), { okMsg: (ret) => ret.escalated_type ? `打卡成功，已自动转报${ret.escalated_type === 'repair' ? '维修单' : '问题单'}` : '校园巡查打卡成功' });
             if (r === undefined) return false;
             sfx('ok');
             await reload(true);
@@ -614,6 +618,7 @@ async function mountPatrolsTab(host) {
     const my = ++loadSeq;
     try {
       const qs = new URLSearchParams();
+      qs.set('patrol_type', 'campus');
       if (activeCampus) qs.set('campus', activeCampus);
       if (filterDate) qs.set('date', filterDate);
       if (onlyMine) qs.set('mine', '1');
@@ -915,22 +920,278 @@ async function mountIssuesTab(host) {
 }
 
 /* ============================================================================
- * 后期管理统一中心容器（导出 postOps(m, defaultTab)）
+ * 班级巡查独立视图（供 class_hub.js 挂载：patrol_type='class'）
  * ============================================================================ */
-export async function postOps(m, defaultTab = '') {
-  const tabDefs = [
-    { key: 'repairs', label: '维修管理', iconName: 'wrench', ok: has(['repair.report', 'repair.handle', 'dorm.manage', 'report.view']) },
-    { key: 'patrols', label: '巡查记录', iconName: 'clipboard-check', ok: has(['patrol.assign', 'patrol.record', 'report.view']) },
-    { key: 'issues', label: '问题上报', iconName: 'flag', ok: has(['issue.report', 'issue.handle', 'report.view']) },
-    { key: 'departure', label: '离校办理', iconName: 'door-open', ok: has('depart.process') },
-  ].filter(t => t.ok);
+export async function renderClassPatrol(m, { className = '', campus = '' } = {}) {
+  const canAssign = has('patrol.assign');
+  const canRecord = has('patrol.record');
+  const clsName = String(className || getHashParams().get('class_name') || '').trim();
+  const cpName = String(campus || getHashParams().get('campus') || '').trim();
 
-  if (!tabDefs.length) {
-    m.append(emptyState('wrench', '无后期管理访问权限', '请联系校长分配维修、巡查、问题上报或离校办理相关权限'));
+  if (!clsName) {
+    m.replaceChildren(emptyState('clipboard-check', '请先选择班级', '选定班级后即可查看并记录该班级的日常巡查情况'));
     return;
   }
 
+  let tasks = [];
+  let logs = [];
+  let assignees = [];
+  let summary = { pendingTasks: 0, doneTasks: 0, todayLogs: 0, abnormalLogs: 0 };
+  let loadSeq = 0;
+
+  const kpiHost = el('div', { class: 'grid-kpi' });
+  const formHost = el('div');
+  const taskHost = el('div', { class: 'stack-sm' });
+  const logHost = el('div', { class: 'stack-sm' });
+
+  function openClassTaskDialog() {
+    const slotInp = el('input', { class: 'input', maxlength: 30, value: '晚自习', placeholder: '如 早读 / 正课 / 午自习 / 晚自习' });
+    const dateInp = el('input', { class: 'input', type: 'date', value: todaySh() });
+    const assSel = el('select', { class: 'select' },
+      el('option', { value: '' }, '暂不指定巡查人'),
+      ...assignees.map(u => el('option', { value: String(u.id) }, `${u.name || u.username}${u.position_name ? `（${u.position_name}）` : ''}`))
+    );
+    const noteInp = el('input', { class: 'input', maxlength: 120, placeholder: '可选巡查重点（如晚自习纪律/考勤核对）' });
+    openDialog({
+      title: `新增班级巡查排班：${clsName}`,
+      content: el('div', { class: 'stack-sm' },
+        el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+          el('span', { class: 'muted-sm' }, '快捷时段：'),
+          ...CLASS_PATROL_SLOTS.map(sl => el('button', {
+            type: 'button', class: 'qp-btn', style: 'padding:2px 8px;font-size:12px',
+            onclick: () => { slotInp.value = sl; },
+          }, sl))
+        ),
+        el('div', { class: 'grid-2' },
+          el('div', { class: 'field' }, el('label', {}, '日期'), dateInp),
+          el('div', { class: 'field' }, el('label', {}, '时段（必填）'), slotInp)
+        ),
+        el('div', { class: 'field' }, el('label', {}, '指派巡查员'), assSel),
+        el('div', { class: 'field' }, el('label', {}, '备注'), noteInp)
+      ),
+      actions: [
+        { label: '取消', variant: 'outline' },
+        {
+          label: '保存排班',
+          variant: 'primary',
+          iconName: 'clipboard-check',
+          onClick: async ({ event }) => {
+            const time_slot = slotInp.value.trim();
+            if (!time_slot) { toast('请填写巡查时段', 'warn'); slotInp.focus(); return false; }
+            const hitUser = assignees.find(u => String(u.id) === assSel.value);
+            const r = await runAction(event && event.currentTarget, () => api('/api/patrols/task/save', {
+              campus: cpName,
+              patrol_type: 'class',
+              class_name: clsName,
+              location: clsName,
+              time_slot,
+              schedule_date: dateInp.value || todaySh(),
+              assignee_id: hitUser ? hitUser.id : null,
+              assignee_name: hitUser ? (hitUser.name || hitUser.username) : '',
+              note: noteInp.value.trim(),
+            }), { okMsg: '班级巡查排班已发布' });
+            if (r === undefined) return false;
+            sfx('ok');
+            await reload(true);
+          },
+        },
+      ],
+    });
+  }
+
+  function renderQuickForm() {
+    if (!canRecord) {
+      formHost.replaceChildren();
+      return;
+    }
+    const slotInp = el('input', { class: 'input input-sm', maxlength: 30, value: '正课', style: 'width:130px', 'aria-label': '巡查时段' });
+    const contentInp = el('textarea', {
+      class: 'input',
+      rows: 2,
+      maxlength: 500,
+      placeholder: '记录课堂纪律、学习状态、到课情况或异常说明（必填）…',
+    });
+    const uploader = createPhotoUploader({ module: 'patrol', campus: cpName, label: '巡查现场照片（必填）', required: true });
+    let resultVal = 'normal';
+    const escSel = el('select', { class: 'select select-sm' },
+      el('option', { value: '' }, '不转报工单'),
+      el('option', { value: 'issue' }, '一键同时转报「问题上报」'),
+      el('option', { value: 'repair' }, '一键同时转报「维修单」')
+    );
+    const escWrap = el('div', { class: 'row gap-1', style: 'align-items:center', hidden: true },
+      el('span', { class: 'muted-sm' }, '异常联动：'),
+      escSel
+    );
+    const resSeg = segControl([
+      { value: 'normal', label: '正常', tone: 'ok' },
+      { value: 'abnormal', label: '异常', tone: 'danger' },
+    ], resultVal, (v) => {
+      resultVal = v;
+      escWrap.hidden = v !== 'abnormal';
+    }, 'seg-sm');
+
+    const submitBtn = btn('提交班级巡查', {
+      size: 'sm',
+      variant: 'primary',
+      iconName: 'check',
+      onClick: async (e) => {
+        const target = e && e.currentTarget;
+        if (uploader.isUploading()) { toast('照片正在上传，请稍候', 'warn'); return; }
+        const content = contentInp.value.trim();
+        const media_id = uploader.getMediaId();
+        if (!media_id) { toast('班级巡查打卡须上传 1 张现场照片', 'warn'); return; }
+        if (!content) { toast('请填写课堂纪律与巡查说明', 'warn'); contentInp.focus(); return; }
+        const r = await runAction(target, () => api('/api/patrols/log/submit', {
+          campus: cpName,
+          patrol_type: 'class',
+          class_name: clsName,
+          location: clsName,
+          time_slot: slotInp.value.trim() || '正课',
+          content,
+          result: resultVal,
+          media_id,
+          escalate: resultVal === 'abnormal' ? escSel.value : '',
+        }), {
+          okMsg: (ret) => ret.escalated_type ? `班级巡查已提交，并已转报${ret.escalated_type === 'repair' ? '维修单' : '问题单'}` : '班级巡查已记录',
+        });
+        if (r === undefined) return;
+        sfx('ok');
+        renderQuickForm();
+        await reload(true);
+      },
+    });
+
+    formHost.replaceChildren(el('section', { class: 'panel stack-sm' },
+      el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
+        el('h3', { class: 'panel-title', style: 'margin:0' }, `+ 记录班级巡查（${clsName}）`),
+        el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
+          canAssign ? btn('新增排班', { size: 'sm', variant: 'outline', iconName: 'plus', onClick: openClassTaskDialog }) : null,
+          btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => reload(false) })
+        )
+      ),
+      el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+        el('span', { class: 'muted-sm' }, '时段：'),
+        ...CLASS_PATROL_SLOTS.map(sl => el('button', {
+          type: 'button', class: 'qp-btn', style: 'padding:2px 8px;font-size:12px',
+          onclick: () => { slotInp.value = sl; },
+        }, sl)),
+        slotInp,
+        resSeg,
+        escWrap
+      ),
+      contentInp,
+      el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:flex-end' },
+        uploader.el,
+        submitBtn
+      )
+    ));
+  }
+
+  function render() {
+    const normalCnt = logs.filter(l => l.result !== 'abnormal').length;
+    kpiHost.replaceChildren(
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '今日巡查'), el('div', { class: 'kpi-val' }, String(summary.todayLogs || 0))),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '巡查正常'), el('div', { class: 'kpi-val' }, String(normalCnt))),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '发现异常'), el('div', { class: 'kpi-val' }, String(summary.abnormalLogs || 0))),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '待巡查排班'), el('div', { class: 'kpi-val' }, String(summary.pendingTasks || 0)))
+    );
+
+    if (tasks.length) {
+      taskHost.replaceChildren(
+        el('h3', { class: 'panel-title', style: 'margin:0' }, `班级巡查排班（${tasks.length}）`),
+        el('div', { class: 'ops-grid' }, ...tasks.map(t => el('article', { class: 'ops-card' },
+          el('div', { class: 'ops-card-head' },
+            el('strong', {}, `${t.schedule_date || ''} · ${t.time_slot || ''}`),
+            el('span', { class: t.status === 'done' ? 'ops-status-fixed' : 'ops-status-open' }, t.status === 'done' ? '已完成' : '待打卡')
+          ),
+          el('div', { class: 'muted-sm' }, `巡查员：${t.assignee_name || '未指定'}${t.note ? ` · ${t.note}` : ''}`),
+          canAssign ? el('div', { class: 'row gap-1', style: 'margin-top:4px' },
+            btn('删除', {
+              size: 'sm', variant: 'destructive-outline',
+              onClick: async (e) => {
+                const target = e && e.currentTarget;
+                if (!(await askConfirm('删除排班？', `确认删除「${clsName} · ${t.time_slot}」排班？`, { danger: true }))) return;
+                const r = await runAction(target, () => api('/api/patrols/task/delete', { id: t.id }), { okMsg: '已删除' });
+                if (r !== undefined) await reload(true);
+              },
+            })
+          ) : null
+        )))
+      );
+    } else {
+      taskHost.replaceChildren();
+    }
+
+    logHost.replaceChildren(
+      el('h3', { class: 'panel-title', style: 'margin:0' }, `班级巡查时间轴（${logs.length}）`),
+      logs.length ? el('div', { class: 'ops-grid' }, ...logs.map(lg => el('article', { class: 'ops-card' },
+        el('div', { class: 'ops-card-head' },
+          el('div', { class: 'row gap-1', style: 'align-items:center' },
+            icon('clipboard-check', 14),
+            el('strong', {}, `${lg.time_slot || '课堂巡查'}`)
+          ),
+          el('span', { class: lg.result === 'abnormal' ? 'ops-status-open' : 'ops-status-fixed' }, lg.result === 'abnormal' ? '异常' : '正常')
+        ),
+        el('div', { style: 'font-size:var(--text-sm);line-height:1.5;word-break:break-word' }, lg.content),
+        lg.escalated_type ? pill(`已转报${lg.escalated_type === 'repair' ? '维修' : '问题'} #${lg.escalated_id || ''}`, 'warn') : null,
+        lg.media_url ? el('div', { class: 'ops-card-media' }, buildThumb(lg.media_url, `${clsName} · 巡查照`)) : null,
+        el('div', { class: 'ops-card-meta' },
+          el('span', {}, `巡查人：${lg.patroller_name || lg.patroller_username || '—'}`),
+          el('span', { class: 'num' }, fmtDT(lg.patrol_at).slice(5, 16))
+        )
+      ))) : emptyState('clipboard-check', '暂无班级巡查记录', canRecord ? '可在上方快捷表单提交首条班级巡查记录' : '')
+    );
+  }
+
+  async function reload(silent = false) {
+    const my = ++loadSeq;
+    try {
+      const qs = new URLSearchParams();
+      qs.set('patrol_type', 'class');
+      qs.set('class_name', clsName);
+      if (cpName) qs.set('campus', cpName);
+      const j = await api('/api/patrols/list?' + qs.toString(), undefined, 'GET', { silent });
+      if (my !== loadSeq) return;
+      tasks = j.tasks || [];
+      logs = j.logs || [];
+      assignees = j.assignees || [];
+      summary = j.summary || { pendingTasks: 0, doneTasks: 0, todayLogs: 0, abnormalLogs: 0 };
+      render();
+    } catch (e) {
+      if (my === loadSeq) toast(e.message, 'err');
+    }
+  }
+
+  renderQuickForm();
+  const unsub = onDataChange(['patrols'], () => reload(true));
+  state.cleanup = () => unsub();
+  m.replaceChildren(el('div', { class: 'stack' }, kpiHost, formHost, taskHost, logHost));
+  await reload(false);
+}
+
+/* ============================================================================
+ * 校园管理中心容器（导出 postOps(m, defaultTab)）
+ * ============================================================================ */
+export async function postOps(m, defaultTab = '') {
   const reqTab = defaultTab || getHashParams().get('tab') || '';
+
+  // 兼容旧链接 #ops?tab=departure 直接渲染离校页面（顶栏不再显示第 4 个离校页签）
+  if (reqTab === 'departure' && has('depart.process')) {
+    await departure(m);
+    return;
+  }
+
+  const tabDefs = [
+    { key: 'repairs', label: '维修管理', iconName: 'wrench', ok: has(['repair.report', 'repair.handle', 'dorm.manage', 'report.view']) },
+    { key: 'patrols', label: '校园巡查', iconName: 'clipboard-check', ok: has(['patrol.assign', 'patrol.record', 'report.view']) },
+    { key: 'issues', label: '问题上报', iconName: 'flag', ok: has(['issue.report', 'issue.handle', 'report.view']) },
+  ].filter(t => t.ok);
+
+  if (!tabDefs.length) {
+    m.append(emptyState('wrench', '无校园管理访问权限', '请联系校长分配维修、巡查或问题上报相关权限'));
+    return;
+  }
+
   let activeTab = tabDefs.some(t => t.key === reqTab) ? reqTab : tabDefs[0].key;
   let activeCleanup = null;
   let mountSeq = 0;
@@ -962,9 +1223,8 @@ export async function postOps(m, defaultTab = '') {
       if (tabKey === 'repairs') await mountRepairsTab(tabHost);
       else if (tabKey === 'patrols') await mountPatrolsTab(tabHost);
       else if (tabKey === 'issues') await mountIssuesTab(tabHost);
-      else if (tabKey === 'departure') await departure(tabHost);
     } catch (e) {
-      toast((e && e.message) || '加载后期管理页签失败', 'err');
+      toast((e && e.message) || '加载校园管理页签失败', 'err');
     }
 
     if (hubCancelled || my !== mountSeq || !tabHost.isConnected) {
@@ -990,7 +1250,7 @@ export async function postOps(m, defaultTab = '') {
     el('div', { class: 'inv-hub-bar' },
       el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
         tabSeg,
-        el('span', { class: 'muted-sm' }, '后期管理中心 · 维修工单 / 巡查打卡 / 问题上报 / 离校办理')
+        el('span', { class: 'muted-sm' }, '校园管理中心 · 维修工单 / 校园巡查打卡 / 问题上报')
       )
     ),
     tabHost

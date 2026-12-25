@@ -66,13 +66,30 @@ export async function students(m) {
   safeSessionRemove('stu_filter_status');
   const openSid = Number(hp.get('sid') || safeSessionGet('open_student_id', '') || 0);
   safeSessionRemove('open_student_id');
+  const openFieldsParam = hp.get('open_fields') === '1';
+  const rawView = hp.get('view') || 'all';
+  let activeView = ['all', 'assign_campus', 'assign_class', 'report_no'].includes(rawView) ? rawView : 'all';
 
   const qInput = el('input', {
     type: 'search',
     value: hp.get('q') || '',
     class: 'input input-sm filter-kw',
-    placeholder: '支持空格多词：姓名 / 报到号 / 水卡号 / 院校 / 原专业 / 房型 / 手机 / 身份证 / 校区 / 班级…',
+    placeholder: '支持空格多词：姓名 / 报到号 / 校园卡号 / 院校 / 原专业 / 房型 / 手机 / 身份证 / 校区 / 班级…',
     'aria-label': '搜索学生',
+  });
+  const assignSchoolInp = el('input', {
+    type: 'search',
+    class: 'input input-sm',
+    style: 'width:150px',
+    placeholder: '按院校筛选…',
+    'aria-label': '按院校筛选',
+  });
+  const assignMajorInp = el('input', {
+    type: 'search',
+    class: 'input input-sm',
+    style: 'width:150px',
+    placeholder: '按专业筛选…',
+    'aria-label': '按专业筛选',
   });
   const sexSel = el('select', { class: 'select select-sm', 'aria-label': '按性别筛选' },
     el('option', { value: '' }, '全部性别'),
@@ -102,8 +119,8 @@ export async function students(m) {
   sortSel.value = hp.get('sort') || 'id_desc';
 
   let statusFilter = initStatus;
-  let initCampus = hp.get('campus') || '';
-  let initCls = hp.get('class_name') || '';
+  let initCampus = hp.get('campus') || (activeView === 'assign_campus' ? '__none__' : '');
+  let initCls = hp.get('class_name') || (activeView === 'assign_class' ? '__none__' : '');
   let offset = Math.max(0, Number(hp.get('offset')) || 0);
   let seq = 0;
   let timer = null;
@@ -115,6 +132,10 @@ export async function students(m) {
   let studentFields = extractFields(state.me && state.me.student_fields);
   const selected = new Set();
 
+  const viewTabsHost = el('div', { class: 'stu-view-tabs', role: 'tablist', 'aria-label': '学员管理工作流视图' });
+  const assignBarHost = el('div');
+  const rosterPanel = el('section', { class: 'panel' });
+  const reportNoPanel = el('section', { class: 'report-no-panel', hidden: true });
   const qpHost = el('div');
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const listWrap = el('div');
@@ -963,7 +984,13 @@ export async function students(m) {
 
   function buildQs(extra = {}) {
     const qs = new URLSearchParams({ sort: sortSel.value, limit: String(PAGE_SIZE), offset: String(offset) });
-    if (qInput.value.trim()) qs.set('q', qInput.value.trim());
+    const qParts = [qInput.value.trim()];
+    if (activeView === 'assign_campus' || activeView === 'assign_class') {
+      if (assignSchoolInp.value.trim()) qParts.push(assignSchoolInp.value.trim());
+      if (assignMajorInp.value.trim()) qParts.push(assignMajorInp.value.trim());
+    }
+    const mergedQ = qParts.filter(Boolean).join(' ');
+    if (mergedQ) qs.set('q', mergedQ);
     if (statusFilter) qs.set('status', statusFilter);
     if (sexSel.value) qs.set('sex', sexSel.value);
     const cpVal = initCampus || campusSel.value;
@@ -974,6 +1001,529 @@ export async function students(m) {
     if (canSeeFee && feeSel.value) qs.set('fee', feeSel.value);
     for (const [k, v] of Object.entries(extra)) if (v) qs.set(k, v);
     return qs;
+  }
+
+  // 快捷分校区 / 分班级顶部栏（.stu-assign-bar）
+  let assignTargetCampus = '';
+  let assignTargetClass = '';
+  function renderAssignBar() {
+    if (activeView !== 'assign_campus' && activeView !== 'assign_class') {
+      assignBarHost.replaceChildren();
+      return;
+    }
+    const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name)])].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const curCpVal = initCampus || campusSel.value;
+    const curClVal = initCls || clsSel.value;
+
+    if (activeView === 'assign_campus') {
+      const targetCpSel = el('select', {
+        class: 'select select-sm',
+        'aria-label': '选择目标校区',
+        onchange: () => { assignTargetCampus = targetCpSel.value; },
+      },
+        el('option', { value: '' }, '选择目标校区…'),
+        ...cpNames.map(c => el('option', { value: c, selected: c === assignTargetCampus }, c))
+      );
+      const isUnassigned = curCpVal === '__none__';
+      assignBarHost.replaceChildren(
+        el('div', { class: 'stu-assign-bar' },
+          el('strong', {}, '批量分配校区'),
+          el('div', { class: 'row', style: 'gap:4px' },
+            el('button', {
+              type: 'button',
+              class: isUnassigned ? 'qp-btn is-active' : 'qp-btn',
+              'data-tone': 'warn',
+              onclick: () => { initCampus = ''; campusSel.value = '__none__'; renderAssignBar(); renderPills(); reload(true); },
+            }, '未分配校区'),
+            el('button', {
+              type: 'button',
+              class: !isUnassigned ? 'qp-btn is-active' : 'qp-btn',
+              onclick: () => { initCampus = ''; campusSel.value = ''; renderAssignBar(); renderPills(); reload(true); },
+            }, '全部学员')
+          ),
+          assignSchoolInp,
+          assignMajorInp,
+          canEdit ? el('div', { class: 'row', style: 'gap:6px;margin-left:auto;flex-wrap:wrap' },
+            targetCpSel,
+            btn(selected.size ? `一键分配校区（已选 ${selected.size} 人）` : '请先勾选学员', {
+              size: 'sm',
+              variant: 'primary',
+              iconName: 'building-2',
+              disabled: !selected.size,
+              onClick: async (e) => {
+                const cpVal = targetCpSel.value.trim();
+                if (!cpVal) { toast('请先选择目标校区', 'warn'); targetCpSel.focus(); return; }
+                const r = await runAction(e && e.currentTarget, () => api('/api/students/batch-assign', {
+                  ids: [...selected],
+                  campus: cpVal,
+                }), { okMsg: (res) => `已将 ${res.updated} 名学员分配至「${cpVal}」` });
+                if (r === undefined) return;
+                invalidateMetaCache('campuses');
+                selected.clear();
+                reload(false);
+              },
+            })
+          ) : null
+        )
+      );
+      return;
+    }
+
+    // activeView === 'assign_class'
+    const filterCp = curCpVal && curCpVal !== '__none__' ? curCpVal : '';
+    const cpFilterSel = el('select', {
+      class: 'select select-sm',
+      'aria-label': '先选校区筛选',
+      onchange: () => {
+        initCampus = '';
+        campusSel.value = cpFilterSel.value;
+        assignTargetClass = '';
+        renderAssignBar();
+        renderPills();
+        reload(true);
+      },
+    },
+      el('option', { value: '' }, '全部校区'),
+      ...cpNames.map(c => el('option', { value: c, selected: c === filterCp }, c))
+    );
+    const classChoices = cachedClassItems.length
+      ? cachedClassItems.filter(cl => !filterCp || !cl.campus_name || cl.campus_name === filterCp)
+      : cachedClasses.map(name => ({ name, campus_name: '' }));
+    const extraClsNames = cachedClasses.filter(n => !classChoices.some(x => x.name === n)).map(name => ({ name, campus_name: '' }));
+    const allClsChoices = [...classChoices, ...extraClsNames];
+    const targetClSel = el('select', {
+      class: 'select select-sm',
+      'aria-label': '选择目标班级',
+      onchange: () => { assignTargetClass = targetClSel.value; },
+    },
+      el('option', { value: '' }, '选择目标班级…'),
+      ...allClsChoices.map(cl => el('option', { value: cl.name, selected: cl.name === assignTargetClass }, cl.campus_name ? `${cl.name}（${cl.campus_name}）` : cl.name))
+    );
+    const isUnassignedCl = curClVal === '__none__';
+    assignBarHost.replaceChildren(
+      el('div', { class: 'stu-assign-bar' },
+        el('strong', {}, '批量分配班级'),
+        cpFilterSel,
+        el('div', { class: 'row', style: 'gap:4px' },
+          el('button', {
+            type: 'button',
+            class: isUnassignedCl ? 'qp-btn is-active' : 'qp-btn',
+            'data-tone': 'warn',
+            onclick: () => { initCls = ''; clsSel.value = '__none__'; renderAssignBar(); renderPills(); reload(true); },
+          }, '未分班'),
+          el('button', {
+            type: 'button',
+            class: !isUnassignedCl ? 'qp-btn is-active' : 'qp-btn',
+            onclick: () => { initCls = ''; clsSel.value = ''; renderAssignBar(); renderPills(); reload(true); },
+          }, '全部学员')
+        ),
+        assignSchoolInp,
+        assignMajorInp,
+        canEdit ? el('div', { class: 'row', style: 'gap:6px;margin-left:auto;flex-wrap:wrap' },
+          targetClSel,
+          btn(selected.size ? `一键分配班级（已选 ${selected.size} 人）` : '请先勾选学员', {
+            size: 'sm',
+            variant: 'primary',
+            iconName: 'users',
+            disabled: !selected.size,
+            onClick: async (e) => {
+              const clVal = targetClSel.value.trim();
+              if (!clVal) { toast('请先选择目标班级', 'warn'); targetClSel.focus(); return; }
+              const clObj = cachedClassItems.find(x => x.name === clVal);
+              const payload = { ids: [...selected], class_name: clVal };
+              if (clObj && clObj.campus_name) payload.campus = clObj.campus_name;
+              const r = await runAction(e && e.currentTarget, () => api('/api/students/batch-assign', payload), {
+                okMsg: (res) => `已将 ${res.updated} 名学员分配至「${clVal}」`,
+              });
+              if (r === undefined) return;
+              invalidateMetaCache('classes');
+              invalidateMetaCache('campuses');
+              selected.clear();
+              reload(false);
+            },
+          })
+        ) : null
+      )
+    );
+  }
+
+  // 报到号管理专版面板（.report-no-panel）
+  let rnCampus = hp.get('campus') && hp.get('campus') !== '__none__' ? hp.get('campus') : '';
+  let rnClass = hp.get('class_name') && hp.get('class_name') !== '__none__' ? hp.get('class_name') : '';
+  let rnStudents = [];
+  let rnEdits = new Map();
+  let rnConflictNo = '';
+  let rnSeq = 0;
+
+  function sortBySignupOrder(list) {
+    return [...list].sort((a, b) => {
+      const ae = a.signup_at && String(a.signup_at).trim() ? 0 : 1;
+      const be = b.signup_at && String(b.signup_at).trim() ? 0 : 1;
+      if (ae !== be) return ae - be;
+      const sa = String(a.signup_at || '');
+      const sb = String(b.signup_at || '');
+      if (sa !== sb) return sa.localeCompare(sb);
+      return Number(a.id) - Number(b.id);
+    });
+  }
+
+  function computeRnDupSet() {
+    const counts = new Map();
+    for (const s of rnStudents) {
+      const val = (rnEdits.has(s.id) ? rnEdits.get(s.id) : (s.report_no || '')).trim();
+      if (!val) continue;
+      counts.set(val, (counts.get(val) || 0) + 1);
+    }
+    const dups = new Set();
+    for (const [k, n] of counts) if (n > 1) dups.add(k);
+    return dups;
+  }
+
+  function renderReportNoPanel() {
+    const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name), ...cachedClassItems.map(x => x.campus_name).filter(Boolean)])]
+      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const allCls = cachedClassItems.length
+      ? cachedClassItems
+      : cachedClasses.map(name => ({ name, campus_name: '', class_code: '' }));
+    const filteredCls = rnCampus ? allCls.filter(c => !c.campus_name || c.campus_name === rnCampus) : allCls;
+
+    if (rnClass && !filteredCls.some(c => c.name === rnClass)) {
+      rnClass = filteredCls[0] ? filteredCls[0].name : '';
+    }
+    if (!rnClass && filteredCls.length) {
+      rnClass = filteredCls[0].name;
+    }
+
+    const activeClsObj = allCls.find(c => c.name === rnClass) || null;
+    const classCode = (activeClsObj && activeClsObj.class_code) ? String(activeClsObj.class_code).trim() : '';
+    const firstSurname = rnStudents.length && String(rnStudents[0].name || '').trim()
+      ? Array.from(String(rnStudents[0].name).trim())[0]
+      : '张';
+    const previewNo = `${classCode}001${firstSurname}`;
+
+    const cpSelRn = el('select', {
+      class: 'select select-sm',
+      'aria-label': '报到号校区筛选',
+      onchange: () => {
+        rnCampus = cpSelRn.value;
+        rnClass = '';
+        rnEdits.clear();
+        rnConflictNo = '';
+        loadReportNoClass(false);
+      },
+    },
+      el('option', { value: '' }, '全部校区'),
+      ...cpNames.map(c => el('option', { value: c, selected: c === rnCampus }, c))
+    );
+    const clSelRn = el('select', {
+      class: 'select select-sm',
+      'aria-label': '选择班级管理报到号',
+      onchange: () => {
+        rnClass = clSelRn.value;
+        rnEdits.clear();
+        rnConflictNo = '';
+        loadReportNoClass(false);
+      },
+    },
+      ...(filteredCls.length
+        ? filteredCls.map(c => el('option', { value: c.name, selected: c.name === rnClass },
+            `${c.name}${c.class_code ? ` [${c.class_code}]` : ''}${c.campus_name ? ` · ${c.campus_name}` : ''}`
+          ))
+        : [el('option', { value: '' }, '暂无班级')])
+    );
+
+    const dupSet = computeRnDupSet();
+    const totalN = rnStudents.length;
+    const assignedN = rnStudents.filter(s => String(rnEdits.has(s.id) ? rnEdits.get(s.id) : (s.report_no || '')).trim()).length;
+    const emptyN = totalN - assignedN;
+    const dirtyItems = [];
+    for (const s of rnStudents) {
+      if (!rnEdits.has(s.id)) continue;
+      const nextVal = String(rnEdits.get(s.id) || '').trim();
+      const origVal = String(s.report_no || '').trim();
+      if (nextVal !== origVal) dirtyItems.push({ id: s.id, report_no: nextVal });
+    }
+
+    const saveManualBtn = btn(dirtyItems.length ? `保存手动修改（${dirtyItems.length}）` : '保存手动修改', {
+      size: 'sm', variant: 'primary', iconName: 'check',
+      disabled: dirtyItems.length === 0 || dupSet.size > 0,
+      onClick: async (e) => {
+        const curDirty = [];
+        for (const s of rnStudents) {
+          if (!rnEdits.has(s.id)) continue;
+          const nv = String(rnEdits.get(s.id) || '').trim();
+          if (nv !== String(s.report_no || '').trim()) curDirty.push({ id: s.id, report_no: nv });
+        }
+        const curDups = computeRnDupSet();
+        if (curDups.size > 0) {
+          toast(`存在重复报到号：${[...curDups].join('、')}`, 'warn');
+          return;
+        }
+        if (!curDirty.length) return;
+        const target = e && e.currentTarget;
+        if (target) target.disabled = true;
+        rnConflictNo = '';
+        try {
+          const r = await api('/api/students/report-no/batch', {
+            mode: 'manual',
+            items: curDirty,
+          });
+          toast(`已保存 ${r.updated} 条报到号修改`, 'ok');
+          rnEdits.clear();
+          loadReportNoClass(true);
+        } catch (err) {
+          if (err && (err.code === 'DUPLICATE_REPORT_NO' || err.status === 409)) {
+            const mDup = String(err.message || '').match(/报到号重复[：:]\s*([^\s（(]+)/);
+            rnConflictNo = mDup ? mDup[1] : '';
+            renderReportNoPanel();
+          }
+          toast((err && err.message) || '保存失败', 'err');
+        } finally {
+          if (target) target.disabled = false;
+        }
+      },
+    });
+
+    const syncSaveBtnLive = () => {
+      let dirtyCnt = 0;
+      for (const s of rnStudents) {
+        if (!rnEdits.has(s.id)) continue;
+        if (String(rnEdits.get(s.id) || '').trim() !== String(s.report_no || '').trim()) dirtyCnt += 1;
+      }
+      const nextDups = computeRnDupSet();
+      saveManualBtn.disabled = dirtyCnt === 0 || nextDups.size > 0;
+      const span = saveManualBtn.querySelector('span');
+      const nextText = dirtyCnt ? `保存手动修改（${dirtyCnt}）` : '保存手动修改';
+      if (span) span.textContent = nextText;
+      else saveManualBtn.textContent = nextText;
+    };
+
+    const topControls = el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:10px' },
+      el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' },
+        el('strong', {}, '报到号编排'),
+        cpSelRn,
+        clSelRn,
+        btn('刷新', { size: 'sm', variant: 'outline', iconName: 'refresh', onClick: () => loadReportNoClass(false) }),
+        btn('班级编号设置', { size: 'sm', variant: 'ghost', iconName: 'settings', onClick: () => navigate('#class-hub', { tab: 'classes' }) })
+      ),
+      canEdit && rnClass ? el('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+        btn('自动补齐空报到号', {
+          size: 'sm', variant: 'outline', iconName: 'sparkles',
+          disabled: emptyN === 0,
+          onClick: async (e) => {
+            const r = await runAction(e && e.currentTarget, () => api('/api/students/report-no/batch', {
+              mode: 'fill_empty',
+              class_name: rnClass,
+              ...(rnCampus ? { campus: rnCampus } : {}),
+            }), {
+              okMsg: (res) => `已补齐 ${res.updated} 人报到号（已有跳过 ${res.skipped_existing || 0} 人）`,
+            });
+            if (r === undefined) return;
+            rnEdits.clear();
+            rnConflictNo = '';
+            loadReportNoClass(true);
+          },
+        }),
+        btn('按报名顺序重排全班报到号', {
+          size: 'sm', variant: 'outline', iconName: 'refresh',
+          disabled: totalN === 0,
+          onClick: async (e) => {
+            const target = e && e.currentTarget;
+            const ok = await askConfirm(
+              `重排「${rnClass}」全班报到号？`,
+              `将按报名时间顺位重新覆盖该班全部 ${totalN} 名在读学员的报到号（规则：${classCode ? `前缀「${classCode}」+` : '无前缀 '}3位序号+姓氏，如 ${previewNo}）。已有报到号将被覆写，确认继续？`,
+              { danger: true, ok: '确认整班重排' }
+            );
+            if (!ok) return;
+            const r = await runAction(target, () => api('/api/students/report-no/batch', {
+              mode: 'resequence',
+              class_name: rnClass,
+            }), {
+              okMsg: (res) => `已按报名顺序重排 ${res.updated} 名学员报到号`,
+            });
+            if (r === undefined) return;
+            rnEdits.clear();
+            rnConflictNo = '';
+            loadReportNoClass(true);
+          },
+        }),
+        dirtyItems.length ? btn('还原修改', {
+          size: 'sm', variant: 'ghost',
+          onClick: () => { rnEdits.clear(); rnConflictNo = ''; renderReportNoPanel(); },
+        }) : null,
+        saveManualBtn
+      ) : null
+    );
+
+    const metaStrip = rnClass ? el('div', { class: 'stu-assign-bar', style: 'margin-bottom:0' },
+      el('span', {}, '班级编号：', el('strong', { class: 'num' }, classCode || '未设置')),
+      el('span', { class: 'muted-sm' }, `规则预览：${previewNo}`),
+      pill(`在读 ${totalN} 人`, 'neutral'),
+      pill(`已编 ${assignedN} 人`, 'ok'),
+      pill(`空号 ${emptyN} 人`, emptyN > 0 ? 'warn' : 'neutral'),
+      dupSet.size > 0 ? pill(`班内重号预警：${[...dupSet].join('、')}`, 'danger') : null,
+      rnConflictNo ? pill(`跨班冲突：${rnConflictNo}`, 'danger') : null
+    ) : null;
+
+    let bodyNode;
+    if (!filteredCls.length) {
+      bodyNode = emptyState('users', '暂无可编排报到号的班级', '请先前往「班级管理」创建班级并配置班级编号，再为在读学员编排报到号');
+    } else if (!rnStudents.length) {
+      bodyNode = emptyState('users', `「${rnClass}」暂无在读学员`, '可先在「分配班级」视图将学员划入本班');
+    } else {
+      const tbl = el('table', { class: 'tbl' },
+        el('thead', {}, el('tr', {},
+          el('th', { style: 'width:54px' }, '顺位'),
+          el('th', {}, '姓名'),
+          el('th', {}, '性别'),
+          el('th', {}, '报名时间'),
+          el('th', {}, '状态'),
+          el('th', {}, '当前已存报到号'),
+          el('th', {}, '报到号编辑')
+        )),
+        el('tbody', {}, rnStudents.map((s, idx) => {
+          const orig = String(s.report_no || '').trim();
+          const cur = rnEdits.has(s.id) ? String(rnEdits.get(s.id)) : orig;
+          const trimmed = cur.trim();
+          const isDirty = trimmed !== orig;
+          const isDup = Boolean(trimmed && dupSet.has(trimmed));
+          const isErr = Boolean(trimmed && rnConflictNo && trimmed === rnConflictNo);
+          const clsList = ['report-no-input'];
+          if (isErr) clsList.push('is-err');
+          else if (isDup) clsList.push('is-dup');
+          else if (isDirty) clsList.push('is-dirty');
+
+          const inp = el('input', {
+            type: 'text',
+            class: clsList.join(' '),
+            value: cur,
+            maxlength: 40,
+            disabled: !canEdit,
+            placeholder: `${classCode}${String(idx + 1).padStart(3, '0')}${Array.from(String(s.name || '').trim())[0] || ''}`,
+            'aria-label': `${s.name}报到号`,
+            oninput: () => {
+              rnEdits.set(s.id, inp.value);
+              if (rnConflictNo && inp.value.trim() !== rnConflictNo) rnConflictNo = '';
+              // 轻量局部刷新状态类与按钮，避免重建 DOM 丢焦点
+              const nextTrim = inp.value.trim();
+              const nextDupSet = computeRnDupSet();
+              const nowDup = Boolean(nextTrim && nextDupSet.has(nextTrim));
+              const nowDirty = nextTrim !== orig;
+              inp.className = ['report-no-input', nowDup ? 'is-dup' : (nowDirty ? 'is-dirty' : '')].filter(Boolean).join(' ');
+              syncSaveBtnLive();
+            },
+            onchange: () => { renderReportNoPanel(); },
+          });
+
+          return el('tr', {},
+            el('td', { class: 'num muted' }, String(idx + 1)),
+            el('td', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name)),
+            el('td', {}, s.sex || '—'),
+            el('td', { class: 'num muted nowrap' }, fmtDT(s.signup_at) || '—'),
+            el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
+            el('td', { class: 'num muted nowrap' }, orig || el('span', { class: 'muted' }, '未编')),
+            el('td', {},
+              el('div', { class: 'row', style: 'gap:6px;align-items:center' },
+                inp,
+                isErr ? el('span', { class: 'text-danger fs-xs' }, '跨班重号') : (isDup ? el('span', { class: 'text-danger fs-xs' }, '班内重号') : null)
+              )
+            )
+          );
+        }))
+      );
+      bodyNode = el('div', { class: 'table-wrap is-sticky' }, tbl);
+    }
+
+    reportNoPanel.replaceChildren(...[topControls, metaStrip, bodyNode].filter(Boolean));
+  }
+
+  async function loadReportNoClass(silent = false) {
+    const my = ++rnSeq;
+    const [cpItems, clItems] = await Promise.all([
+      getCampusItems(true).catch(() => cachedCampusItems),
+      getClassItems(true).catch(() => cachedClassItems),
+    ]);
+    if (my !== rnSeq) return;
+    cachedCampusItems = cpItems || [];
+    cachedClassItems = clItems || [];
+    const allCls = cachedClassItems.length
+      ? cachedClassItems
+      : cachedClasses.map(name => ({ name, campus_name: '', class_code: '' }));
+    const filteredCls = rnCampus ? allCls.filter(c => !c.campus_name || c.campus_name === rnCampus) : allCls;
+    if (!rnClass || !filteredCls.some(c => c.name === rnClass)) {
+      rnClass = filteredCls[0] ? filteredCls[0].name : '';
+    }
+    if (!rnClass) {
+      rnStudents = [];
+      renderReportNoPanel();
+      return;
+    }
+    if (!silent) reportNoPanel.replaceChildren(skeletonRows(5));
+    try {
+      const qs = new URLSearchParams({ class_name: rnClass, limit: '500', offset: '0' });
+      if (rnCampus) qs.set('campus', rnCampus);
+      const j = await api('/api/students?' + qs.toString(), undefined, 'GET', { silent });
+      if (my !== rnSeq) return;
+      cachedCampuses = j.campuses || cachedCampuses;
+      cachedClasses = j.classes || cachedClasses;
+      rnStudents = sortBySignupOrder((j.students || []).filter(s => s.status !== '已离校'));
+      renderReportNoPanel();
+    } catch (e) {
+      if (my !== rnSeq) return;
+      reportNoPanel.replaceChildren(el('div', { class: 'text-danger' }, e.message));
+    }
+  }
+
+  function renderViewTabs(pushUrl = false) {
+    const tabs = [
+      { key: 'all', label: '学员导入' },
+      { key: 'assign_campus', label: '分配校区' },
+      { key: 'assign_class', label: '分配班级' },
+      { key: 'report_no', label: '报到号管理' },
+    ];
+    viewTabsHost.replaceChildren(...tabs.map(t => el('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': activeView === t.key ? 'true' : 'false',
+      class: activeView === t.key ? 'is-active' : '',
+      onclick: async () => {
+        if (activeView === t.key) return;
+        activeView = t.key;
+        selected.clear();
+        if (activeView === 'assign_campus') {
+          initCampus = '';
+          campusSel.value = '__none__';
+          initCls = '';
+          clsSel.value = '';
+        } else if (activeView === 'assign_class') {
+          if (campusSel.value === '__none__') campusSel.value = '';
+          initCls = '';
+          clsSel.value = '__none__';
+        } else if (activeView === 'all') {
+          if (campusSel.value === '__none__') campusSel.value = '';
+          if (clsSel.value === '__none__') clsSel.value = '';
+        }
+        renderViewTabs(true);
+        if (activeView === 'report_no') {
+          await loadReportNoClass(false);
+        } else {
+          renderAssignBar();
+          await reload(true);
+        }
+      },
+    }, t.label)));
+
+    rosterPanel.hidden = activeView === 'report_no';
+    reportNoPanel.hidden = activeView !== 'report_no';
+
+    if (pushUrl) {
+      const next = new URLSearchParams(getHashParams());
+      if (activeView === 'all') next.delete('view');
+      else next.set('view', activeView);
+      next.delete('open_fields');
+      const qs = next.toString();
+      history.replaceState(null, '', qs ? `#students?${qs}` : '#students');
+    }
   }
 
   function openStu(id) {
@@ -1023,7 +1573,7 @@ export async function students(m) {
           el('td', {},
             el('div', {},
               el('button', { type: 'button', class: 'link-btn', onclick: () => openStu(s.id) }, s.name),
-              s.water_card_no ? el('span', { class: 'wc-badge is-issued num', style: 'margin-left:6px' }, `水卡 ${s.water_card_no}`) : null,
+              s.water_card_no ? el('span', { class: 'wc-badge is-issued num', style: 'margin-left:6px' }, `校园卡 ${s.water_card_no}`) : null,
               subMeta ? el('div', { class: 'muted fs-xs' }, subMeta) : null
             )
           ),
@@ -1037,11 +1587,12 @@ export async function students(m) {
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
         el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, canSeeFee ? '缴费 / 宿舍·座位' : '宿舍·座位'), el('span', {}, canSeeFee ? `${s.fee_ok ? '已齐' : `${s.req_paid || 0}/4`} · ${dormCellLabel(s)}` : dormCellLabel(s))),
         s.lodging || s.room_type ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '住宿 / 房型'), el('span', {}, [s.lodging, s.room_type].filter(Boolean).join(' · '))) : null,
-        s.water_card_no ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '水卡'), el('span', { class: 'wc-badge is-issued num' }, `水卡 ${s.water_card_no}`)) : null
+        s.water_card_no ? el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '校园卡'), el('span', { class: 'wc-badge is-issued num' }, `校园卡 ${s.water_card_no}`)) : null
       )
     )));
     listWrap.replaceChildren(el('div', { class: 'table-wrap dt-desktop is-sticky' }, tbl), cards);
     updateBulkBar();
+    renderAssignBar();
   }
 
   async function reload(resetPage = false, silent = false) {
@@ -1053,6 +1604,7 @@ export async function students(m) {
     const cpParam = initCampus || campusSel.value;
     const clParam = initCls || clsSel.value;
     setHashParams({
+      view: activeView === 'all' ? '' : activeView,
       status: statusFilter, q: qInput.value.trim(), sex: sexSel.value,
       campus: cpParam, class_name: clParam, dorm: dormSel.value, fee: feeSel.value,
       sort: sortSel.value === 'id_desc' ? '' : sortSel.value, offset: offset || '',
@@ -1088,13 +1640,19 @@ export async function students(m) {
   }
 
   qInput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
-  [sexSel, campusSel, clsSel, dormSel, feeSel, sortSel].forEach(s => s.addEventListener('change', () => { renderPills(); reload(true); }));
+  assignSchoolInp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
+  assignMajorInp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
+  [sexSel, campusSel, clsSel, dormSel, feeSel, sortSel].forEach(s => s.addEventListener('change', () => { renderPills(); renderAssignBar(); reload(true); }));
 
   const unsub = onDataChange(['students', 'fees', 'dorms', 'leaves', 'settings'], async (ev) => {
     if (ev && ev.kind === 'settings') {
       await loadStudentFields(true);
       renderColPicker();
       renderCurrent();
+      return;
+    }
+    if (activeView === 'report_no') {
+      if (rnEdits.size === 0) loadReportNoClass(true);
       return;
     }
     reload(false, true);
@@ -1107,10 +1665,9 @@ export async function students(m) {
   };
 
   const right = [
+    has('student.import') ? btn('学员导入', { variant: 'primary', iconName: 'upload', onClick: () => navigate('#import') }) : null,
+    canCreate ? btn('新建学员', { variant: 'outline', iconName: 'user-plus', onClick: openAddStudent }) : null,
     canCfgFields ? btn('字段设置', { variant: 'outline', iconName: 'sliders', onClick: openFieldSettingsDialog }) : null,
-    btn('校区与班级', { variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }),
-    canCreate ? btn('新增学生', { iconName: 'user-plus', onClick: openAddStudent }) : null,
-    has('student.import') ? btn('批量导入', { variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }) : null,
     canExport ? btn('导出报到离校总表 (.xlsx)', {
       variant: 'outline', iconName: 'file-spreadsheet',
       onClick: () => downloadFile('/api/export/camp-roster?' + buildQs({ format: 'xlsx' }).toString(), '集训营报到及离校总表.xlsx').catch(e => toast(e.message, 'err')),
@@ -1122,31 +1679,48 @@ export async function students(m) {
   ].filter(Boolean);
 
   renderPills();
-  m.append(
-    pageHeader('学生管理', '点击任意行滑出 360° 档案抽屉；支持自定义「字段设置」、齿轮「列显示」开关与「批量分校区 / 分班级」', right),
-    el('section', { class: 'panel' },
-      qpHost,
-      el('div', { class: 'filter-bar' },
-        qInput, sexSel, campusSel, clsSel, dormSel, canSeeFee ? feeSel : null, sortSel,
-        canEdit ? btn('分配校区/班级', {
-          variant: 'outline', size: 'sm', iconName: 'building-2',
-          onClick: () => {
-            if (selected.size > 0) openBatchAssign('both');
-            else toast('可勾选学生后直接分配，或前往工作台集中分班', 'info', { actionLabel: '去分班工作台', onAction: () => navigate('#classes', { tab: 'assign' }), duration: 4200 });
-          },
-        }) : null,
-        btn('重置', { variant: 'ghost', size: 'sm', className: 'btn-reset', onClick: () => { qInput.value = ''; statusFilter = ''; sexSel.value = ''; campusSel.value = ''; clsSel.value = ''; dormSel.value = ''; feeSel.value = ''; sortSel.value = 'id_desc'; renderPills(); reload(true); } }),
-        colPickerWrap,
-        densityButton(),
-        countMeta
-      ),
-      listWrap,
-      pager,
-      bulkBar
-    )
+  rosterPanel.append(
+    assignBarHost,
+    qpHost,
+    el('div', { class: 'filter-bar' },
+      qInput, sexSel, campusSel, clsSel, dormSel, canSeeFee ? feeSel : null, sortSel,
+      canEdit ? btn('批量分校区/班', {
+        variant: 'outline', size: 'sm', iconName: 'building-2',
+        onClick: () => {
+          if (selected.size > 0) openBatchAssign('both');
+          else toast('请先勾选学员，或切换上方「分配校区 / 分配班级」视图集中划拨', 'info', { duration: 3600 });
+        },
+      }) : null,
+      btn('重置', { variant: 'ghost', size: 'sm', className: 'btn-reset', onClick: () => { qInput.value = ''; assignSchoolInp.value = ''; assignMajorInp.value = ''; statusFilter = ''; sexSel.value = ''; campusSel.value = ''; clsSel.value = ''; dormSel.value = ''; feeSel.value = ''; sortSel.value = 'id_desc'; renderPills(); renderAssignBar(); reload(true); } }),
+      colPickerWrap,
+      densityButton(),
+      countMeta
+    ),
+    listWrap,
+    pager,
+    bulkBar
   );
-  await loadStudentFields(true);
+
+  m.append(
+    pageHeader('学员管理', '四步工作流：学员导入建档 → 分配校区 → 分配班级 → 报到号编排；点击任意行滑出 360° 档案抽屉', right),
+    viewTabsHost,
+    rosterPanel,
+    reportNoPanel
+  );
+
+  await Promise.all([
+    loadStudentFields(true),
+    getCampusItems().then(x => { cachedCampusItems = x || []; }).catch(() => {}),
+    getClassItems().then(x => { cachedClassItems = x || []; }).catch(() => {}),
+  ]);
   renderColPicker();
-  await reload(false);
+  renderViewTabs(false);
+  if (activeView === 'report_no') {
+    await loadReportNoClass(false);
+  } else {
+    renderAssignBar();
+    await reload(false);
+  }
   if (openSid) openStu(openSid);
+  if (openFieldsParam && canCfgFields) openFieldSettingsDialog();
 }

@@ -45,9 +45,9 @@ function todoCard(label, count, tone, icoName, hint, onClick) {
 export async function dash(m) {
   const headSub = el('p', {}, `今日 ${todaySh()}（北京时间）· 实时待办随多端同步更新`);
   const topActions = [];
-  if (has('student.edit')) topActions.push(btn('刷卡报到', { iconName: 'scan-line', onClick: () => navigate('#checkin') }));
+  if (has('student.edit')) topActions.push(btn('学员报到', { iconName: 'scan-line', onClick: () => navigate('#checkin', { station: 'register' }) }));
   if (has('att.view')) topActions.push(btn('全屏打卡', { variant: 'outline', iconName: 'maximize-2', onClick: () => navigate('#attendance', { kiosk: '1' }) }));
-  if (has('dorm.assign')) topActions.push(btn('房态图', { variant: 'outline', iconName: 'grid', onClick: () => navigate('#dorm', { view: 'grid' }) }));
+  if (has('dorm.assign')) topActions.push(btn('宿舍管理', { variant: 'outline', iconName: 'grid', onClick: () => navigate('#campus-hub', { tab: 'dorm', view: 'grid' }) }));
 
   const header = el('header', { class: 'page-head' },
     el('div', {}, el('h1', {}, '工作台概览'), headSub),
@@ -84,31 +84,34 @@ export async function dash(m) {
     // 1. 角色感知待办行动条
     const todos = [];
     if (has('admin.users') && q.pendingUsers !== undefined) {
-      todos.push(todoCard('待激活员工', q.pendingUsers, 'danger', 'user-cog', '前往分配岗位', () => navigate('#users', { status: 'pending' })));
+      todos.push(todoCard('待激活员工', q.pendingUsers, 'danger', 'user-cog', '前往分配岗位', () => navigate('#admin', { tab: 'users', status: 'pending' })));
     }
     if (has(['student.view', 'fee.record']) && q.unpaidCheckin !== undefined) {
-      todos.push(todoCard('报到中待缴费', q.unpaidCheckin, 'warn', 'wallet', '去报到工作台', () => navigate('#checkin', { queue: 'unpaid' })));
+      todos.push(todoCard('报到中待缴费', q.unpaidCheckin, 'warn', 'wallet', '前往财务收费专区', () => navigate('#fees', { tab: 'tuition', filter: 'arrears' })));
     }
     if (has('dorm.assign') && q.readyForDorm !== undefined) {
-      todos.push(todoCard('已缴齐待分宿', q.readyForDorm, 'info', 'bed-double', '打开房态图分配', () => navigate('#dorm', { view: 'grid' })));
+      todos.push(todoCard('已缴齐待分宿', q.readyForDorm, 'info', 'bed-double', '前往到校分配宿舍', () => navigate('#checkin', { station: 'dorm' })));
     }
     if (has('att.view') && d.attendance) {
-      todos.push(todoCard('今日未打卡', d.attendance.missingTotal, 'warn', 'fingerprint', '查看缺勤与补卡', () => navigate('#attendance', { state: '缺勤' })));
+      todos.push(todoCard('今日未打卡', d.attendance.missingTotal, 'warn', 'fingerprint', '查看缺勤与补卡', () => navigate('#class-hub', { tab: 'attendance', state: '缺勤' })));
     }
     if (has(['leave.record', 'leave.close']) && q.overdueLeaves !== undefined) {
       todos.push(todoCard('超期未销假', q.overdueLeaves, 'danger', 'alert-triangle', '联系学生并销假', () => navigate('#attendance', { tab: 'leaves', overdue: '1' })));
     }
     if (has('depart.process') && q.departing !== undefined) {
-      todos.push(todoCard('离校办理中', q.departing, 'warn', 'door-open', '收物资并退押金', () => navigate('#ops', { tab: 'departure' })));
+      todos.push(todoCard('离校办理中', q.departing, 'warn', 'door-open', '物资交回与离校检查', () => navigate('#departure', { step: 'supplies' })));
+    }
+    if (has('deposit.refund') && q.departing !== undefined) {
+      todos.push(todoCard('待离校退费', q.departing, 'info', 'receipt', '前往财务离校退费', () => navigate('#fees', { tab: 'refund' })));
     }
     if (has(['repair.report', 'repair.handle']) && q.openRepairs !== undefined) {
-      todos.push(todoCard('待处理维修', q.openRepairs, 'warn', 'wrench', '查看并跟进维修', () => navigate('#ops', { tab: 'repairs' })));
+      todos.push(todoCard('待处理维修', q.openRepairs, 'warn', 'wrench', '查看并跟进维修', () => navigate('#campus-ops', { tab: 'repairs' })));
     }
     if (has(['patrol.assign', 'patrol.record']) && q.pendingPatrols !== undefined) {
-      todos.push(todoCard('待完成巡查', q.pendingPatrols, 'info', 'clipboard-list', '前往巡查打卡', () => navigate('#ops', { tab: 'patrols' })));
+      todos.push(todoCard('待完成巡查', q.pendingPatrols, 'info', 'clipboard-list', '前往校园巡查', () => navigate('#campus-ops', { tab: 'patrols' })));
     }
     if (has(['issue.report', 'issue.handle']) && q.openIssues !== undefined) {
-      todos.push(todoCard('待处理问题', q.openIssues, 'danger', 'alert-triangle', '查看并结案问题', () => navigate('#ops', { tab: 'issues' })));
+      todos.push(todoCard('待处理问题', q.openIssues, 'danger', 'alert-triangle', '查看并结案问题', () => navigate('#campus-ops', { tab: 'issues' })));
     }
     if (todos.length) {
       blocks.push(el('section', { class: 'todo-grid', 'aria-label': '待办队列' }, ...todos));
@@ -116,20 +119,23 @@ export async function dash(m) {
 
     // 2. 常用快捷入口条
     const shortcuts = [];
-    if (has('student.view')) shortcuts.push(btn('校区与班级', { size: 'sm', variant: 'outline', iconName: 'building-2', onClick: () => navigate('#classes') }));
-    if (has('fee.record')) shortcuts.push(btn('缴费登记', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: () => navigate('#fees') }));
-    if (has('report.view')) shortcuts.push(btn('收银对账', { size: 'sm', variant: 'outline', iconName: 'receipt', onClick: () => navigate('#reports', { tab: 'reconcile' }) }));
-    if (has('student.import')) shortcuts.push(btn('批量导入学生', { size: 'sm', variant: 'outline', iconName: 'file-spreadsheet', onClick: () => navigate('#import') }));
-    if (has('supply.record')) shortcuts.push(btn('物资发放', { size: 'sm', variant: 'outline', iconName: 'package', onClick: () => navigate('#supplies') }));
-    if (has('book.give')) shortcuts.push(btn('教材发放', { size: 'sm', variant: 'outline', iconName: 'book-open', onClick: () => navigate('#books') }));
+    if (has('student.view')) shortcuts.push(btn('校区管理', { size: 'sm', variant: 'outline', iconName: 'building-2', onClick: () => navigate('#campus-hub', { tab: 'campuses' }) }));
+    if (has('student.view')) shortcuts.push(btn('班级管理', { size: 'sm', variant: 'outline', iconName: 'users', onClick: () => navigate('#class-hub', { tab: 'classes' }) }));
+    if (has('fee.record')) shortcuts.push(btn('学员缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: () => navigate('#fees', { tab: 'tuition' }) }));
+    if (has('deposit.refund')) shortcuts.push(btn('离校退费', { size: 'sm', variant: 'outline', iconName: 'receipt', onClick: () => navigate('#fees', { tab: 'refund' }) }));
+    if (has('report.view')) shortcuts.push(btn('收银对账', { size: 'sm', variant: 'outline', iconName: 'file-spreadsheet', onClick: () => navigate('#reports', { tab: 'reconcile' }) }));
+    if (has('student.import')) shortcuts.push(btn('学员导入', { size: 'sm', variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }));
+    if (has('student.edit')) shortcuts.push(btn('报到号管理', { size: 'sm', variant: 'outline', iconName: 'tag', onClick: () => navigate('#students', { view: 'report_no' }) }));
+    if (has('supply.record')) shortcuts.push(btn('物资管理', { size: 'sm', variant: 'outline', iconName: 'package', onClick: () => navigate('#campus-hub', { tab: 'supplies' }) }));
+    if (has('book.give')) shortcuts.push(btn('教材管理', { size: 'sm', variant: 'outline', iconName: 'book-open', onClick: () => navigate('#campus-hub', { tab: 'books' }) }));
     if (has('score.import')) shortcuts.push(btn('成绩导入', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#scores') }));
     if (has(['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle'])) {
-      shortcuts.push(btn('维修/巡查/问题', { size: 'sm', variant: 'outline', iconName: 'wrench', onClick: () => navigate('#ops', { tab: 'repairs' }) }));
+      shortcuts.push(btn('校园管理', { size: 'sm', variant: 'outline', iconName: 'wrench', onClick: () => navigate('#campus-ops', { tab: 'repairs' }) }));
     }
     if (has('att.report')) {
       shortcuts.push(btn('考勤上报', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#attendance', { tab: 'report' }) }));
     }
-    if (state.me && state.me.system) shortcuts.push(btn('系统设置与备份', { size: 'sm', variant: 'outline', iconName: 'settings', onClick: () => navigate('#settings') }));
+    if (state.me && state.me.system) shortcuts.push(btn('系统与备份', { size: 'sm', variant: 'outline', iconName: 'settings', onClick: () => navigate('#admin', { tab: 'settings' }) }));
     if (shortcuts.length) {
       blocks.push(el('div', { class: 'row gap-2' }, ...shortcuts));
     }
@@ -201,7 +207,7 @@ export async function dash(m) {
       midRow.push(el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
           el('div', {}, el('h2', { class: 'panel-title' }, '人数分布'), el('p', { class: 'panel-sub' }, '当前可见数据范围内的全部学生')),
-          has('student.view') ? btn('全部学生', { size: 'sm', variant: 'outline', onClick: () => navigate('#students') }) : null
+          has('student.view') ? btn('全部学员', { size: 'sm', variant: 'outline', onClick: () => navigate('#students', { view: 'all' }) }) : null
         ),
         svgDonut([
           { label: '在训', value: cnt('在训'), color: 'var(--primary)' },
@@ -249,7 +255,7 @@ export async function dash(m) {
       botRow.push(el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
           el('div', {}, el('h2', { class: 'panel-title' }, '宿舍床位'), el('p', { class: 'panel-sub num' }, `共 ${dm.rooms} 间 · 已住 ${dm.used}/${dm.total}`)),
-          has('dorm.assign') ? btn('打开房态图', { size: 'sm', variant: 'outline', onClick: () => navigate('#dorm', { view: 'grid' }) }) : null
+          has('dorm.assign') ? btn('打开宿舍管理', { size: 'sm', variant: 'outline', onClick: () => navigate('#campus-hub', { tab: 'dorm', view: 'grid' }) }) : null
         ),
         el('div', { class: 'ring-wrap' },
           svgRing(occPct, occPct + '%', '入住率'),
@@ -296,7 +302,7 @@ export async function dash(m) {
 
     if (!blocks.length) {
       blocks.push(el('section', { class: 'panel' },
-        emptyState('layout-dashboard', '欢迎使用乐恩报到管理系统', '当前账号暂无统计模块权限，请从左侧菜单进入你负责的业务页面，或联系校长补充权限。')
+        emptyState('layout-dashboard', '欢迎使用乐恩教育教务与校园办公系统', '当前账号暂无统计模块权限，请从左侧菜单进入你负责的业务页面，或联系管理员补充权限。')
       ));
     }
 

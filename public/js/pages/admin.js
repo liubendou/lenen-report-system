@@ -1,14 +1,15 @@
 // 系统管理：员工管理（待激活置顶/改名/导入预览）、岗位权限（5 套预设模板/高危标注/班级勾选）、审计日志
 import {
   api, state, has, fmtDT, downloadFile, readFileB64, getClasses, getHashParams, onDataChange,
-  formatScopeSummary,
+  formatScopeSummary, navigate,
 } from '../api.js';
 import {
-  el, btn, pill, pageHeader, askConfirm, showSecretDialog, openDialog,
-  toast, fillSelect, matchKw, formatAuditDetail, runAction, truncatedNotice,
+  el, btn, pill, pageHeader, emptyState, askConfirm, showSecretDialog, openDialog,
+  toast, fillSelect, matchKw, formatAuditDetail, runAction, truncatedNotice, segControl,
 } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { autoList, pageEnter } from '../fx.js';
+import { settings } from './settings.js';
 
 function colLetter(i) {
   let n = i;
@@ -28,22 +29,22 @@ const DANGER_PERMS = new Set([
 const ROLE_PRESETS = [
   {
     name: '前台接待',
-    desc: '查学员、到校报到、看教室座位、办水卡、发报到短信、看考勤与代请假（不含新建学员）',
+    desc: '查学员、到校报到、看教室座位、办校园卡、发报到短信、看考勤与代请假（不含新建学员）',
     perms: ['student.view', 'student.edit', 'classroom.view', 'watercard.issue', 'sms.send', 'att.view', 'leave.record'],
   },
   {
     name: '教务建档员',
-    desc: '新建/编辑/批量导入学员档案、管理教室座位、借还办公物资、办水卡、发报到短信与查看报表',
+    desc: '新建/编辑/批量导入学员档案、管理教室座位、借还办公物资、办校园卡、发报到短信与查看报表',
     perms: ['student.view', 'student.create', 'student.edit', 'student.import', 'classroom.view', 'classroom.manage', 'classroom.assign', 'office.loan', 'watercard.issue', 'sms.send', 'report.view'],
   },
   {
     name: '财务出纳',
-    desc: '登记与修改缴费、退押金、看报表与对账导出',
+    desc: '登记与修改缴费、离校退押金/退费、看报表与对账导出',
     perms: ['student.view', 'fee.record', 'fee.edit', 'deposit.refund', 'report.view', 'report.export'],
   },
   {
     name: '宿管后勤',
-    desc: '查看/管理宿舍与分宿、发物资发书、办公借还与水卡库管理、维修巡查问题上报、离校核验与报表',
+    desc: '查看/管理宿舍与分宿、发物资发书、办公借还与校园卡库管理、维修巡查问题上报、离校核验与报表',
     perms: ['student.view', 'dorm.view', 'dorm.manage', 'dorm.assign', 'supply.record', 'book.give', 'office.manage', 'office.loan', 'watercard.manage', 'watercard.issue', 'repair.report', 'patrol.record', 'issue.report', 'depart.process', 'report.view'],
   },
   {
@@ -88,8 +89,8 @@ const ROLE_PRESETS = [
     perms: ['student.view', 'supply.record'],
   },
   {
-    name: '水卡办理专岗',
-    desc: '专岗极速工位：仅负责水卡读卡绑定、挂失补卡与退卡',
+    name: '校园卡专员',
+    desc: '专岗极速工位：仅负责校园卡读卡绑定、挂失补卡与退卡',
     perms: ['student.view', 'watercard.issue'],
   },
   {
@@ -1053,3 +1054,98 @@ export async function audit(m) {
   );
   await reload();
 }
+
+export async function adminHub(m) {
+  const isSys = !!(state.me && state.me.system);
+  const tabDefs = [
+    { key: 'users', label: '人员管理', iconName: 'users', ok: has('admin.users') },
+    { key: 'positions', label: '角色权限', iconName: 'shield-check', ok: has('admin.positions') },
+    { key: 'audit', label: '审计日志', iconName: 'scroll-text', ok: has('audit.view') },
+    { key: 'settings', label: '系统与备份', iconName: 'settings', ok: isSys },
+  ].filter(t => t.ok);
+
+  if (!tabDefs.length) {
+    m.append(emptyState('shield-alert', '无系统管理访问权限', '请联系校长分配员工管理、角色权限或审计日志权限'));
+    return;
+  }
+
+  const reqTab = getHashParams().get('tab') || '';
+  let activeTab = tabDefs.some(t => t.key === reqTab) ? reqTab : tabDefs[0].key;
+  let activeCleanup = null;
+  let mountSeq = 0;
+  let hubCancelled = false;
+
+  const tabHost = el('div');
+
+  const cleanupSub = () => {
+    if (typeof activeCleanup === 'function') {
+      try { activeCleanup(); } catch {}
+      activeCleanup = null;
+    }
+  };
+  const hubCleanup = () => {
+    hubCancelled = true;
+    mountSeq++;
+    cleanupSub();
+  };
+
+  async function mountTab(tabKey) {
+    const my = ++mountSeq;
+    cleanupSub();
+    state.cleanup = hubCleanup;
+    tabHost.replaceChildren();
+    const qs = getHashParams();
+    qs.set('tab', tabKey);
+    const next = `#admin?${qs.toString()}`;
+    if (location.hash !== next) history.replaceState(null, '', next);
+
+    try {
+      if (tabKey === 'users') await users(tabHost);
+      else if (tabKey === 'positions') await positions(tabHost);
+      else if (tabKey === 'audit') await audit(tabHost);
+      else if (tabKey === 'settings') await settings(tabHost);
+    } catch (e) {
+      toast((e && e.message) || '加载系统管理页签失败', 'err');
+    }
+
+    if (hubCancelled || my !== mountSeq || !tabHost.isConnected) return;
+    if (typeof state.cleanup === 'function' && state.cleanup !== hubCleanup) {
+      activeCleanup = state.cleanup;
+    }
+    state.cleanup = hubCleanup;
+  }
+
+  const tabSeg = segControl(
+    tabDefs.map(t => ({ value: t.key, label: t.label, iconName: t.iconName })),
+    activeTab,
+    (v) => {
+      if (v === activeTab) return;
+      activeTab = v;
+      mountTab(v);
+    }
+  );
+
+  const quickLinks = [
+    has('student.edit') ? btn('自定义学员字段', {
+      size: 'sm', variant: 'outline', iconName: 'sliders',
+      onClick: () => navigate('#students', { view: 'all', open_fields: '1' }),
+    }) : null,
+    has('report.view') ? btn('数据报表', {
+      size: 'sm', variant: 'outline', iconName: 'bar-chart-3',
+      onClick: () => navigate('#reports'),
+    }) : null,
+  ].filter(Boolean);
+
+  m.append(
+    el('div', { class: 'inv-hub-bar' },
+      el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
+        tabSeg,
+        quickLinks.length ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' }, ...quickLinks) : null
+      )
+    ),
+    tabHost
+  );
+  await mountTab(activeTab);
+}
+
+export { adminHub as admin };

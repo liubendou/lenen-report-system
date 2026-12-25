@@ -64,6 +64,7 @@ export async function classrooms(m) {
   const canViewStu = has('student.view');
 
   let activeCampus = hp.get('campus') || ''; // '' | '__none__' | campusName
+  const targetClass = hp.get('class_name') || '';
   let activeCid = Number(hp.get('cid') || 0) || 0;
   let initialSid = Number(hp.get('sid') || 0) || 0;
   let viewMode = (hp.get('mode') === 'edit' && canManage) ? 'edit' : 'seat'; // seat | edit
@@ -100,6 +101,7 @@ export async function classrooms(m) {
   let zonesDirty = false;
 
   const campusBarHost = el('div');
+  const targetClassHost = el('div');
   const stripHost = el('div');
   const stageHost = el('div', { class: 'stack' });
 
@@ -266,7 +268,7 @@ export async function classrooms(m) {
   }
 
   /* ---- 教室新建 / 编辑弹窗 ---- */
-  async function openClassroomModal(existing = null) {
+  async function openClassroomModal(existing = null, defaults = {}) {
     if (!campusItems.length || !classItems.length) {
       const [cps, cls] = await Promise.all([
         getCampusItems().catch(() => campusItems),
@@ -277,9 +279,12 @@ export async function classrooms(m) {
     }
     const campusNames = campusItems.map(c => c.name).filter(Boolean);
     if (existing && existing.campus && !campusNames.includes(existing.campus)) campusNames.push(existing.campus);
+    if (!existing && defaults.defaultCampus && !campusNames.includes(defaults.defaultCampus)) campusNames.push(defaults.defaultCampus);
     const defaultCampus = existing
       ? String(existing.campus || '')
-      : (activeCampus === '__none__' ? '' : (activeCampus || campusNames[0] || ''));
+      : (defaults.defaultCampus !== undefined
+        ? String(defaults.defaultCampus || '')
+        : (activeCampus === '__none__' ? '' : (activeCampus || campusNames[0] || '')));
 
     const cpSel = el('select', { class: 'select', disabled: !!(existing && Number(existing.used_seats) > 0) },
       ...campusNames.map(nm => el('option', { value: nm, selected: nm === defaultCampus }, nm)),
@@ -309,7 +314,7 @@ export async function classrooms(m) {
       clsSel.replaceChildren(...opts);
       clsSel.value = selectedId ? String(selectedId) : '';
     };
-    syncClassOpts(existing && existing.class_id ? existing.class_id : '');
+    syncClassOpts(existing && existing.class_id ? existing.class_id : (defaults.defaultClassId || ''));
     cpSel.addEventListener('change', () => syncClassOpts(''));
 
     const noteInp = el('input', { class: 'input', maxlength: 120, value: existing ? (existing.note || '') : '', placeholder: '可选备注（如 配投影仪与空调）' });
@@ -1618,6 +1623,65 @@ export async function classrooms(m) {
     }
   }
 
+  function renderTargetClassBar() {
+    if (!targetClass) {
+      targetClassHost.replaceChildren();
+      return;
+    }
+    const bound = roomList.find(r => String(r.class_name || '') === targetClass);
+    const clsObj = classItems.find(c => String(c.name || '') === targetClass);
+    if (bound) {
+      targetClassHost.replaceChildren(el('div', { class: 'notice', 'data-tone': 'info' },
+        el('span', {}, `🪑 当前指排班级：`, el('strong', {}, targetClass), `（已绑定教室：${bound.name}）`)
+      ));
+      return;
+    }
+    const freeRooms = roomList.filter(r => !r.class_id);
+    const bindNodes = [];
+    if (canManage && clsObj) {
+      if (freeRooms.length) {
+        const freeSel = el('select', { class: 'select select-sm', 'aria-label': '选择已有空闲教室绑定本班' },
+          ...freeRooms.map(r => el('option', { value: String(r.id) }, `${r.name}${r.campus ? `（${r.campus}）` : ''} · ${r.rows}×${r.cols}`))
+        );
+        bindNodes.push(
+          freeSel,
+          btn('一键绑定到本班', {
+            size: 'sm', variant: 'primary', iconName: 'check',
+            onClick: async (e) => {
+              const chosen = freeRooms.find(r => String(r.id) === freeSel.value);
+              if (!chosen) return;
+              const ret = await runAction(e && e.currentTarget, () => api('/api/classrooms/save', {
+                id: chosen.id,
+                campus: chosen.campus || '',
+                name: chosen.name,
+                location: chosen.location || '',
+                rows: chosen.rows,
+                cols: chosen.cols,
+                manager_id: chosen.manager_id || null,
+                class_id: clsObj.id,
+                note: chosen.note || '',
+              }), { okMsg: `已将「${chosen.name}」绑定到「${targetClass}」` });
+              if (ret === undefined) return;
+              activeCid = chosen.id;
+              await loadList(true);
+            },
+          })
+        );
+      }
+      bindNodes.push(btn('+ 为本班新建专属教室', {
+        size: 'sm', variant: 'outline', iconName: 'plus',
+        onClick: () => openClassroomModal(null, {
+          defaultCampus: clsObj.campus_name || clsObj.campus || (activeCampus === '__none__' ? '' : activeCampus),
+          defaultClassId: clsObj.id,
+        }),
+      }));
+    }
+    targetClassHost.replaceChildren(el('div', { class: 'notice', 'data-tone': 'warn' },
+      el('span', {}, `🪑 当前指排班级：`, el('strong', {}, targetClass), '（该班尚未绑定专属教室）'),
+      bindNodes.length ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' }, ...bindNodes) : null
+    ));
+  }
+
   async function loadList(silent = false) {
     const my = ++listSeq;
     try {
@@ -1632,10 +1696,16 @@ export async function classrooms(m) {
       classItems = cls || [];
       teachers = j.teachers || [];
       roomList = j.classrooms || [];
+      if (targetClass && !activeCid) {
+        const hit = roomList.find(r => String(r.class_name || '') === targetClass);
+        if (hit) activeCid = hit.id;
+      }
       if (!activeCid || !roomList.some(r => Number(r.id) === Number(activeCid))) {
-        activeCid = roomList[0] ? roomList[0].id : 0;
+        const hit = targetClass ? roomList.find(r => String(r.class_name || '') === targetClass) : null;
+        activeCid = hit ? hit.id : (roomList[0] ? roomList[0].id : 0);
       }
       renderCampusBar();
+      renderTargetClassBar();
       renderStrip();
       await loadLayout(silent);
     } catch (e) {
@@ -1681,7 +1751,7 @@ export async function classrooms(m) {
       canManage ? btn('新建教室', { iconName: 'plus', onClick: () => openClassroomModal(null) }) : null,
       btn('刷新', { variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) }),
     ].filter(Boolean)),
-    el('div', { class: 'stack' }, campusBarHost, stripHost, stageHost)
+    el('div', { class: 'stack' }, campusBarHost, targetClassHost, stripHost, stageHost)
   );
   await loadList(false);
 }
