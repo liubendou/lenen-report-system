@@ -1,5 +1,6 @@
 // 本地二代身份证读卡助手客户端（连接 http://127.0.0.1:19196，兼容 Windows 绿色版与 Linux 免驱版）
 // 设计原则：未运行助手时静默退避不刷屏报错；连接后通过 SSE 实时推送放卡事件，并支持点击手动读卡与 BMP->JPEG 证件照转换
+import { api, downloadFile, fmtBytes } from './api.js';
 import { icon } from './icons.js';
 import { el, btn, openDialog, toast } from './ui.js';
 import { captureCropped3x4 } from './pages/checkin_cam.js';
@@ -243,19 +244,54 @@ export function openReaderHelpDialog() {
       ? `读卡助手已就绪（${st.platform === 'win32' ? 'Windows 原生版' : 'Linux 免驱版'}${st.photoDecoder === 'wlt.dll' ? ' · 支持自动读取证件照' : ''}）`
       : (st.bridgeUp
           ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢并已安装官方 USB 驱动。'
-          : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请按以下步骤操作：')
+          : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请先下载并启动读卡助手：')
   );
+  const dlMeta = el('span', { class: 'muted-sm' }, '包含 99KB 绿色免安装助手 + 官方 64/32 位 USB 驱动 + 一键开机自启脚本');
+  const dlBtn = btn('下载 Windows 读卡助手 (.zip)', {
+    variant: 'primary',
+    size: 'sm',
+    iconName: 'download',
+    onClick: async () => {
+      dlBtn.disabled = true;
+      try {
+        await downloadFile('/api/tools/idcard-reader-win', '乐恩身份证读卡助手-Win.zip');
+        toast('开始下载「乐恩身份证读卡助手-Win.zip」，请完整解压后双击使用', 'ok');
+      } catch (e) {
+        toast(e.message || '下载失败，请稍后重试', 'err');
+      } finally {
+        dlBtn.disabled = false;
+      }
+    },
+  });
+  const dlCard = el('div', { class: 'reader-bar-inline' },
+    el('div', { class: 'stack-sm', style: 'gap:2px' },
+      el('strong', {}, 'Windows 现场电脑读卡助手（KT8003(M) 专用绿色版）'),
+      dlMeta
+    ),
+    dlBtn
+  );
+  api('/api/tools/idcard-reader-win?check=1', undefined, 'GET', { silent: true }).then((info) => {
+    if (!document.contains(dlCard)) return;
+    if (info && info.available) {
+      dlMeta.textContent = `体积仅 ${fmtBytes(info.size)} · 免安装零运行库 · 含官方 USB 驱动与一键开机自启`;
+    } else if (info && info.available === false) {
+      dlBtn.disabled = true;
+      dlMeta.textContent = '当前服务器尚未放置 Windows 读卡助手压缩包，请联系管理员上传';
+    }
+  }).catch(() => {});
+
   openDialog({
     title: '二代身份证读卡器连接指引',
     description: '支持山东卡尔 KT8003(M) 及标准公安部 USB-SAM 二代证读卡器',
     content: el('div', { class: 'stack-sm' },
       statusLine,
+      dlCard,
       el('div', { class: 'stack-sm', style: 'font-size:var(--text-sm);line-height:1.7' },
-        el('strong', {}, 'Windows 现场电脑 3 步即用：'),
-        el('div', {}, '1. 将「乐恩身份证读卡助手-Win」整个文件夹解压到桌面或 D 盘（切勿在压缩包内直接双击）。'),
-        el('div', {}, '2. 首次插读卡器时，双击运行文件夹内的「首次使用-安装USB驱动.bat」安装官方驱动。'),
-        el('div', {}, '3. 双击启动「乐恩读卡助手.exe」（最小化挂后台即可），回到本网页放身份证自动识别并带入证件照。'),
-        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若未启动读卡助手，系统仍完全支持传统键盘仿真读卡器及手动输入身份证号/姓名/手机号。')
+        el('strong', {}, 'Windows 现场电脑 3 步即用（全程不到 1 分钟）：'),
+        el('div', {}, '1. 点击上方按钮下载「乐恩身份证读卡助手-Win.zip」，完整解压到桌面或 D 盘（切勿在压缩包内直接双击）。'),
+        el('div', {}, '2. 首次插读卡器时，双击运行文件夹内的「首次使用-安装USB驱动.bat」装完官方驱动（仅需装 1 次）。'),
+        el('div', {}, '3. 双击启动「乐恩读卡助手.exe」（也可双击「添加到开机自启动.bat」以后开机自动就绪），回到本网页放身份证即可自动识别并带入证件照。'),
+        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若某台临时电脑未启动读卡助手，系统仍完全支持传统键盘仿真读卡器及手动输入姓名/手机号查询。')
       )
     ),
     actions: [

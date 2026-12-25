@@ -11,7 +11,7 @@ import {
 } from '../ui.js';
 import { icon } from '../icons.js';
 import { densityButton } from '../table.js';
-import { subscribeIdCardReader, readIdCardNow } from '../idcard_reader.js';
+import { subscribeIdCardReader, readIdCardNow, openReaderHelpDialog } from '../idcard_reader.js';
 
 const PAGE_SIZE = 50;
 const COLS_STORAGE_KEY = 'lenen-stu-cols';
@@ -879,7 +879,10 @@ export async function students(m) {
         try {
           const r = await readIdCardNow();
           if (r.ok && r.card) applyCardToAddForm(r.card);
-          else toast(r.error || '未检测到身份证，请放卡后重试', 'warn');
+          else {
+            toast(r.error || '未检测到身份证，请放卡后重试', 'warn');
+            if (r.code === 'BRIDGE_OFFLINE') openReaderHelpDialog();
+          }
         } finally {
           readIdCardBtn.disabled = false;
         }
