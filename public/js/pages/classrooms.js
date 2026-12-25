@@ -48,6 +48,12 @@ function shortSeatText(seat) {
   return String(seat.seat_no || `${seat.r}-${seat.c}`);
 }
 
+function fmtSeatTitle(seatNo) {
+  const s = String(seatNo || '').trim();
+  if (!s) return '座位';
+  return /[排列座号]$/.test(s) ? s : `${s}号座`;
+}
+
 function normCols(cols, maxCols) {
   const set = new Set();
   for (const x of (Array.isArray(cols) ? cols : [])) {
@@ -265,8 +271,15 @@ export async function classrooms(m) {
     return askConfirm('放弃未保存的座位编排？', `当前有未保存的编排改动（${dirtyKeys.size} 处格位${zonesDirty ? ' + 学校列分配' : ''}），切换将丢失这些改动。`, { danger: true, ok: '放弃改动' });
   }
 
-  /* ---- 校区切换条 ---- */
+  const inCampusHubCr = (location.hash || '').startsWith('#campus-hub');
+  const inClassHubCr = (location.hash || '').startsWith('#class-hub');
+  /* ---- 校区切换条（已在校区/班级工作台选定上下文时隐藏，防双层选校区） ---- */
   function renderCampusBar() {
+    if ((inCampusHubCr || inClassHubCr) && activeCampus && activeCampus !== '__none__') {
+      campusBarHost.hidden = true;
+      campusBarHost.replaceChildren();
+      return;
+    }
     const names = campusItems.map(c => c.name).filter(Boolean);
     if (activeCampus && activeCampus !== '__none__' && !names.includes(activeCampus)) names.push(activeCampus);
     const hasUnassigned = roomList.some(r => !r.campus);
@@ -850,7 +863,7 @@ export async function classrooms(m) {
         ...(overrideExtra.override_fee ? { override_fee: true, override_reason: overrideExtra.override_reason } : {}),
       });
       sfx('ok');
-      toast(`${stu.name} 已落座 ${cr.name} · ${ret.seat_no || shortSeatText(seat)}号座`, 'ok');
+      toast(`${stu.name} 已落座 ${cr.name} · ${fmtSeatTitle(ret.seat_no || shortSeatText(seat))}`, 'ok');
       pickedPending = null;
       highlightOccSid = stu.id;
       await loadList(true);
@@ -1066,7 +1079,7 @@ export async function classrooms(m) {
     }
 
     openDialog({
-      title: `座位操作：${cr.name} · ${seat.r}排 ${seat.c}列 · ${shortSeatText(seat)}号`,
+      title: `座位操作：${cr.name} · ${fmtSeatTitle(shortSeatText(seat))}`,
       description: targetSchool ? `本列为「${targetSchool}」指定列；可安排学员落座，或直接标记为损坏/无此座位。` : '可为该空座安排学员，或直接标记为损坏不可用 / 墙体无此座位。',
       content: el('div', { class: 'stack-sm' }, ...bodyParts),
       actions,
@@ -1083,7 +1096,7 @@ export async function classrooms(m) {
 
     const body = el('div', { class: 'stack-sm' },
       el('div', { class: 'row gap-2', style: 'align-items:center;flex-wrap:wrap' },
-        pill(`${seat.c}列 ${seat.r}排 · ${shortSeatText(seat)}号`, 'info'),
+        pill(fmtSeatTitle(shortSeatText(seat)), 'info'),
         colSch ? pill(`${colSch.school || colSch.name}指定列`, 'neutral') : (seat.zone ? pill(seat.zone, 'neutral') : pill('公共列', 'neutral')),
         pill(occ.status || '在训', 'ok')
       ),
@@ -1119,7 +1132,7 @@ export async function classrooms(m) {
             })
           );
           openDialog({
-            title: `换座：${occ.name}（现 ${shortSeatText(seat)}号座）`,
+            title: `换座：${occ.name}（现 ${fmtSeatTitle(shortSeatText(seat))}）`,
             content: el('div', { class: 'field' }, el('label', {}, '选择目标空座'), nextSel),
             actions: [
               { label: '取消', variant: 'outline' },
@@ -1130,7 +1143,7 @@ export async function classrooms(m) {
                   const r = await runAction(event && event.currentTarget, () => api('/api/seat/assign', {
                     student_id: occ.student_id,
                     seat_id: Number(nextSel.value),
-                  }), { okMsg: (ret) => `${occ.name} 已换至 ${ret.seat_no}号座` });
+                  }), { okMsg: (ret) => `${occ.name} 已换至 ${fmtSeatTitle(ret.seat_no)}` });
                   if (r === undefined) return false;
                   sfx('ok');
                   await loadList(true);
@@ -1150,7 +1163,7 @@ export async function classrooms(m) {
             ...otherSeated.map(os => el('option', { value: os.occupant.student_id }, `${os.occupant.name}（${os.c}列${os.r}排 · ${shortSeatText(os)}号${os.occupant.school ? ` · ${os.occupant.school}` : ''}）`))
           );
           openDialog({
-            title: `互换座位：${occ.name}（${shortSeatText(seat)}号座）`,
+            title: `互换座位：${occ.name}（${fmtSeatTitle(shortSeatText(seat))}）`,
             content: el('div', { class: 'field' }, el('label', {}, '选择要互换座位的同学'), targetSel),
             actions: [
               { label: '取消', variant: 'outline' },
@@ -1176,7 +1189,7 @@ export async function classrooms(m) {
         variant: 'destructive-outline',
         onClick: async ({ event }) => {
           const target = event && event.currentTarget;
-          if (!(await askConfirm('取消座位？', `将 ${occ.name} 移出 ${layout.classroom.name} · ${shortSeatText(seat)}号座？`, { danger: true }))) return false;
+          if (!(await askConfirm('取消座位？', `将 ${occ.name} 移出 ${layout.classroom.name} · ${fmtSeatTitle(shortSeatText(seat))}？`, { danger: true }))) return false;
           const r = await runAction(target, () => api('/api/seat/unassign', { student_id: occ.student_id }), { okMsg: '已取消座位' });
           if (r === undefined) return false;
           await loadList(true);
@@ -1185,7 +1198,7 @@ export async function classrooms(m) {
     }
 
     openDialog({
-      title: `座位详情 · ${layout.classroom.name} ${shortSeatText(seat)}号座`,
+      title: `座位详情 · ${layout.classroom.name} ${fmtSeatTitle(shortSeatText(seat))}`,
       content: body,
       actions,
     });
@@ -1303,9 +1316,23 @@ export async function classrooms(m) {
     if (st.disabled > 0) {
       items.push(el('span', { class: 'row gap-1', style: 'align-items:center' }, el('i', { class: 'seat-cell is-disabled', style: 'width:16px;height:14px;min-height:14px;padding:0;display:inline-block' }), el('span', { class: 'muted-sm' }, `旧禁用 ${st.disabled}`)));
     }
+    const cmList = (Array.isArray(layout.col_meta) && layout.col_meta.length)
+      ? layout.col_meta
+      : buildFallbackColMeta(layout.classroom, layout.seats || [], zones || []);
+    const cmByC = new Map(cmList.map(cm => [Number(cm.c), cm]));
     for (const z of (zones || [])) {
       const zCls = getColorCls(z.color);
-      const colStr = Array.isArray(z.cols) && z.cols.length ? `（${z.cols.join(',')}列）` : '';
+      const dispCols = Array.isArray(z.cols)
+        ? z.cols.map(c => {
+            const cm = cmByC.get(Number(c));
+            return cm && cm.display_col ? cm.display_col : c;
+          })
+        : [];
+      const colStr = dispCols.length
+        ? (dispCols.length > 1 && dispCols[dispCols.length - 1] - dispCols[0] === dispCols.length - 1
+          ? `（${dispCols[0]}~${dispCols[dispCols.length - 1]}列）`
+          : `（${dispCols.join(',')}列）`)
+        : '';
       items.push(el('span', { class: 'row gap-1', style: 'align-items:center' },
         el('i', { class: `seat-cell is-free ${zCls}`, style: 'width:14px;height:14px;min-height:14px;padding:0;display:inline-block' }),
         el('span', { class: 'muted-sm' }, `${z.school || z.name}${colStr}`)
@@ -2513,11 +2540,17 @@ export async function classrooms(m) {
   };
 
   m.append(
-    pageHeader('教室排座管理', '由老师按学校指定列、按报名先后顺序从前往后排座，支持标记坏座与墙体缺座', [
-      modeSeg,
-      canManage ? btn('新建教室', { iconName: 'plus', onClick: () => openClassroomModal(null) }) : null,
-      btn('刷新', { variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) }),
-    ].filter(Boolean)),
+    pageHeader(
+      inCampusHubCr ? '教室管理' : (inClassHubCr ? '指排座位' : '教室排座管理'),
+      inCampusHubCr
+        ? '维护教室多分区与过道布局、标记坏座与墙体无座；按班级集中排座请前往「班级管理 → 指排座位」'
+        : '由老师按学校/专业勾选学员并指定目标列，按报名先后顺序从前往后一条龙排座，支持标记坏座与墙体无座',
+      [
+        modeSeg,
+        canManage ? btn('新建教室', { iconName: 'plus', onClick: () => openClassroomModal(null) }) : null,
+        btn('刷新', { variant: 'outline', iconName: 'refresh', onClick: () => loadList(false) }),
+      ].filter(Boolean)
+    ),
     el('div', { class: 'stack' }, campusBarHost, targetClassHost, stripHost, stageHost)
   );
   await loadList(false);

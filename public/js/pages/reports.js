@@ -428,7 +428,7 @@ export async function reports(m) {
   );
 
   m.append(
-    pageHeader('统计报表', '按当前账号数据范围统计；支持收银日结对账、表内多词筛选、Excel/CSV 导出与打印（内置公式注入防护）', headRight),
+    pageHeader('数据报表', '按当前账号数据范围统计；支持收银日结对账、表内多词筛选、Excel/CSV 导出与打印（内置公式注入防护）', headRight),
     standardBar,
     el('div', { class: 'stack-sm', style: 'margin-bottom:14px' }, tabBar, filterBar),
     el('div', { style: 'margin-bottom:14px' }, statWrap),

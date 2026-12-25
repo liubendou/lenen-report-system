@@ -84,7 +84,7 @@ export async function departure(m) {
   const clsSel = el('select', { class: 'select select-sm' }, el('option', { value: '' }, '全部班级'));
 
   let allStudents = [];
-  let depQuick = focusStep === 'supplies' ? 'unret' : (focusStep === 'inspect' ? 'ing' : (focusStep === 'refund' ? 'ready' : 'all'));
+  let depQuick = 'all';
   let seq = 0;
 
   function openSheetModal(endpoint, title, printFn, filename) {
@@ -924,27 +924,7 @@ export async function departure(m) {
             el('label', { class: 'muted nowrap' }, '宿舍卫生/保洁扣款（元，整数）：'),
             hygDedInp
           ),
-          canProcess ? el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;margin-top:4px' },
-            btn('卫生验收达标并保存', {
-              size: 'sm', variant: 'primary', iconName: 'check',
-              onClick: async (ev) => {
-                st.ok = true;
-                st.deduct = 0;
-                renderHygienePanel();
-                syncSummary();
-                await saveInspect(ev.currentTarget, true);
-              },
-            }),
-            btn('打回重扫（暂存待整改）', {
-              size: 'sm', variant: 'destructive-outline',
-              onClick: async (ev) => {
-                st.ok = false;
-                renderHygienePanel();
-                syncSummary();
-                await saveInspect(ev.currentTarget, false);
-              },
-            })
-          ) : null,
+          el('div', { class: 'muted-sm' }, '核对完宿舍资产与卫生后，统一点击上方「保存离校检查」提交。'),
         ].filter(Boolean));
       }
 
@@ -1048,36 +1028,17 @@ export async function departure(m) {
       body.push(secInspectEl);
       body.push(el('hr', { class: 'divider' }));
 
-      // Step 3: 3. 费用退还（扣款汇总 + 电子手写签字 + 办结 / 财务同步状态卡）
-      const refNote = el('input', {
-        class: 'input input-sm',
-        value: dep.refund_note || '',
-        placeholder: '扣损或退款说明（可选）',
-        style: 'min-width:220px;flex:1',
-        disabled: !canRefund,
-      });
-      const sigPad = canRefund
-        ? createSignaturePad({
-            width: 440,
-            height: 150,
-            initialDataUrl: dep.sign_png || '',
-            label: '学员 / 家长手写确认离校与退费金额',
-          })
-        : null;
-      const paperSignedChk = el('input', { type: 'checkbox' });
-
+      // Step 3: 3. 费用退还（押金扣款核算单，统一收口至「财务管理 → 离校退费」办结）
       const missingReasons = [];
       if (blocking > 0) missingReasons.push(`1. 仍有 ${blocking} 项物资未收回`);
       if (keyBlocking) missingReasons.push('1. 宿舍钥匙待交接');
       if (!cleanOk) missingReasons.push('2. 离校检查尚未验收通过');
 
+      const canGoFinanceRefund = has(['deposit.refund', 'fee.record', 'fee.edit']);
       secRefundEl.append(...[
         el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
-          el('h3', { class: 'panel-title' }, '3. 费用退还（押金核算与财务结算）'),
-          has(['deposit.refund', 'fee.record', 'fee.edit']) ? btn('前往财务管理 → 离校退费', {
-            size: 'sm', variant: 'outline', iconName: 'wallet',
-            onClick: () => navigate('#fees', { tab: 'refund' }),
-          }) : null
+          el('h3', { class: 'panel-title' }, '3. 费用退还核算单（统一由财务结清）'),
+          missingReasons.length ? pill('等待前置交回/检查', 'warn') : pill('已具备财务退费条件', 'ok')
         ),
         el('div', { class: 'deduct-summary-card' },
           el('div', { class: 'deduct-row' }, el('span', {}, '可退押金上限（实缴公物押金）'), el('strong', {}, j.deposit && j.deposit.paid ? fmtMoney(paidDep) : '未缴（¥0.00）')),
@@ -1085,73 +1046,19 @@ export async function departure(m) {
           el('div', { class: 'deduct-row' }, el('span', {}, '− 宿舍资产损坏扣款'), dDmgValEl),
           el('div', { class: 'deduct-row' }, el('span', {}, '− 宿舍卫生 / 保洁扣款'), dHygValEl),
           el('div', { class: 'deduct-row' }, el('span', {}, '− 物资遗失扣款'), dSupValEl),
-          el('div', { class: 'deduct-row is-total' }, el('span', {}, '= 应退净额'), sugValEl)
+          el('div', { class: 'deduct-row is-total' }, el('span', {}, '= 建议应退净额'), sugValEl)
         ),
-        canRefund ? el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-          el('label', { class: 'muted nowrap' }, '实退金额（元）：'),
-          refInp,
-          el('span', { class: 'muted', style: 'font-size:12px' }, `上限 ${fmtMoney(paidDep)}`),
-          refNote
-        ) : null,
-        sigPad ? el('div', { class: 'stack-xs' },
-          el('div', { class: 'row-between', style: 'gap:8px;flex-wrap:wrap;align-items:center' },
-            el('span', { class: 'muted', style: 'font-size:13px;font-weight:500' }, '电子手写签字确认（支持鼠标与触屏）：'),
-            el('label', { class: 'check-label', style: 'font-size:12.5px' }, paperSignedChk, '已纸质签字存档')
-          ),
-          sigPad.el
-        ) : null,
         missingReasons.length ? el('div', { class: 'notice', 'data-tone': 'warn', role: 'status' },
-          el('span', {}, `完成费用退还前还需完成：${missingReasons.join('；')}`)
-        ) : null,
-        !canRefund ? el('div', { class: 'notice', 'data-tone': missingReasons.length ? 'info' : 'ok', role: 'status' },
-          el('span', {}, missingReasons.length
-            ? '完成「物资交回」与「离校检查」保存后，将自动同步至【财务管理 → 离校退费】等待财务结算。'
-            : '✅ 已同步至【财务管理 → 离校退费】待财务结算（当前账号无退费权限，由财务老师核对签字后完结）。')
-        ) : null,
+          el('span', {}, `送交财务退费前还需完成：${missingReasons.join('；')}`)
+        ) : el('div', { class: 'notice', 'data-tone': 'ok', role: 'status' },
+          el('span', {}, '✅ 物资交回与离校检查已全部完成，核算单已自动同步至【财务管理 → 离校退费】，请由财务老师最终办理退费并办结离校。')
+        ),
         el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:8px' },
-          canRefund ? btn(
-            missingReasons.length ? '请先完成前置步骤后办结' : '确认退押金并完成离校',
-            {
-              variant: 'destructive',
-              iconName: missingReasons.length ? 'shield-alert' : 'check-check',
-              disabled: missingReasons.length > 0,
-              onClick: async (ev) => {
-                const btnEl = ev.currentTarget;
-                const val = refInp.value === '' ? 0 : roundMoney(refInp.value);
-                const { dKey, dDmg, dHyg, dSup, totalDed, suggested } = getTotals();
-                if (val > suggested) {
-                  toast(`实退金额不能超过应退净额上限 ${fmtMoney(suggested)}`, 'warn');
-                  refInp.focus();
-                  return;
-                }
-                if (sigPad && sigPad.isEmpty() && !paperSignedChk.checked) {
-                  toast('请先在上方手写签字，或勾选「已纸质签字存档」后再办结', 'warn');
-                  return;
-                }
-                if (!(await askConfirm('确认退押金并完成离校？', `实退 ${fmtMoney(val)}（扣款合计 ${fmtMoney(totalDed)}，含卫生扣款 ${fmtMoney(dHyg)}），操作后自动释放床位且不可撤销。`, { danger: true, ok: '确认退押金' }))) return;
-                const res = await runAction(btnEl, () => api('/api/depart/refund', {
-                  student_id: sid,
-                  refund: val,
-                  refund_note: refNote.value.trim(),
-                  sign_png: sigPad ? sigPad.toDataUrl() : '',
-                  receipt_signed: receiptChk.checked ? 1 : 0,
-                  receipt_note: receiptNoteInp.value.trim(),
-                  deduct_key: dKey,
-                  deduct_damage: dDmg,
-                  deduct_hygiene: dHyg,
-                  deduct_supply: dSup,
-                }), {
-                  okMsg: `${s.name} 已完成离校`,
-                });
-                if (res !== undefined) {
-                  celebrate();
-                  sfx('ok');
-                  show(sid);
-                  loadList(true);
-                }
-              },
-            }
-          ) : el('span', { class: 'muted-sm' }, '如需财务立刻结算，请提醒财务在【财务管理 → 离校退费】办理'),
+          canGoFinanceRefund ? btn('前往财务管理 → 离校退费结清', {
+            variant: missingReasons.length ? 'outline' : 'primary',
+            iconName: 'wallet',
+            onClick: () => navigate('#fees', { tab: 'refund' }),
+          }) : el('span', { class: 'muted-sm' }, '请提醒学生凭此核算单前往财务窗口办理退费结清'),
           canProcess ? btn('撤销离校办理', {
             size: 'sm', variant: 'ghost', iconName: 'undo-2',
             onClick: async (ev) => {

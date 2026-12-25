@@ -323,7 +323,7 @@ async function stopServer(srv) {
       campus: '通达校区', location: '操场东门', time_slot: '晚22:00', schedule_date: today(), assignee_id: uTDId,
     });
     const taskId = ptSave.j && ptSave.j.id;
-    const pNoPhoto = await uTD.call('POST', '/api/patrols/log/submit', { task_id: taskId, content: '已巡查正常', result: 'normal' });
+    const pNoPhoto = await uTD.call('POST', '/api/patrols/log/submit', { task_id: taskId, content: '已巡查正常（电脑端纯文字）', result: 'normal' });
     const pOk = await uTD.call('POST', '/api/patrols/log/submit', {
       task_id: taskId, content: '东门锁具正常', result: 'normal', media_id: jpgId, patroller_name: '伪造姓名',
     });
@@ -336,8 +336,8 @@ async function stopServer(srv) {
     const pList = (await adm.call('GET', '/api/patrols/list?campus=' + encodeURIComponent('通达校区'))).j;
     const doneTask = pList.tasks.find(t => t.id === taskId);
     const normalLog = pList.logs.find(l => l.task_id === taskId);
-    ok('巡查强制拍照打卡(后端记登录人并标任务 done) + 异常一键转报维修单与问题单',
-      ptSave.status === 200 && pNoPhoto.status === 400 && pOk.status === 200 &&
+    ok('巡查打卡(照片可选、后端记登录人并标任务 done) + 异常一键转报维修单与问题单',
+      ptSave.status === 200 && pNoPhoto.status === 200 && pOk.status === 200 &&
       doneTask && doneTask.status === 'done' &&
       normalLog && normalLog.patroller_name === '通达张工' && normalLog.patroller_username === '13800005001' &&
       pEscRep.status === 200 && pEscRep.j.escalated_type === 'repair' && pEscRep.j.escalated_id > 0 &&

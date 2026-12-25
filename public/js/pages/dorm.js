@@ -585,7 +585,7 @@ export async function dorm(m) {
     }
     const dlg = openDialog({
       title: `为「${stu.name}」选择床位 · ${rm.building} ${rm.room}`,
-      description: `${rm.class_name ? `专属宿舍 · ${rm.class_name}` : '混合宿舍'} · 点击具体空床直接完成入住`,
+      description: `${rm.class_name ? `专属宿舍 · ${rm.class_name}` : '跨班混住宿舍（本性别）'} · 点击具体空床直接完成入住`,
       content: el('div', { class: 'bed-picker-grid' },
         ...freeBeds.map(b => el('button', {
           type: 'button',
@@ -648,8 +648,13 @@ export async function dorm(m) {
     });
   }
 
-  /* ---- 顶部校区胶囊切换条 ---- */
+  /* ---- 顶部校区胶囊切换条（已在校区管理页选中校区时自动隐藏，避免双层选校区） ---- */
   function renderCampusBar() {
+    if (inCampusHub && activeCampus && activeCampus !== '__none__') {
+      campusBarHost.hidden = true;
+      campusBarHost.replaceChildren();
+      return;
+    }
     const names = campusItems.map(c => c.name).filter(Boolean);
     if (activeCampus && activeCampus !== '__none__' && !names.includes(activeCampus)) {
       names.push(activeCampus);
@@ -791,7 +796,7 @@ export async function dorm(m) {
 
     openDialog({
       title: `${sexTitle()} · 智能自动分配（预览模式）`,
-      description: `严格按同校区、本班专属优先→混合宿舍原则，仅匹配当前「${sexTitle()}」已缴齐未分宿${activeSex}生并自动分配空床铺；预览不会改动数据库`,
+      description: `严格按同校区、本班专属优先→跨班混住原则，仅匹配当前「${sexTitle()}」已缴齐未分宿${activeSex}生并自动分配空床铺；预览不会改动数据库`,
       size: 'lg',
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'row gap-1' },
@@ -848,7 +853,7 @@ export async function dorm(m) {
     );
     openDialog({
       title: `安排入住：${rm.building} ${rm.room}${rm.room_type ? `（${rm.room_type}）` : ''} · ${bedName}`,
-      description: `${rm.class_name ? `专属宿舍（${rm.class_name}）` : '混合宿舍'} · 已自动过滤走读生，仅列出同校区同性别且符合归属规则的待分宿学员`,
+      description: `${rm.class_name ? `专属宿舍（${rm.class_name}）` : '跨班混住宿舍（本性别）'} · 已自动过滤走读生，仅列出同校区同性别且符合归属规则的待分宿学员`,
       content: el('div', { class: 'field' }, el('label', {}, '选择学员'), stuSel),
       actions: [
         { label: '取消', variant: 'outline' },
@@ -1052,7 +1057,7 @@ export async function dorm(m) {
           rm.room_type ? el('span', { class: 'room-type-pill' }, rm.room_type) : null,
           rm.class_id && rm.class_name
             ? el('span', { class: 'room-class-tag is-exclusive' }, `专属 · ${rm.class_name}`)
-            : el('span', { class: 'room-class-tag is-mixed' }, '混合宿舍'),
+            : el('span', { class: 'room-class-tag is-mixed' }, '跨班混住'),
           rm.bad ? pill(`不可用${rm.note ? ' · ' + rm.note : ''}`, 'danger') : pill(freeBeds ? `空 ${freeBeds} 床` : '已满', freeBeds ? 'ok' : 'neutral'),
         ].filter(Boolean),
         actions: canManage ? [
@@ -1289,7 +1294,7 @@ export async function dorm(m) {
             el('div', { class: 'row gap-1' },
               btn('去分校区', {
                 size: 'sm', variant: 'outline', iconName: 'building-2',
-                onClick: () => navigate('#classes', { tab: 'assign', filter: 'unassigned_campus' }),
+                onClick: () => navigate('#students', { view: 'assign_campus' }),
               }),
               btn('取消', { size: 'sm', variant: 'ghost', onClick: () => { pickedPending = null; renderPending(); renderFloors(); } })
             )
@@ -1525,7 +1530,7 @@ export async function dorm(m) {
                 ),
                 d.class_id && d.class_name
                   ? el('span', { class: 'room-class-tag is-exclusive', title: `专属班级：${d.class_name}` }, d.class_name)
-                  : el('span', { class: 'room-class-tag is-mixed' }, '混合')
+                  : el('span', { class: 'room-class-tag is-mixed', title: '本性别跨班混住宿舍' }, '跨班混住')
               ),
               el('div', { class: 'row-between', style: 'gap:4px;margin-top:-2px;align-items:center' },
                 el('span', { class: 'muted-sm num' }, `${!activeCampus && d.campus ? d.campus + ' · ' : ''}${d.bad ? '不可用' : `${d.used}/${d.beds}`}`),
@@ -1737,7 +1742,7 @@ export async function dorm(m) {
     fillSelect(bSel, '全部楼栋', [...new Set(scopedDorms.map(d => d.building).filter(Boolean))].sort());
     if (roomFilter.b) bSel.value = roomFilter.b;
     const exclNames = [...new Set(scopedDorms.map(d => d.class_name).filter(Boolean))].sort();
-    fillSelect(clsSel, '全部归属', exclNames, [['__mixed__', '仅混合宿舍']]);
+    fillSelect(clsSel, '全部归属', exclNames, [['__mixed__', '仅跨班混住']]);
     if (roomFilter.cls) clsSel.value = roomFilter.cls;
     fillSelect(rtSel, '全部户型', [...new Set(scopedDorms.map(d => d.room_type).filter(Boolean))].sort());
     if (roomFilter.rt) rtSel.value = roomFilter.rt;
@@ -1783,7 +1788,7 @@ export async function dorm(m) {
           key: 'class_name', label: '归属班级', sortable: true, class: 'nowrap',
           render: d => (d.class_id && d.class_name)
             ? el('span', { class: 'room-class-tag is-exclusive' }, d.class_name)
-            : el('span', { class: 'room-class-tag is-mixed' }, '混合'),
+            : el('span', { class: 'room-class-tag is-mixed' }, '跨班混住'),
         },
         { key: 'used', label: '已住/床位', sortable: true, class: 'num', render: d => `${d.used} / ${d.beds}` },
         {
@@ -1941,7 +1946,7 @@ export async function dorm(m) {
     headerHost.replaceChildren(
       pageHeader(
         sLbl,
-        `独立展示「${sLbl}」房态、空床与待分宿${activeSex}生，支持班级专属/混合宿舍、床铺级分配与钥匙交接`,
+        `独立展示「${sLbl}」房态、空床与待分宿${activeSex}生，支持班级专属/跨班混住、床铺级分配与钥匙交接`,
         actions
       )
     );

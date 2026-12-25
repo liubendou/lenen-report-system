@@ -575,8 +575,10 @@ export async function fees(m) {
             });
             if (r === undefined) return false;
             sfx('ok');
-            loadRefundList(true);
+            await loadRefundList(true);
+            syncTabs(false);
             loadList(true);
+            if (typeof state.refreshBadges === 'function') state.refreshBadges();
           },
         },
       ],
@@ -761,6 +763,7 @@ export async function fees(m) {
       renderRefundBanner();
       renderRefundPills();
       renderRefundTable(false);
+      syncTabs(false);
     } catch (e) {
       if (my !== refundSeq) return;
       toast(e.message, 'err');
@@ -825,7 +828,7 @@ export async function fees(m) {
     }
   }
 
-  const unsub = onDataChange(['fees', 'students', 'dorms'], () => {
+  const unsub = onDataChange(['fees', 'students', 'dorms', 'depart'], () => {
     if (activeTab === 'tuition' && editor.hidden) loadList(true);
     if (activeTab === 'refund') loadRefundList(true);
   });

@@ -68,7 +68,7 @@ export async function campusHub(m) {
     subCleanup = null;
   }
 
-  const unsubMeta = onDataChange(['campuses', 'classes'], () => {
+  const unsubMeta = onDataChange(['campuses', 'classes', 'dorms', 'supplies', 'books', 'students', 'classrooms'], () => {
     if (!hubCancelled) refreshCampuses(true);
   });
 

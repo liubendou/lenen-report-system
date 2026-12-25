@@ -4,7 +4,7 @@ import {
 } from '../api.js';
 import { icon } from '../icons.js';
 import {
-  el, btn, pageHeader, emptyState, skeletonRows, svgDonut, svgRing, formatAuditDetail,
+  el, btn, pageHeader, emptyState, skeletonRows, svgDonut, svgRing, formatAuditDetail, formatAuditAction,
 } from '../ui.js';
 import { staggerIn, countUp } from '../fx.js';
 
@@ -47,7 +47,8 @@ export async function dash(m) {
   const topActions = [];
   if (has('student.edit')) topActions.push(btn('学员报到', { iconName: 'scan-line', onClick: () => navigate('#checkin', { station: 'register' }) }));
   if (has('att.view')) topActions.push(btn('全屏打卡', { variant: 'outline', iconName: 'maximize-2', onClick: () => navigate('#attendance', { kiosk: '1' }) }));
-  if (has('dorm.assign')) topActions.push(btn('宿舍管理', { variant: 'outline', iconName: 'grid', onClick: () => navigate('#campus-hub', { tab: 'dorm', view: 'grid' }) }));
+  if (has('dorm.assign')) topActions.push(btn('男生宿舍', { variant: 'outline', iconName: 'grid', onClick: () => navigate('#campus-hub', { tab: 'dorm', sub: 'male' }) }));
+  if (has('dorm.assign')) topActions.push(btn('女生宿舍', { variant: 'outline', iconName: 'grid', onClick: () => navigate('#campus-hub', { tab: 'dorm', sub: 'female' }) }));
 
   const header = el('header', { class: 'page-head' },
     el('div', {}, el('h1', {}, '工作台概览'), headSub),
@@ -80,6 +81,36 @@ export async function dash(m) {
     headSub.textContent = `${who}今日 ${d.date || todaySh()}（北京时间）${todayTip}`;
 
     const blocks = [];
+
+    // 0. 冷启动 / 新期开营 4 步向导（无宿舍或无学员时自动出现，完成即隐）
+    const totalStudents = Array.isArray(d.byStatus) ? d.byStatus.reduce((s, x) => s + (Number(x.n) || 0), 0) : -1;
+    const totalRooms = d.dorms ? Number(d.dorms.rooms) || 0 : -1;
+    const arrivedCnt = Array.isArray(d.byStatus)
+      ? d.byStatus.filter(x => x.status !== '已导入').reduce((s, x) => s + (Number(x.n) || 0), 0)
+      : 0;
+    if ((totalStudents === 0 || totalRooms === 0) && has(['student.view', 'dorm.manage', 'student.import'])) {
+      const stepCard = (num, title, desc, done, onClick) => el('button', {
+        type: 'button',
+        class: done ? 'onboard-step is-done' : 'onboard-step',
+        onclick: onClick,
+      },
+        el('span', { class: 'onboard-step-num' }, done ? `✓ 第 ${num} 步 · 已完成` : `第 ${num} 步`),
+        el('strong', {}, title),
+        el('span', { class: 'muted-sm' }, desc)
+      );
+      blocks.push(el('section', { class: 'onboard-guide', 'aria-label': '新期开营初始化向导' },
+        el('div', { class: 'row-between', style: 'flex-wrap:wrap;gap:6px' },
+          el('strong', {}, '新期开营 4 步快速上手向导'),
+          el('span', { class: 'muted-sm' }, '按从左到右顺序配置，全部完成后此引导自动收起')
+        ),
+        el('div', { class: 'onboard-steps' },
+          stepCard(1, '建校区、男女宿舍与教室', '先创建校区，再建男生/女生宿舍、教室、物资与教材库', totalRooms > 0, () => navigate('#campus-hub', { tab: 'campuses' })),
+          stepCard(2, '创建集训班级', '创建班级并绑定校区与班主任，再绑定教室', false, () => navigate('#class-hub', { tab: 'classes' })),
+          stepCard(3, '导入学员并分校区/分班', '批量导入名单，按学校/房型/招生主管树形分校区与分班', totalStudents > 0, () => navigate('#students', { view: 'all' })),
+          stepCard(4, '财务收费与现场报到', '先登记学费/住宿费，再按顺序办理报到、分宿、领物资教材', arrivedCnt > 0, () => navigate('#fees', { tab: 'tuition' }))
+        )
+      ));
+    }
 
     // 1. 角色感知待办行动条
     const todos = [];
@@ -124,7 +155,7 @@ export async function dash(m) {
     if (has('fee.record')) shortcuts.push(btn('学员缴费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: () => navigate('#fees', { tab: 'tuition' }) }));
     if (has('deposit.refund')) shortcuts.push(btn('离校退费', { size: 'sm', variant: 'outline', iconName: 'receipt', onClick: () => navigate('#fees', { tab: 'refund' }) }));
     if (has('report.view')) shortcuts.push(btn('收银对账', { size: 'sm', variant: 'outline', iconName: 'file-spreadsheet', onClick: () => navigate('#reports', { tab: 'reconcile' }) }));
-    if (has('student.import')) shortcuts.push(btn('学员导入', { size: 'sm', variant: 'outline', iconName: 'upload', onClick: () => navigate('#import') }));
+    if (has('student.import')) shortcuts.push(btn('学员管理与导入', { size: 'sm', variant: 'outline', iconName: 'upload', onClick: () => navigate('#students', { view: 'all' }) }));
     if (has('student.edit')) shortcuts.push(btn('报到号管理', { size: 'sm', variant: 'outline', iconName: 'tag', onClick: () => navigate('#students', { view: 'report_no' }) }));
     if (has('supply.record')) shortcuts.push(btn('物资管理', { size: 'sm', variant: 'outline', iconName: 'package', onClick: () => navigate('#campus-hub', { tab: 'supplies' }) }));
     if (has('book.give')) shortcuts.push(btn('教材管理', { size: 'sm', variant: 'outline', iconName: 'book-open', onClick: () => navigate('#campus-hub', { tab: 'books' }) }));
@@ -255,7 +286,10 @@ export async function dash(m) {
       botRow.push(el('section', { class: 'panel' },
         el('div', { class: 'panel-head' },
           el('div', {}, el('h2', { class: 'panel-title' }, '宿舍床位'), el('p', { class: 'panel-sub num' }, `共 ${dm.rooms} 间 · 已住 ${dm.used}/${dm.total}`)),
-          has('dorm.assign') ? btn('打开宿舍管理', { size: 'sm', variant: 'outline', onClick: () => navigate('#campus-hub', { tab: 'dorm', view: 'grid' }) }) : null
+          has('dorm.assign') ? el('div', { class: 'row gap-1' },
+            btn('男生宿舍', { size: 'sm', variant: 'outline', onClick: () => navigate('#campus-hub', { tab: 'dorm', sub: 'male' }) }),
+            btn('女生宿舍', { size: 'sm', variant: 'outline', onClick: () => navigate('#campus-hub', { tab: 'dorm', sub: 'female' }) })
+          ) : null
         ),
         el('div', { class: 'ring-wrap' },
           svgRing(occPct, occPct + '%', '入住率'),
@@ -288,7 +322,7 @@ export async function dash(m) {
                 el('span', {},
                   el('strong', {}, r.user_name || r.user || '系统'),
                   ' ',
-                  el('span', { style: 'font-weight:500' }, r.action),
+                  el('span', { style: 'font-weight:500' }, formatAuditAction(r.action)),
                   r.target ? el('span', { class: 'muted num' }, ` · ${r.target}`) : null
                 ),
                 el('span', { class: 'muted-sm num' }, fmtDT(r.at))

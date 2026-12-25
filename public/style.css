@@ -2362,8 +2362,8 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .col-picker-item.is-locked { opacity: 0.68; cursor: not-allowed; }
 
 .arrears-banner {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px;
-  padding: 12px 16px; margin-bottom: 14px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 10px;
+  padding: 14px 16px; margin-bottom: 14px;
   background: var(--tone-danger-bg); color: var(--tone-danger);
   border: 1px solid var(--tone-danger-bd); border-left: 4px solid var(--destructive);
   border-radius: var(--radius); font-size: var(--text-sm);
@@ -2371,7 +2371,7 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .arrears-banner strong { font-variant-numeric: tabular-nums; }
 .arrears-stat-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
-  gap: 10px; margin-bottom: 14px;
+  gap: 10px; margin-bottom: 0;
 }
 .arrears-stat-card {
   display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
@@ -3018,6 +3018,26 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .seat-brush-label { font-size: var(--text-xs); font-weight: 600; color: var(--foreground); white-space: nowrap; }
 .dorm-subpill.is-male.is-active { background: var(--tone-info-bg); border-color: var(--tone-info-bd); color: var(--tone-info); }
 .dorm-subpill.is-female.is-active { background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); color: var(--tone-danger); }
+
+/* 工作台开营 4 步初始化向导 */
+.onboard-guide {
+  padding: 16px 18px; border-radius: var(--radius-lg);
+  border: 1px solid var(--tone-info-bd); background: var(--tone-info-bg);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.onboard-steps {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;
+}
+.onboard-step {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px;
+  border-radius: var(--radius); border: 1px solid var(--border);
+  background: var(--card); color: var(--card-foreground); text-align: left;
+  cursor: pointer; transition: border-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.onboard-step:hover { border-color: var(--primary); transform: translateY(-1px); }
+.onboard-step.is-done { border-color: var(--tone-ok-bd); background: var(--tone-ok-bg); }
+.onboard-step-num { font-size: var(--text-xs); font-weight: 700; color: var(--primary); }
+.onboard-step.is-done .onboard-step-num { color: var(--tone-ok); }
 
 /* ==================== 13. 打印预览、@media print 与减弱动效 ==================== */
 .print-root { display: none; }

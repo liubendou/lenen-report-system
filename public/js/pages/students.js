@@ -2055,6 +2055,7 @@ export async function students(m) {
       next.delete('open_fields');
       const qs = next.toString();
       history.replaceState(null, '', qs ? `#students?${qs}` : '#students');
+      if (typeof state.syncNavHighlight === 'function') state.syncNavHighlight();
     }
   }
 
@@ -2209,8 +2210,8 @@ export async function students(m) {
   };
 
   const right = [
-    has('student.import') ? btn('学员导入', { variant: 'primary', iconName: 'upload', onClick: () => navigate('#import') }) : null,
-    canCreate ? btn('新建学员', { variant: 'outline', iconName: 'user-plus', onClick: openAddStudent }) : null,
+    has('student.import') ? btn('批量导入 Excel', { variant: 'primary', iconName: 'upload', onClick: () => navigate('#import') }) : null,
+    canCreate ? btn('+ 新增单个学员', { variant: 'outline', iconName: 'user-plus', onClick: openAddStudent }) : null,
     canCfgFields ? btn('字段设置', { variant: 'outline', iconName: 'sliders', onClick: openFieldSettingsDialog }) : null,
     canExport ? btn('导出报到离校总表 (.xlsx)', {
       variant: 'outline', iconName: 'file-spreadsheet',

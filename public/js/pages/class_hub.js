@@ -50,7 +50,7 @@ export async function classHub(m) {
     subCleanup = null;
   }
 
-  const unsubMeta = onDataChange(['classes', 'campuses'], () => {
+  const unsubMeta = onDataChange(['classes', 'campuses', 'classrooms', 'students'], () => {
     if (!hubCancelled) refreshMeta(true);
   });
 
@@ -253,7 +253,6 @@ export async function classHub(m) {
                   if (name) {
                     selectedClassName = name;
                     safeSet(CTX_CLASS_KEY, name);
-                    if (visibleTabs.length) activeTab = visibleTabs[0].key;
                   }
                   await refreshMeta(false);
                 },

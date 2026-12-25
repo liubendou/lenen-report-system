@@ -249,8 +249,9 @@ export async function checkin(m) {
       stationBarHost.replaceChildren();
       return;
     }
+    const coreCount = myCoreStations.length || effectiveStations.length;
     const lockSel = el('select', { class: 'select select-sm', 'aria-label': '锁定当前单工位' },
-      el('option', { value: '', selected: !lockedStationKey }, `全部到校站点（${effectiveStations.length} 站）`),
+      el('option', { value: '', selected: !lockedStationKey }, `全部到校站点（${coreCount} 站）`),
       ...effectiveStations.map(d => el('option', { value: d.key, selected: lockedStationKey === d.key }, `专注专岗：${d.stationName}`))
     );
     lockSel.addEventListener('change', () => setLockedStation(lockSel.value));
@@ -766,7 +767,7 @@ export async function checkin(m) {
             icon('alert-triangle', 16),
             el('span', {}, '学费未交清：不能办理报到，请提示学生先去财务交费')
           ),
-          btn('去财务收费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
+          btn('去财务交费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
         ));
       } else if (!fl.isWalkin && !fl.lodging_paid) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-unpaid' },
@@ -774,7 +775,7 @@ export async function checkin(m) {
             icon('alert-triangle', 16),
             el('span', {}, '学费已交清 · 住宿费未交清（住宿生不能分宿舍，请先去财务交住宿费）')
           ),
-          btn('去财务收费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
+          btn('去财务交住宿费', { size: 'sm', variant: 'outline', iconName: 'wallet', onClick: goPayFee })
         ));
       } else if (detail.fee_ok) {
         feeBanner.replaceChildren(el('div', { class: 'fee-gate-banner is-paid' },
@@ -1063,7 +1064,10 @@ export async function checkin(m) {
         const camArea = el('div');
         const canUndo = has('student.edit') && stu.status === '报到中' && !detail.fees.length && !detail.dorm && !detail.supplies.length && !detail.books.length && !detail.att.length && !detail.leaves.length;
 
-        const confirmBtn = canConfirm ? btn(stu.status === '已导入' ? '确认报到并生成报到号' : '保存现场采集', {
+        const confirmLabel = stu.status === '已导入'
+          ? (stu.report_no ? '确认完成报到' : '确认报到并生成报到号')
+          : '保存现场采集';
+        const confirmBtn = canConfirm ? btn(confirmLabel, {
           iconName: 'check',
           disabled: tuitionBlocked,
           title: tuitionBlocked ? '学费未交清，不能办理报到' : '',
@@ -1499,7 +1503,7 @@ export async function checkin(m) {
                       : btn('完成并接待下一位', { iconName: 'check', onClick: () => closeWorkbench(true) })
                   )
                 ),
-                el('p', { class: 'muted-sm', style: 'margin:8px 0 0' }, '该学员住宿方式为「走读」，系统已自动豁免住宿费且禁止分配宿舍。如实际需改为住宿，请先在「核对采集」或学员档案修改住宿方式。')
+                el('p', { class: 'muted-sm', style: 'margin:8px 0 0' }, '该学员住宿方式为「走读」，系统已自动豁免住宿费且禁止分配宿舍。如实际需改为住宿，请先在「学员报到」或学员档案修改住宿方式。')
               ),
               el('div', { class: 'row-between' },
                 renderPrevBtn(),
@@ -1603,7 +1607,7 @@ export async function checkin(m) {
                   const dRt = getDormRt(d) || `${d.beds}人间`;
                   const matched = isDormRtMatch(d);
                   const rtTag = stuRt ? (matched ? ` ✓${dRt}` : ` [跨户型:${dRt}]`) : ` · ${dRt}`;
-                  return el('option', { value: d.id }, `${d.class_id ? '[本班优先] ' : '[混合宿舍] '}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}${rtTag}）`);
+                  return el('option', { value: d.id }, `${d.class_id ? '[本班优先] ' : '[跨班混住] '}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}${rtTag}）`);
                 })
               : el('option', { value: '' }, `「${stuCampus || '未分校区'}」暂无可分配的「${stu.sex}」宿舍床位`)
           );
@@ -1649,7 +1653,7 @@ export async function checkin(m) {
                 },
                   el('strong', {}, `${d.building} ${d.room} · ${b.bed_name}`),
                   el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
-                    el('span', { class: 'muted-sm' }, isClassTier ? '本班优先' : '混合宿舍'),
+                    el('span', { class: 'muted-sm' }, isClassTier ? '本班优先' : '跨班混住'),
                     el('span', {
                       class: ['room-type-pill', stuRt ? (matched ? 'is-match' : 'is-mismatch') : ''].filter(Boolean).join(' '),
                     }, stuRt ? (matched ? `${dRt} · 匹配` : `${dRt} · 跨户型`) : dRt)
@@ -1660,7 +1664,7 @@ export async function checkin(m) {
             if (!chips.length) return null;
             return el('div', { class: 'stack-sm' },
               el('div', { class: 'row gap-1' },
-                pill(isClassTier ? '本班优先' : '混合宿舍', isClassTier ? 'info' : 'neutral'),
+                pill(isClassTier ? '本班优先' : '跨班混住', isClassTier ? 'info' : 'neutral'),
                 el('span', { class: 'muted-sm' }, title)
               ),
               el('div', { class: 'bed-picker-grid' }, ...chips)
@@ -1702,18 +1706,8 @@ export async function checkin(m) {
                     btn('顺序紧凑一键秒分', { variant: 'outline', disabled: !avail.length, onClick: (e) => quickAssign(e.currentTarget, 'compact') })
                   ),
                   renderBedGroup(`本班（${stuClass || '—'}）专属空铺`, classDorms, true),
-                  renderBedGroup('本校区混合宿舍空铺', mixedDorms, false),
-                  !avail.length ? el('div', { class: 'notice', 'data-tone': 'warn' }, `「${stuCampus || '未分校区'}」暂无可分配给该生的空床（请前往宿舍页建房或设置混合/本班专属宿舍）`) : null,
-                  el('div', { class: 'row gap-2' },
-                    sel,
-                    btn('分配到选定宿舍', {
-                      variant: 'outline', disabled: !avail.length,
-                      onClick: (e) => {
-                        const targetDorm = avail.find(x => String(x.id) === sel.value);
-                        if (targetDorm) assignBed(e.currentTarget, targetDorm, null);
-                      },
-                    })
-                  )
+                  renderBedGroup('本校区跨班混住空铺（同性别）', mixedDorms, false),
+                  !avail.length ? el('div', { class: 'notice', 'data-tone': 'warn' }, `「${stuCampus || '未分校区'}」暂无可分配给该生的同性别空床（请前往「校区管理 → ${stu.sex}生宿舍」建房）`) : null
                 ),
             el('div', { class: 'row-between' },
               renderPrevBtn(),
@@ -1794,14 +1788,22 @@ export async function checkin(m) {
               el('div', { class: 'row gap-2' },
                 cat.length ? btn('保存物资并下一步', {
                   iconName: 'check',
-                  onClick: (e) => runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_id: stu.id, items: items.map(x => x.get()), ...overridePayload('supplies') }), {
-                    onDone: async () => {
-                      sfx('ok');
-                      toast('物资已保存', 'ok');
-                      await refreshDetail();
-                      advanceOrFinish();
-                    },
-                  }),
+                  onClick: (e) => {
+                    const payloadItems = items.map(x => x.get());
+                    const anyChangedOrGiven = payloadItems.some(x => x.status !== '未领' || (recs.get(x.item_id) && recs.get(x.item_id).status !== x.status));
+                    if (!anyChangedOrGiven) {
+                      toast('请先点击上方「已领 / 缺」标记物资，或点击右侧「跳过」进入下一站', 'warn');
+                      return;
+                    }
+                    return runAction(e.currentTarget, () => api('/api/supply/batch-set', { student_id: stu.id, items: payloadItems, ...overridePayload('supplies') }), {
+                      onDone: async () => {
+                        sfx('ok');
+                        toast('物资已保存', 'ok');
+                        await refreshDetail();
+                        advanceOrFinish();
+                      },
+                    });
+                  },
                 }) : null,
                 nextStepKey() ? btn('跳过', { size: 'sm', variant: 'ghost', onClick: () => switchStep(nextStepKey()) }) : null
               )

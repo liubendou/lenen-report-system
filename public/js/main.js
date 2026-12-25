@@ -40,7 +40,7 @@ const CLASS_ANY_PERM = [
 const NAV_DOMAINS = [
   {
     key: 'overview',
-    label: '工作台或概览',
+    label: '工作台概览',
     mobLabel: '概览',
     href: '#overview',
     ico: 'layout-dashboard',
@@ -153,7 +153,7 @@ const NAV_DOMAINS = [
 
 // 核心路由表
 const ROUTE_DEFS = {
-  overview: { label: '工作台或概览', perm: null, fn: dash, domain: 'overview' },
+  overview: { label: '工作台概览', perm: null, fn: dash, domain: 'overview' },
   'campus-hub': { label: '校区管理', perm: CAMPUS_ANY_PERM, fn: campusHub, domain: 'campus-hub' },
   students: { label: '学员管理', perm: ['student.view', 'student.import', 'student.create', 'student.edit'], fn: students, domain: 'students' },
   'class-hub': { label: '班级管理', perm: CLASS_ANY_PERM, fn: classHub, domain: 'class-hub' },
@@ -863,7 +863,7 @@ state.syncNavHighlight = syncNavHighlight;
 state.onSseStatus = updateSseDot;
 state.onBranding = updateBranding;
 state.onUserUpdated = updateUserDisplay;
-state.refreshBadges = () => scheduleRefreshBadges(false);
+state.refreshBadges = () => scheduleRefreshBadges(true);
 
 function resetSessionState() {
   disconnectEvents();

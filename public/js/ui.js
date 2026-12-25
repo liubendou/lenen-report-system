@@ -638,35 +638,67 @@ export function classCombo(value = '', classes = [], placeholder = '选已有班
   return box;
 }
 
-/* ---- 审计日志 JSON 明细转易读中文摘要 ---- */
+/* ---- 审计日志动作与 JSON 明细转易读中文摘要 ---- */
+export function formatAuditAction(action) {
+  return String(action || '').replace(/水卡/g, '校园卡');
+}
+
 export function formatAuditDetail(action, raw) {
   const s = String(raw || '').trim();
   if (!s) return '—';
-  if (!s.startsWith('{')) return s;
+  if (!s.startsWith('{')) return s.replace(/水卡/g, '校园卡');
   try {
     const o = JSON.parse(s);
     if (!o || typeof o !== 'object') return s;
     const labels = {
       student_id: '学生#', id: '#', item: '项目', amount: '金额 ¥', paid: '已缴',
       method: '方式', name: '姓名', phone: '手机', class: '班级', class_name: '班级',
-      building: '楼栋', floor: '层', room: '房号', sex: '性别', beds: '床位',
+      campus: '校区', building: '楼栋', floor: '层', room: '房号', sex: '性别', beds: '床位',
       status: '状态', note: '备注', reason: '事由', from: '起', to: '止',
       exam: '考试', subject: '科目', value: '分数', refund: '退押金 ¥',
-      refund_note: '扣损备注', pass: '通过', action: '动作', position_id: '岗位#',
-      dorm_id: '宿舍#', delta: '增减', date: '日期',
+      refund_note: '扣损备注', pass: '通过', clean_ok: '查房通过', action: '动作',
+      position_id: '岗位#', dorm_id: '宿舍#', delta: '增减', date: '日期',
+      deduct_key: '钥匙扣款 ¥', deduct_damage: '资产扣款 ¥', deduct_hygiene: '卫生扣款 ¥',
+      deduct_supply: '物资扣款 ¥', receipt_signed: '收据核验', card_no: '校园卡号',
     };
     const parts = [];
     for (const [k, v] of Object.entries(o)) {
       if (v === '' || v === null || v === undefined) continue;
+      if (k === 'items' && v && typeof v === 'object' && !Array.isArray(v)) {
+        const vals = Object.values(v);
+        const badCnt = vals.filter(x => x && x.ok === false).length;
+        parts.push(badCnt ? `检查${vals.length}项(${badCnt}项异常)` : `检查${vals.length}项(全正常)`);
+        continue;
+      }
+      if (k === 'sign_png' || k === 'photo_b64') continue;
       const lb = labels[k] || k;
       if (typeof v === 'boolean') parts.push(`${lb}:${v ? '是' : '否'}`);
       else if (Array.isArray(v)) parts.push(`${lb}(${v.length}项)`);
-      else if (typeof v === 'object') parts.push(`${lb}:${JSON.stringify(v).slice(0, 60)}`);
-      else parts.push(`${lb}${lb.endsWith('#') || lb.endsWith('¥') ? '' : ':'}${v}`);
+      else if (typeof v === 'object') parts.push(`${lb}(${Object.keys(v).length}项)`);
+      else parts.push(`${lb}${lb.endsWith('#') || lb.endsWith('¥') ? '' : ':'}${String(v).replace(/水卡/g, '校园卡')}`);
     }
     return parts.join(' · ') || s;
   } catch {
-    return s;
+    if (s.startsWith('{')) {
+      const fallback = [];
+      const sidM = s.match(/"student_id"\s*:\s*(\d+)/);
+      if (sidM) fallback.push(`学生#${sidM[1]}`);
+      if (s.includes('"items"')) {
+        const okCnt = (s.match(/"ok"\s*:\s*true/g) || []).length;
+        const badCnt = (s.match(/"ok"\s*:\s*false/g) || []).length;
+        if (okCnt + badCnt > 0) {
+          fallback.push(badCnt ? `检查项(${okCnt}项正常/${badCnt}项异常)` : `检查项(${okCnt}项全正常)`);
+        }
+      }
+      const cleanM = s.match(/"clean_ok"\s*:\s*(true|false)/);
+      if (cleanM) fallback.push(`查房:${cleanM[1] === 'true' ? '通过' : '待整改'}`);
+      const refM = s.match(/"refund"\s*:\s*([\d.]+)/);
+      if (refM) fallback.push(`退押金 ¥${refM[1]}`);
+      const noteM = s.match(/"note"\s*:\s*"([^"]+)"/);
+      if (noteM && noteM[1]) fallback.push(`备注:${noteM[1].slice(0, 40)}`);
+      if (fallback.length) return fallback.join(' · ').replace(/水卡/g, '校园卡');
+    }
+    return s.replace(/水卡/g, '校园卡');
   }
 }
 

@@ -286,8 +286,12 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
   const cpSel = buildCampusSelect(campusNames, defaultCampus, false);
   cpSel.className = 'select input-sm';
 
-  const existingBuildings = [...new Set(dorms.map(d => d.building).filter(Boolean))].sort();
-  const bCombo = classCombo(activeBuilding || existingBuildings[0] || '1号楼', existingBuildings, '如 1号楼 / A栋', 'input input-sm');
+  const allBuildings = [...new Set(dorms.map(d => d.building).filter(Boolean))].sort();
+  const sameSexBuildings = [...new Set(dorms.filter(d => d.sex === defaultSex).map(d => d.building).filter(Boolean))].sort();
+  const fallbackBld = sameSexBuildings[0]
+    || (defaultSex === '女' && allBuildings.includes('1号楼') ? '2号楼' : (allBuildings[0] || '1号楼'));
+  const initBld = (activeBuilding && sameSexBuildings.includes(activeBuilding)) ? activeBuilding : fallbackBld;
+  const bCombo = classCombo(initBld, sameSexBuildings.length ? sameSexBuildings : allBuildings, '如 1号楼 / 2号楼 / A栋', 'input input-sm');
   const fStart = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '100', value: '1' });
   const fEnd = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '100', value: '1' });
   const numStart = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '999', value: '1' });
@@ -548,7 +552,15 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
     floorSexMap.clear();
     rebuild();
   });
-  [bCombo.input, fStart, fEnd, numStart, numEnd, prefix].forEach(x => x.addEventListener('input', rebuild));
+  bCombo.input.addEventListener('input', () => {
+    floorSexMap.clear();
+    rebuild();
+  });
+  bCombo.input.addEventListener('change', () => {
+    floorSexMap.clear();
+    rebuild();
+  });
+  [fStart, fEnd, numStart, numEnd, prefix].forEach(x => x.addEventListener('input', rebuild));
   [paritySel, fmtSel].forEach(x => x.addEventListener('change', rebuild));
   defSex.addEventListener('change', applyDefaultSexToAll);
   defBeds.addEventListener('change', applyDefaultBedsToAll);

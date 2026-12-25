@@ -101,7 +101,10 @@ export function openClassDialog({ existing = null, defaultCampusId = null, campu
         style: 'min-height:80px;width:100%;resize:vertical',
         placeholder: '输入班级名称；支持一次建多个（逗号/顿号/换行分隔）\n如：理26-1班, 理26-2班',
       });
-  const initCid = existing ? (existing.campus_id ? String(existing.campus_id) : '') : (defaultCampusId ? String(defaultCampusId) : '');
+  const autoCid = defaultCampusId
+    ? String(defaultCampusId)
+    : (campusItems.length ? String(campusItems[0].id) : '');
+  const initCid = existing ? (existing.campus_id ? String(existing.campus_id) : '') : autoCid;
   const cpSel = el('select', { class: 'select', 'aria-label': '所属校区' },
     el('option', { value: '', selected: initCid === '' }, '暂不绑定校区'),
     ...campusItems.map(cp => el('option', { value: String(cp.id), selected: initCid === String(cp.id) }, cp.name))

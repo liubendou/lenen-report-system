@@ -550,6 +550,11 @@ export async function supplies(m) {
   logsWrap.append(logsPanel.el);
 
   function renderCampusBar() {
+    if ((location.hash || '').startsWith('#campus-hub') && activeCampus && activeCampus !== '__none__') {
+      campusBarHost.hidden = true;
+      campusBarHost.replaceChildren();
+      return;
+    }
     buildCampusPillsBar({
       host: campusBarHost,
       campusItems,
@@ -1051,7 +1056,7 @@ export async function supplies(m) {
   );
 
   m.append(
-    pageHeader('物资登记', '按校区独立管理物资库存与发放；支持预警看板、出入库盘点、误操作修正与流水撤销', [
+    pageHeader('物资管理', '按校区独立管理宿舍物资库存与发放；支持预警看板、出入库盘点、误操作修正与流水撤销', [
       tabSeg,
       canExport ? btn('导出 Excel', {
         variant: 'outline', iconName: 'download',
@@ -1112,6 +1117,11 @@ export async function books(m) {
   logsWrap.append(logsPanel.el);
 
   function renderCampusBar() {
+    if ((location.hash || '').startsWith('#campus-hub') && activeCampus && activeCampus !== '__none__') {
+      campusBarHost.hidden = true;
+      campusBarHost.replaceChildren();
+      return;
+    }
     buildCampusPillsBar({
       host: campusBarHost,
       campusItems,
@@ -1607,7 +1617,7 @@ export async function books(m) {
   );
 
   m.append(
-    pageHeader('教材发书', '按校区独立管理教材库存与发放；支持预警看板、出入库盘点、改数量修正与流水撤销', [
+    pageHeader('教材管理', '按校区独立管理教材库存与发放；支持预警看板、出入库盘点、改数量修正与流水撤销', [
       tabSeg,
       canExport ? btn('导出 Excel', {
         variant: 'outline', iconName: 'download',

@@ -686,12 +686,13 @@ async function mountReportTab(m, hp) {
     },
   }) : null;
 
+  const inClassHubReport = (location.hash || '').startsWith('#class-hub') && Boolean(curClass);
   m.append(
     el('div', { class: 'stack' },
       el('section', { class: 'panel stack-sm' },
         el('div', { class: 'att-period-bar' },
           el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
-            clsSel,
+            inClassHubReport ? pill(`当前班级：${curClass}`, 'info') : clsSel,
             dateInp,
             btn('今天', { size: 'sm', variant: 'outline', onClick: () => { curDate = todaySh(); dateInp.value = curDate; loadRoster(false); } })
           ),
@@ -961,9 +962,14 @@ export async function attendance(m, defaultTab = '') {
     const my = ++mountSeq;
     cleanupSub();
     activeTab = tabKey;
-    const tabHp = firstMount ? hp : new URLSearchParams();
-    firstMount = false;
     const isHubNow = (location.hash || '').split('?')[0] === '#class-hub';
+    const liveHp = getHashParams();
+    const tabHp = firstMount ? hp : new URLSearchParams();
+    if (!firstMount && isHubNow) {
+      if (liveHp.get('class_name')) tabHp.set('class_name', liveHp.get('class_name'));
+      if (liveHp.get('campus')) tabHp.set('campus', liveHp.get('campus'));
+    }
+    firstMount = false;
     setHashParams(isHubNow ? { att_tab: tabKey } : { tab: tabKey });
 
     let fnCleanup = null;
@@ -998,7 +1004,7 @@ export async function attendance(m, defaultTab = '') {
   });
 
   m.append(
-    pageHeader('考勤请假', '一站式处理刷卡门禁打卡、班主任 5 秒时段点名上报与请假销假'),
+    pageHeader('学员考勤', '一站式处理刷卡门禁打卡、班主任 5 秒时段点名上报与请假销假'),
     el('div', { class: 'inv-hub-bar mb-2' }, seg),
     tabHost
   );

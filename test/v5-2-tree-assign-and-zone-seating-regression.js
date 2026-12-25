@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.2.1 与 170 条路由',
-      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.2.1'),
+    ok('服务启动日志确认版本 5.3.0 与 170 条路由',
+      proc.getStdout().includes('路由 170 条') && proc.getStdout().includes('5.3.0'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -467,6 +467,16 @@ function walkJsFiles(dir, out = []) {
       autoDryF.status === 200 && (autoDryF.j.details || []).every(x => x.sex === '女'),
       JSON.stringify(autoDryF.j));
 
+    // v5.3.0: 考勤上报名单排除未到校「已导入」学员 + 无照片班级巡查允许电脑端提交
+    const attUnarrived = await adm.call('GET', '/api/att-reports/roster?class_name=' + encodeURIComponent('临床1班'));
+    const hasImportedInAtt = (attUnarrived.j && attUnarrived.j.roster || []).some(r => r.status === '已导入');
+    const patrolTextOnly = await adm.call('POST', '/api/patrols/log/submit', {
+      campus: '东校区', patrol_type: 'class', class_name: '临床1班', location: '临床1班', time_slot: '正课', content: '电脑端文字巡查正常', result: 'normal',
+    });
+    ok('v5.3.0 考勤上报排除未到校「已导入」学员且电脑端文字巡查(无照片)可提交 200',
+      attUnarrived.status === 200 && !hasImportedInAtt && patrolTextOnly.status === 200,
+      JSON.stringify({ attSt: attUnarrived.status, hasImportedInAtt, patSt: patrolTextOnly.status }));
+
     // ================= 6. 前端静态安全红线检查 =================
     console.log('6. 全仓前端静态安全红线检查');
     const jsFiles = walkJsFiles(path.join(ROOT, 'public', 'js'));
@@ -498,7 +508,7 @@ function walkJsFiles(dir, out = []) {
       prSrc.includes('pr-seat-zone-head') && mainSrc.includes('男生宿舍') && mainSrc.includes('女生宿舍') && dormSrc.includes('getScopedDorms'),
       JSON.stringify({ innerHtmlHits, storageHits, verHits, nullChildHits }));
 
-    console.log(`\nv5.2.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    console.log(`\nv5.3.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

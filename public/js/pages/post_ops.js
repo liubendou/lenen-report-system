@@ -473,7 +473,7 @@ async function mountPatrolsTab(host) {
     const locInp = el('input', { class: 'input', maxlength: 60, value: task ? task.location : '', placeholder: '巡查地点（必填）' });
     const slotInp = el('input', { class: 'input', maxlength: 30, value: task ? task.time_slot : '晚查', placeholder: '时段' });
     const contentInp = el('textarea', { class: 'input', rows: 3, maxlength: 500, placeholder: '请记录现场情况（必填，如门禁正常/卫生整洁/发现异常）' });
-    const uploader = createPhotoUploader({ module: 'patrol', campus: defCp, label: '巡查现场照片（必填）', required: true });
+    const uploader = createPhotoUploader({ module: 'patrol', campus: defCp, label: '巡查现场照片（选填，建议上传）', required: false });
     cpSel.addEventListener('change', () => uploader.setCampus(cpSel.value));
 
     let resultVal = 'normal';
@@ -492,8 +492,8 @@ async function mountPatrolsTab(host) {
     }, 'seg-sm');
 
     openDialog({
-      title: task ? `任务打卡：${task.location}` : '现场巡查拍照打卡',
-      description: '须上传 1 张现场照片；巡查人员与打卡时间由系统自动记录。',
+      title: task ? `任务打卡：${task.location}` : '校园巡查记录',
+      description: '支持电脑端纯文字记录，或手机端随手拍上传现场照片；巡查人员与打卡时间由系统自动记录。',
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'grid-2' },
           el('div', { class: 'field' }, el('label', {}, '校区'), cpSel),
@@ -515,9 +515,8 @@ async function mountPatrolsTab(host) {
             if (uploader.isUploading()) { toast('照片正在上传，请稍候', 'warn'); return false; }
             const location = locInp.value.trim();
             const content = contentInp.value.trim();
-            const media_id = uploader.getMediaId();
+            const media_id = uploader.getMediaId() || null;
             if (!location) { toast('请填写巡查地点', 'warn'); locInp.focus(); return false; }
-            if (!media_id) { toast('巡查打卡必须上传 1 张现场照片', 'warn'); return false; }
             if (!content) { toast('请填写巡查说明', 'warn'); contentInp.focus(); return false; }
             const r = await runAction(event && event.currentTarget, () => api('/api/patrols/log/submit', {
               task_id: task ? task.id : null,
@@ -1011,7 +1010,7 @@ export async function renderClassPatrol(m, { className = '', campus = '' } = {})
       maxlength: 500,
       placeholder: '记录课堂纪律、学习状态、到课情况或异常说明（必填）…',
     });
-    const uploader = createPhotoUploader({ module: 'patrol', campus: cpName, label: '巡查现场照片（必填）', required: true });
+    const uploader = createPhotoUploader({ module: 'patrol', campus: cpName, label: '巡查现场照片（选填，建议上传）', required: false });
     let resultVal = 'normal';
     const escSel = el('select', { class: 'select select-sm' },
       el('option', { value: '' }, '不转报工单'),
@@ -1038,8 +1037,7 @@ export async function renderClassPatrol(m, { className = '', campus = '' } = {})
         const target = e && e.currentTarget;
         if (uploader.isUploading()) { toast('照片正在上传，请稍候', 'warn'); return; }
         const content = contentInp.value.trim();
-        const media_id = uploader.getMediaId();
-        if (!media_id) { toast('班级巡查打卡须上传 1 张现场照片', 'warn'); return; }
+        const media_id = uploader.getMediaId() || null;
         if (!content) { toast('请填写课堂纪律与巡查说明', 'warn'); contentInp.focus(); return; }
         const r = await runAction(target, () => api('/api/patrols/log/submit', {
           campus: cpName,
