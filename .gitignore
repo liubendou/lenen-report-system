@@ -34,4 +34,5 @@ reader-bridge/**/*.exe
 reader-bridge/**/*.dll
 reader-bridge/**/*.msi
 reader-bridge/**/*.dat
+reader-bridge/**/*.res
 

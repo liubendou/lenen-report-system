@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.4.1 与 171 条路由',
-      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.4.1'),
+    ok('服务启动日志确认版本 5.4.2 与 171 条路由',
+      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.4.2'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -508,30 +508,31 @@ function walkJsFiles(dir, out = []) {
       prSrc.includes('pr-seat-zone-head') && mainSrc.includes('男生宿舍') && mainSrc.includes('女生宿舍') && dormSrc.includes('getScopedDorms'),
       JSON.stringify({ innerHtmlHits, storageHits, verHits, nullChildHits }));
 
-    // v5.4.1: 身份证读卡器 CSP connect-src + idcard_reader.js 模块服务 + 刷卡按姓名匹配 + 读卡助手压缩包受保护下载
+    // v5.4.2: 身份证读卡器 CSP connect-src + idcard_reader.js 模块服务 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=51');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=52');
     const readerJsText = await readerJs.text();
-    ok('v5.4.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=51 正常重写依赖版本',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=51'),
+    ok('v5.4.2 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=52 正常重写依赖版本',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=52'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
-    // 验证 /api/tools/idcard-reader-win 未登录 401、缺包返回 available:false & 404、放包后返回 available:true & 200 application/zip
+    // 验证 /api/tools/idcard-reader-win 未登录 401、缺包返回 available:false & 404、放 EXE 后返回 available:true & 200 octet-stream
     const dlAnon = await fetch(BASE + '/api/tools/idcard-reader-win');
     const dlCheck0 = await adm.call('GET', '/api/tools/idcard-reader-win?check=1');
     const dlMiss = await adm.call('GET', '/api/tools/idcard-reader-win');
     const dlDir = path.join(dataDir, 'downloads');
     fs.mkdirSync(dlDir, { recursive: true });
-    fs.writeFileSync(path.join(dlDir, 'lenen-idcard-reader-win.zip'), Buffer.from('PK\x03\x04TESTZIP'));
+    const fakeExe = Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x54, 0x45, 0x53, 0x54]);
+    fs.writeFileSync(path.join(dlDir, 'lenen-idcard-setup.exe'), fakeExe);
     const dlCheck1 = await adm.call('GET', '/api/tools/idcard-reader-win?check=1');
     const dlOk = await adm.call('GET', '/api/tools/idcard-reader-win');
-    ok('v5.4.1 Windows 读卡助手下载接口鉴权(401)、探活(check=1)与 ZIP 流式下载(200)均正常',
+    ok('v5.4.2 Windows 读卡助手单文件 EXE 下载接口鉴权(401)、探活(format=exe)与流式下载(200)均正常',
       dlAnon.status === 401 &&
       dlCheck0.status === 200 && dlCheck0.j.available === false &&
       dlMiss.status === 404 &&
-      dlCheck1.status === 200 && dlCheck1.j.available === true && dlCheck1.j.size === 11 &&
-      dlOk.status === 200 && /application\/zip/.test(dlOk.headers.get('content-type') || ''),
+      dlCheck1.status === 200 && dlCheck1.j.available === true && dlCheck1.j.format === 'exe' && dlCheck1.j.size === fakeExe.length &&
+      dlOk.status === 200 && /octet-stream/.test(dlOk.headers.get('content-type') || ''),
       JSON.stringify({ anon: dlAnon.status, c0: dlCheck0.j, miss: dlMiss.status, c1: dlCheck1.j, ok: dlOk.status }));
 
     // 预导入无身份证学员，通过读卡器传入 { idcard, name, sex } 自动唯一命中并标记 name_no_idcard

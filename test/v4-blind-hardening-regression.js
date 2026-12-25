@@ -161,7 +161,7 @@ async function stopServer(srv) {
     const rOff403 = await uView.call('GET', '/api/office/list');
     const rWc403 = await uView.call('GET', '/api/watercards/list');
     ok('未登录 /api/me 与低权 /api/settings 剔除 sms_*；低权 /api/classes 隐藏 teachers 且 4 列表不再对 student.view 放行',
-      meAnon.version === '5.4.1' && anonSmsKeys.length === 0 && lowSmsKeys.length === 0 &&
+      meAnon.version === '5.4.2' && anonSmsKeys.length === 0 && lowSmsKeys.length === 0 &&
       (!clsLow.teachers || clsLow.teachers.length === 0) &&
       (clsLow.classes || []).every(c => c !== '睦佳一班') &&
       [rCls403, rSms403, rOff403, rWc403].every(r => r.status === 403),

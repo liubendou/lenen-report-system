@@ -1,6 +1,6 @@
 {
   "name": "lenen-report-system",
-  "version": "5.4.1",
+  "version": "5.4.2",
   "private": true,
   "description": "乐恩教育（河北专接本）线下课程内部报到管理系统（零 npm 运行时依赖）",
   "main": "server.js",

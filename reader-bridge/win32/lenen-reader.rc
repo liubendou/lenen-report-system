@@ -1,0 +1,28 @@
+#include <winver.h>
+
+101 ICON "lenen-reader.ico"
+
+1 VERSIONINFO
+FILEVERSION     1,1,0,0
+PRODUCTVERSION  1,1,0,0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404B0"
+    BEGIN
+      VALUE "CompanyName",      "Lenen Education"
+      VALUE "FileDescription",  "Lenen ID Card Reader Helper"
+      VALUE "FileVersion",      "1.1.0.0"
+      VALUE "InternalName",     "LenenReader"
+      VALUE "OriginalFilename", "LenenReader.exe"
+      VALUE "ProductName",      "Lenen ID Card Reader"
+      VALUE "ProductVersion",   "1.1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0804, 1200
+  END
+END

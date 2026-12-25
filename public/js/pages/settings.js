@@ -408,15 +408,15 @@ export async function settings(m) {
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
         el('div', {},
           el('h2', { class: 'panel-title' }, '现场硬件工具 · 二代身份证读卡助手'),
-          el('p', { class: 'panel-sub' }, '适用山东卡尔 KT8003(M) 及标准公安部 USB-SAM 读卡器；绿色免安装，含官方 USB 驱动与一键开机自启')
+          el('p', { class: 'panel-sub' }, '适用山东卡尔 KT8003(M) 及标准公安部 USB-SAM 读卡器；单文件 EXE 一键安装，自动装好官方 USB 驱动、托盘静默运行与开机自启')
         ),
         el('div', { class: 'row gap-2' },
           btn('安装与使用指引', { size: 'sm', variant: 'outline', iconName: 'info', onClick: () => openReaderHelpDialog() }),
-          btn('下载 Windows 读卡助手 (.zip)', {
+          btn('下载读卡助手安装包 (.exe)', {
             size: 'sm',
             iconName: 'download',
-            onClick: (e) => runAction(e.currentTarget, () => downloadFile('/api/tools/idcard-reader-win', '乐恩身份证读卡助手-Win.zip'), {
-              okMsg: '开始下载 Windows 读卡助手',
+            onClick: (e) => runAction(e.currentTarget, () => downloadFile('/api/tools/idcard-reader-win', '乐恩身份证读卡助手-安装包.exe'), {
+              okMsg: '开始下载 Windows 读卡助手安装包',
             }),
           })
         )

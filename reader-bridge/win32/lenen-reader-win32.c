@@ -1,24 +1,26 @@
 /*
- * 乐恩身份证读卡助手（Windows 原生 32 位绿色版）
- * - 零外部运行时依赖：直接调用同目录下的 sdtapi.dll + wlt.dll (+ license.dat)
+ * 乐恩身份证读卡助手（Windows 原生 32 位托盘静默版）
+ * - 无黑框窗口：驻留 Windows 右下角系统托盘，纯 Unicode 菜单（绝无乱码），支持一键开关开机自启
+ * - 零外部运行时依赖：仅链接系统自带 KERNEL32 / USER32 / SHELL32 / ADVAPI32 / WS2_32 / msvcrt
+ * - 直接调用同目录下的 sdtapi.dll + wlt.dll (+ license.dat)
  * - 仅监听本机回环 127.0.0.1:19196，提供 HTTP + SSE 接口并带 CORS / Private-Network 响应头
  * - 内存内直接将 WLT 1024B 照片解码并封装为标准 24 位 BMP Base64（不写磁盘临时文件，RGB->BGR 通道修正）
- * - 编译命令 (Linux 交叉编译):
- *     i686-w64-mingw32-gcc -O2 -Wall -Wextra -s -o 乐恩读卡助手.exe lenen-reader-win32.c -lws2_32 -lwinmm
  */
+#define UNICODE
+#define _UNICODE
 #define _WIN32_WINNT 0x0600
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <mmsystem.h>
+#include <shellapi.h>
 #include <process.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
-#define APP_VERSION "1.0.0"
+#define APP_VERSION "1.1.0"
 #define LISTEN_PORT 19196
 #define MAX_SSE_CLIENTS 32
 #define PHOTO_W 102
@@ -26,6 +28,18 @@
 #define RAW_RGB_BYTES (PHOTO_W * PHOTO_H * 3)         /* 38556 */
 #define BMP_STRIDE (((PHOTO_W * 3) + 3) & ~3)         /* 308 */
 #define BMP_TOTAL_BYTES (54 + BMP_STRIDE * PHOTO_H)   /* 38862 */
+
+#define IDI_APP_ICON 101
+#define WM_TRAYICON  (WM_APP + 1)
+#define WM_UPD_TRAY  (WM_APP + 2)
+#define IDM_STATUS   1001
+#define IDM_OPEN_WEB 1002
+#define IDM_AUTOSTART 1003
+#define IDM_EXIT     1004
+
+static const wchar_t *TRAY_WND_CLASS = L"LenenIdCardReaderTrayWnd";
+static const wchar_t *RUN_KEY_PATH   = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const wchar_t *RUN_VAL_NAME   = L"LenenIdCardReader";
 
 /* ---- sdtapi.dll (__stdcall) ---- */
 typedef int (__stdcall *fn_SDT_OpenPort)(int iPort);
@@ -57,6 +71,9 @@ static fn_wlt_unpack          pWltUnpack           = NULL;
 
 static volatile LONG g_running = 1;
 static SOCKET g_listen_sock = INVALID_SOCKET;
+static HWND   g_hwnd = NULL;
+static NOTIFYICONDATAW g_nid;
+static wchar_t g_exe_path[MAX_PATH] = L"";
 
 static CRITICAL_SECTION g_sam_cs;
 static int  g_port = 0;
@@ -151,10 +168,9 @@ static void base64_encode(const unsigned char *in, size_t in_len, char *out) {
         uint32_t t = (a << 16) | (b << 8) | c;
         out[o++] = tbl[(t >> 18) & 63];
         out[o++] = tbl[(t >> 12) & 63];
-        out[o++] = (i > in_len + 1) ? '=' : tbl[(t >> 6) & 63];
-        out[o++] = (i > in_len) ? '=' : tbl[t & 63];
+        out[o++] = tbl[(t >> 6) & 63];
+        out[o++] = tbl[t & 63];
     }
-    /* Fix padding precisely */
     size_t mod = in_len % 3;
     if (mod == 1) { out[o - 2] = '='; out[o - 1] = '='; }
     else if (mod == 2) { out[o - 1] = '='; }
@@ -176,13 +192,11 @@ static char *decode_wlt_to_bmp_data_url(const unsigned char *wlt_buf, unsigned i
         free(rgb);
         return NULL;
     }
-    /* BITMAPFILEHEADER (14 bytes) */
     bmp[0] = 'B'; bmp[1] = 'M';
     uint32_t fsize = BMP_TOTAL_BYTES;
     uint32_t offbits = 54;
     memcpy(bmp + 2, &fsize, 4);
     memcpy(bmp + 10, &offbits, 4);
-    /* BITMAPINFOHEADER (40 bytes) */
     uint32_t bisize = 40;
     int32_t  biw = PHOTO_W;
     int32_t  bih = PHOTO_H;
@@ -196,7 +210,6 @@ static char *decode_wlt_to_bmp_data_url(const unsigned char *wlt_buf, unsigned i
     memcpy(bmp + 28, &bibit, 2);
     memcpy(bmp + 34, &biimg, 4);
 
-    /* 逐行写入 BMP（RGB -> BGR 交换，每行末尾自动补 2 字节 0 对齐至 308B） */
     for (int row = 0; row < PHOTO_H; row++) {
         const unsigned char *srow = rgb + (size_t)row * (PHOTO_W * 3);
         unsigned char *drow = bmp + 54 + (size_t)row * BMP_STRIDE;
@@ -319,7 +332,6 @@ static int sam_ensure_connected_locked(int force) {
     return 0;
 }
 
-/* 返回动态分配的 card JSON 字符串（调用方负责 free）；无卡/错误返回 NULL 并设置 out_code */
 static char *sam_read_card_locked(int allow_reset_retry, char *out_code, size_t code_sz) {
     if (!sam_ensure_connected_locked(allow_reset_retry)) {
         snprintf(out_code, code_sz, "NO_READER");
@@ -330,7 +342,6 @@ static char *sam_read_card_locked(int allow_reset_retry, char *out_code, size_t 
     int r1 = pSDT_StartFindIDCard(g_port, iin, 0);
     if (r1 != 0x9F) {
         if (r1 != 0x80) {
-            /* 可能是 USB 拔出，核验 SAM 状态 */
             char check_sam[96] = {0};
             if (pSDT_GetSAMIDToStr(g_port, check_sam, 0) != 0x90) {
                 sam_close_locked();
@@ -396,16 +407,6 @@ static char *sam_read_card_locked(int allow_reset_retry, char *out_code, size_t 
     json_escape(vfrom, e_vf, sizeof(e_vf));
     json_escape(vto, e_vt, sizeof(e_vt));
 
-    /* 脱敏终端日志（不输出完整身份证号与住址） */
-    char masked_id[32] = "***";
-    if (strlen(idcard) == 18) {
-        snprintf(masked_id, sizeof(masked_id), "%.6s********%.4s", idcard, idcard + 14);
-    }
-    printf("[乐恩读卡助手] 读卡成功: %s (%s) %s %s\n",
-           name[0] ? "已识别" : "未知", sex, masked_id, photo_url ? "[含证件照]" : "[无照片]");
-    fflush(stdout);
-
-    /* Unix 毫秒时间戳 */
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
@@ -464,13 +465,8 @@ static unsigned __stdcall poller_thread(void *arg) {
             last_conn = now_conn;
             char st[512];
             build_status_json(st, sizeof(st));
-            if (now_conn) {
-                printf("[乐恩读卡助手] 读卡器已连接 (USB端口 %d, SAM: %s)\n", g_port, g_sam_id);
-            } else {
-                printf("[乐恩读卡助手] 等待读卡器插入 USB...\n");
-            }
-            fflush(stdout);
             sse_broadcast("status", st);
+            if (g_hwnd) PostMessageW(g_hwnd, WM_UPD_TRAY, (WPARAM)now_conn, 0);
         }
         if (card_json) {
             play_ok_beep();
@@ -563,7 +559,7 @@ static unsigned __stdcall client_thread(void *arg) {
             }
             free(card_json);
         } else if (strcmp(code, "NO_READER") == 0) {
-            const char *err = "{\"ok\":false,\"code\":\"NO_READER\",\"error\":\"未检测到身份证读卡器，请检查 USB 连接与驱动安装\"}";
+            const char *err = "{\"ok\":false,\"code\":\"NO_READER\",\"error\":\"未检测到身份证读卡器，请检查 USB 连接或重新拔插读卡器\"}";
             http_send_response(s, "200 OK", "application/json; charset=utf-8", err, strlen(err));
         } else {
             const char *err = "{\"ok\":false,\"code\":\"NO_CARD\",\"error\":\"感应区未检测到身份证，请拿开重放或放卡后重试\"}";
@@ -598,7 +594,6 @@ static unsigned __stdcall client_thread(void *arg) {
             closesocket(s);
             return 0;
         }
-        /* 保持 SSE 长连接并每 15 秒发送保活心跳 */
         int ticks = 0;
         while (g_running) {
             Sleep(500);
@@ -607,7 +602,6 @@ static unsigned __stdcall client_thread(void *arg) {
                 ticks = 0;
                 if (send_all(s, ": ping\n\n", 8) != 0) break;
             }
-            /* 检测客户端是否已断开 */
             fd_set rset;
             FD_ZERO(&rset);
             FD_SET(s, &rset);
@@ -633,16 +627,16 @@ static unsigned __stdcall client_thread(void *arg) {
             "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<title>乐恩身份证读卡助手</title>"
             "<style>body{font-family:'Microsoft YaHei',sans-serif;max-width:520px;margin:48px auto;padding:0 16px;color:#0f172a}"
-            ".card{border:1px solid #e2e8f0;border-radius:12px;padding:20px;background:#f8fafc}"
+            ".card{border:1px solid #e2e8f0;border-radius:12px;padding:24px;background:#f8fafc}"
             ".ok{color:#15803d;font-weight:700}.warn{color:#b45309;font-weight:700}</style></head><body>"
             "<div class='card'><h2>乐恩身份证读卡助手 v%s</h2>"
             "<p>本地服务：<span class='ok'>运行中</span>（127.0.0.1:%d）</p>"
             "<p>读卡器状态：<span class='%s'>%s</span></p>"
             "<p>证件照解码：%s</p>"
-            "<p style='color:#475569;font-size:14px'>请保持本程序在后台运行，直接打开乐恩教育网页放身份证即可自动识别。</p></div></body></html>",
+            "<p style='color:#475569;font-size:14px'>程序已在右下角托盘静默运行，直接回到乐恩教育网页放身份证即可自动识别。</p></div></body></html>",
             APP_VERSION, LISTEN_PORT,
             conn ? "ok" : "warn",
-            conn ? "已连接（放身份证即可自动识别）" : "未检测到 USB 读卡器（请插好 USB 并确认已安装驱动）",
+            conn ? "已连接（放身份证即可自动识别）" : "未检测到 USB 读卡器（请插好读卡器 USB 线）",
             pWltUnpack ? "已启用（支持自动读取证件照）" : "未找到 wlt.dll（仅文字信息）"
         );
         http_send_response(s, "200 OK", "text/html; charset=utf-8", html, strlen(html));
@@ -656,48 +650,162 @@ static unsigned __stdcall client_thread(void *arg) {
     return 0;
 }
 
-static BOOL WINAPI ctrl_handler(DWORD type) {
-    (void)type;
-    InterlockedExchange(&g_running, 0);
-    if (g_listen_sock != INVALID_SOCKET) {
-        closesocket(g_listen_sock);
-        g_listen_sock = INVALID_SOCKET;
+static unsigned __stdcall accept_thread(void *arg) {
+    (void)arg;
+    while (g_running) {
+        SOCKET c = accept(g_listen_sock, NULL, NULL);
+        if (c == INVALID_SOCKET) {
+            if (!g_running) break;
+            Sleep(50);
+            continue;
+        }
+        uintptr_t th = _beginthreadex(NULL, 0, client_thread, (void *)(uintptr_t)c, 0, NULL);
+        if (th) CloseHandle((HANDLE)th);
+        else closesocket(c);
     }
-    return TRUE;
+    return 0;
+}
+
+/* ---- 开机自启注册表管理 (HKCU) ---- */
+static int is_autostart_enabled(void) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return 0;
+    }
+    DWORD type = 0, sz = 0;
+    LONG r = RegQueryValueExW(hKey, RUN_VAL_NAME, NULL, &type, NULL, &sz);
+    RegCloseKey(hKey);
+    return (r == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ));
+}
+
+static void toggle_autostart(void) {
+    HKEY hKey = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, 0, NULL, 0, KEY_SET_VALUE | KEY_READ, NULL, &hKey, NULL) != ERROR_SUCCESS) {
+        return;
+    }
+    if (is_autostart_enabled()) {
+        RegDeleteValueW(hKey, RUN_VAL_NAME);
+    } else if (g_exe_path[0]) {
+        wchar_t cmd[MAX_PATH + 4];
+        swprintf(cmd, MAX_PATH + 4, L"\"%ls\"", g_exe_path);
+        RegSetValueExW(hKey, RUN_VAL_NAME, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(wchar_t)));
+    }
+    RegCloseKey(hKey);
+}
+
+/* ---- 系统托盘 ---- */
+static void update_tray_tooltip(int conn) {
+    if (!g_hwnd) return;
+    g_nid.uFlags = NIF_TIP;
+    if (conn) {
+        wcsncpy(g_nid.szTip, L"乐恩身份证读卡助手 - 读卡器已就绪（放身份证即可刷卡）", 127);
+    } else {
+        wcsncpy(g_nid.szTip, L"乐恩身份证读卡助手 - 等待插入 USB 读卡器", 127);
+    }
+    g_nid.szTip[127] = L'\0';
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+static void show_tray_menu(HWND hwnd) {
+    int conn = 0;
+    EnterCriticalSection(&g_sam_cs);
+    conn = g_connected;
+    LeaveCriticalSection(&g_sam_cs);
+
+    HMENU hMenu = CreatePopupMenu();
+    if (!hMenu) return;
+    AppendMenuW(hMenu, MF_STRING | MF_GRAYED, IDM_STATUS,
+        conn ? (pWltUnpack ? L"状态：读卡器已就绪（含证件照）" : L"状态：读卡器已就绪")
+             : L"状态：未检测到 USB 读卡器");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hMenu, MF_STRING, IDM_OPEN_WEB, L"打开本机状态页 (127.0.0.1:19196)");
+    AppendMenuW(hMenu, MF_STRING | (is_autostart_enabled() ? MF_CHECKED : MF_UNCHECKED),
+                IDM_AUTOSTART, L"开机自动启动");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hMenu, MF_STRING, IDM_EXIT, L"退出读卡助手");
+
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    TrackPopupMenu(hMenu, TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(hMenu);
+}
+
+static LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_TRAYICON:
+        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+            show_tray_menu(hwnd);
+        } else if (lp == WM_LBUTTONDBLCLK) {
+            ShellExecuteW(NULL, L"open", L"http://127.0.0.1:19196/", NULL, NULL, SW_SHOWNORMAL);
+        }
+        return 0;
+    case WM_UPD_TRAY:
+        update_tray_tooltip((int)wp);
+        return 0;
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDM_OPEN_WEB:
+            ShellExecuteW(NULL, L"open", L"http://127.0.0.1:19196/", NULL, NULL, SW_SHOWNORMAL);
+            break;
+        case IDM_AUTOSTART:
+            toggle_autostart();
+            break;
+        case IDM_EXIT:
+            DestroyWindow(hwnd);
+            break;
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        Shell_NotifyIconW(NIM_DELETE, &g_nid);
+        InterlockedExchange(&g_running, 0);
+        if (g_listen_sock != INVALID_SOCKET) {
+            closesocket(g_listen_sock);
+            g_listen_sock = INVALID_SOCKET;
+        }
+        PostQuitMessage(0);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
 }
 
 static void switch_to_exe_dir(void) {
-    char exe_path[MAX_PATH] = {0};
-    DWORD n = GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+    DWORD n = GetModuleFileNameW(NULL, g_exe_path, MAX_PATH);
     if (n > 0 && n < MAX_PATH) {
-        char *slash = strrchr(exe_path, '\\');
+        wchar_t dir[MAX_PATH];
+        wcsncpy(dir, g_exe_path, MAX_PATH - 1);
+        dir[MAX_PATH - 1] = L'\0';
+        wchar_t *slash = wcsrchr(dir, L'\\');
         if (slash) {
-            *slash = '\0';
-            SetCurrentDirectoryA(exe_path);
+            *slash = L'\0';
+            SetCurrentDirectoryW(dir);
         }
     }
 }
 
-int main(void) {
-    SetConsoleOutputCP(65001);
-    SetConsoleTitleA("乐恩身份证读卡助手 (127.0.0.1:19196)");
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
+    (void)hPrev; (void)lpCmd; (void)nShow;
     switch_to_exe_dir();
 
-    /* 单实例防重复启动 */
-    HANDLE mutex = CreateMutexA(NULL, FALSE, "Local\\LenenIdCardReaderBridge_19196");
+    HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\LenenIdCardReaderBridge_19196");
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-        printf("乐恩身份证读卡助手已在运行中（端口 %d），无需重复打开。\n", LISTEN_PORT);
-        printf("按回车键关闭本窗口...\n");
-        getchar();
+        MessageBoxW(NULL,
+            L"「乐恩身份证读卡助手」已在右下角托盘运行中，无需重复启动。\n直接回到乐恩教育网页刷身份证即可！",
+            L"乐恩身份证读卡助手", MB_OK | MB_ICONINFORMATION);
         CloseHandle(mutex);
         return 0;
     }
 
-    g_sdt_mod = LoadLibraryA("sdtapi.dll");
+    g_sdt_mod = LoadLibraryW(L"sdtapi.dll");
     if (!g_sdt_mod) {
-        printf("[错误] 找不到 sdtapi.dll！请确认将整个文件夹完整解压后再双击运行。\n");
-        printf("按回车键退出...\n");
-        getchar();
+        MessageBoxW(NULL,
+            L"找不到核心组件 sdtapi.dll，请重新运行「乐恩身份证读卡助手」安装包修复。",
+            L"乐恩身份证读卡助手", MB_OK | MB_ICONERROR);
         if (mutex) CloseHandle(mutex);
         return 1;
     }
@@ -710,27 +818,24 @@ int main(void) {
     pSDT_ReadBaseMsg     = (fn_SDT_ReadBaseMsg)(void *)GetProcAddress(g_sdt_mod, "SDT_ReadBaseMsg");
     if (!pSDT_OpenPort || !pSDT_ClosePort || !pSDT_GetSAMIDToStr ||
         !pSDT_StartFindIDCard || !pSDT_SelectIDCard || !pSDT_ReadBaseMsg) {
-        printf("[错误] sdtapi.dll 缺少必要导出函数。\n按回车键退出...\n");
-        getchar();
+        MessageBoxW(NULL, L"sdtapi.dll 组件异常，请重新安装。", L"乐恩身份证读卡助手", MB_OK | MB_ICONERROR);
         if (mutex) CloseHandle(mutex);
         return 1;
     }
 
-    g_wlt_mod = LoadLibraryA("wlt.dll");
+    g_wlt_mod = LoadLibraryW(L"wlt.dll");
     if (g_wlt_mod) {
         pWltUnpack = (fn_wlt_unpack)(void *)GetProcAddress(g_wlt_mod, "unpack");
     }
 
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        printf("[错误] Winsock 初始化失败。\n");
         if (mutex) CloseHandle(mutex);
         return 1;
     }
 
     InitializeCriticalSection(&g_sam_cs);
     sse_init();
-    SetConsoleCtrlHandler(ctrl_handler, TRUE);
 
     g_listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     int opt = 1;
@@ -741,39 +846,55 @@ int main(void) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(LISTEN_PORT);
     if (bind(g_listen_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(g_listen_sock, 16) != 0) {
-        printf("[错误] 无法绑定本机端口 127.0.0.1:%d（可能被占用）。\n按回车键退出...\n", LISTEN_PORT);
-        getchar();
+        MessageBoxW(NULL,
+            L"本机端口 19196 已被其他程序占用，请检查是否已打开旧版读卡助手。",
+            L"乐恩身份证读卡助手", MB_OK | MB_ICONWARNING);
         closesocket(g_listen_sock);
         WSACleanup();
         if (mutex) CloseHandle(mutex);
         return 1;
     }
 
-    printf("==================================================\n");
-    printf("  乐恩身份证读卡助手 v%s (Windows 原生绿色版)\n", APP_VERSION);
-    printf("  本地服务: http://127.0.0.1:%d\n", LISTEN_PORT);
-    printf("  照片解码: %s\n", pWltUnpack ? "wlt.dll 已加载（支持自动读证件照）" : "未找到 wlt.dll（仅读文字）");
-    printf("  提示: 最小化本窗口即可，回到乐恩教育网页直接刷卡！\n");
-    printf("==================================================\n");
-    fflush(stdout);
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = tray_wnd_proc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = TRAY_WND_CLASS;
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
+    RegisterClassExW(&wc);
 
-    uintptr_t poll_h = _beginthreadex(NULL, 0, poller_thread, NULL, 0, NULL);
-    while (g_running) {
-        SOCKET c = accept(g_listen_sock, NULL, NULL);
-        if (c == INVALID_SOCKET) {
-            if (!g_running) break;
-            Sleep(50);
-            continue;
-        }
-        uintptr_t th = _beginthreadex(NULL, 0, client_thread, (void *)(uintptr_t)c, 0, NULL);
-        if (th) CloseHandle((HANDLE)th);
-        else closesocket(c);
+    g_hwnd = CreateWindowExW(0, TRAY_WND_CLASS, L"乐恩身份证读卡助手",
+        0, 0, 0, 0, 0, NULL, NULL, hInst, NULL);
+
+    memset(&g_nid, 0, sizeof(g_nid));
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAYICON;
+    g_nid.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
+    if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wcsncpy(g_nid.szTip, L"乐恩身份证读卡助手 - 正在检测读卡器...", 127);
+    Shell_NotifyIconW(NIM_ADD, &g_nid);
+
+    uintptr_t poll_h   = _beginthreadex(NULL, 0, poller_thread, NULL, 0, NULL);
+    uintptr_t accept_h = _beginthreadex(NULL, 0, accept_thread, NULL, 0, NULL);
+
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
 
-    if (poll_h) {
-        WaitForSingleObject((HANDLE)poll_h, 2000);
-        CloseHandle((HANDLE)poll_h);
+    InterlockedExchange(&g_running, 0);
+    if (g_listen_sock != INVALID_SOCKET) {
+        closesocket(g_listen_sock);
+        g_listen_sock = INVALID_SOCKET;
     }
+    if (poll_h)   { WaitForSingleObject((HANDLE)poll_h, 2000);   CloseHandle((HANDLE)poll_h); }
+    if (accept_h) { WaitForSingleObject((HANDLE)accept_h, 2000); CloseHandle((HANDLE)accept_h); }
+
     EnterCriticalSection(&g_sam_cs);
     sam_close_locked();
     LeaveCriticalSection(&g_sam_cs);

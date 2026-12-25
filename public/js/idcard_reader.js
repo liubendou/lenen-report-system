@@ -246,16 +246,17 @@ export function openReaderHelpDialog() {
           ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢并已安装官方 USB 驱动。'
           : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请先下载并启动读卡助手：')
   );
-  const dlMeta = el('span', { class: 'muted-sm' }, '包含 99KB 绿色免安装助手 + 官方 64/32 位 USB 驱动 + 一键开机自启脚本');
-  const dlBtn = btn('下载 Windows 读卡助手 (.zip)', {
+  const dlMeta = el('span', { class: 'muted-sm' }, '单文件安装包 · 自动装好官方 USB 驱动、右下角托盘静默运行与开机自启');
+  let dlFilename = '乐恩身份证读卡助手-安装包.exe';
+  const dlBtn = btn('下载读卡助手安装包 (.exe)', {
     variant: 'primary',
     size: 'sm',
     iconName: 'download',
     onClick: async () => {
       dlBtn.disabled = true;
       try {
-        await downloadFile('/api/tools/idcard-reader-win', '乐恩身份证读卡助手-Win.zip');
-        toast('开始下载「乐恩身份证读卡助手-Win.zip」，请完整解压后双击使用', 'ok');
+        await downloadFile('/api/tools/idcard-reader-win', dlFilename);
+        toast(`开始下载「${dlFilename}」，下载完双击一路下一步安装即可`, 'ok');
       } catch (e) {
         toast(e.message || '下载失败，请稍后重试', 'err');
       } finally {
@@ -265,7 +266,7 @@ export function openReaderHelpDialog() {
   });
   const dlCard = el('div', { class: 'reader-bar-inline' },
     el('div', { class: 'stack-sm', style: 'gap:2px' },
-      el('strong', {}, 'Windows 现场电脑读卡助手（KT8003(M) 专用绿色版）'),
+      el('strong', {}, 'Windows 现场电脑读卡助手（KT8003(M) 一键安装包）'),
       dlMeta
     ),
     dlBtn
@@ -273,10 +274,11 @@ export function openReaderHelpDialog() {
   api('/api/tools/idcard-reader-win?check=1', undefined, 'GET', { silent: true }).then((info) => {
     if (!document.contains(dlCard)) return;
     if (info && info.available) {
-      dlMeta.textContent = `体积仅 ${fmtBytes(info.size)} · 免安装零运行库 · 含官方 USB 驱动与一键开机自启`;
+      if (info.filename) dlFilename = info.filename;
+      dlMeta.textContent = `单文件 EXE · 仅 ${fmtBytes(info.size)} · 自动装官方 USB 驱动、托盘静默运行与开机自启`;
     } else if (info && info.available === false) {
       dlBtn.disabled = true;
-      dlMeta.textContent = '当前服务器尚未放置 Windows 读卡助手压缩包，请联系管理员上传';
+      dlMeta.textContent = '当前服务器尚未放置 Windows 读卡助手安装包，请联系管理员上传';
     }
   }).catch(() => {});
 
@@ -287,11 +289,10 @@ export function openReaderHelpDialog() {
       statusLine,
       dlCard,
       el('div', { class: 'stack-sm', style: 'font-size:var(--text-sm);line-height:1.7' },
-        el('strong', {}, 'Windows 现场电脑 3 步即用（全程不到 1 分钟）：'),
-        el('div', {}, '1. 点击上方按钮下载「乐恩身份证读卡助手-Win.zip」，完整解压到桌面或 D 盘（切勿在压缩包内直接双击）。'),
-        el('div', {}, '2. 首次插读卡器时，双击运行文件夹内的「首次使用-安装USB驱动.bat」装完官方驱动（仅需装 1 次）。'),
-        el('div', {}, '3. 双击启动「乐恩读卡助手.exe」（也可双击「添加到开机自启动.bat」以后开机自动就绪），回到本网页放身份证即可自动识别并带入证件照。'),
-        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若某台临时电脑未启动读卡助手，系统仍完全支持传统键盘仿真读卡器及手动输入姓名/手机号查询。')
+        el('strong', {}, 'Windows 现场电脑 2 步即用（无需解压，全程不到 30 秒）：'),
+        el('div', {}, '1. 点击上方按钮下载单文件安装包「乐恩身份证读卡助手-安装包.exe」，双击后一路点击「下一步 → 安装 → 完成」。'),
+        el('div', {}, '2. 安装程序会自动装好 KT8003(M) 官方 USB 驱动、开启开机自启并在右下角托盘静默运行；如首次装驱动建议拔插一次 USB 线，回到本网页即可直接放身份证刷卡！'),
+        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若某台临时电脑未安装读卡助手，系统仍完全支持手动输入姓名/手机号查询；右键右下角托盘图标可随时查看状态、关闭自启或退出。')
       )
     ),
     actions: [
