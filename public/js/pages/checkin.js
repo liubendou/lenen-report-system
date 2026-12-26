@@ -19,6 +19,7 @@ import { openCatalogBatchDialog } from '../catalog_dialog.js';
 import { printReceipt } from '../print.js';
 import { densityButton } from '../table.js';
 import { createCamController } from './checkin_cam.js';
+import { buildReportDateBanner, followupPill, openFollowupDialog, canRecordFollowup } from './noshow.js';
 
 const PAGE_SIZE = 50;
 const STATION_LOCK_KEY = 'lenen-station-lock';
@@ -148,6 +149,7 @@ export async function checkin(m) {
   const countMeta = el('span', { class: 'filter-meta num' }, '');
   const scanHint = el('div', { class: 'idcard-hint', 'aria-live': 'polite', hidden: true });
   const stationBarHost = el('div');
+  const reportDateHost = el('div');
   const qpHost = el('div');
   const workbench = el('div', { hidden: true });
   const listWrap = el('div');
@@ -2427,6 +2429,16 @@ export async function checkin(m) {
       const by = d.byStatus || [];
       const cnt = (st) => (by.find(x => x.status === st) || {}).n || 0;
       const q = d.queues || {};
+      reportDateHost.replaceChildren(buildReportDateBanner({
+        reportDate: d.report_date || (state.settings && state.settings.report_date) || '',
+        todayStr: d.date || '',
+        unarrived: q.unarrived ?? cnt('已导入'),
+        uncontacted: q.unarrivedUncontacted ?? 0,
+        late: q.lateArrival ?? 0,
+        quit: q.quitCount ?? 0,
+        arrivedToday: q.todayCheckins ?? 0,
+        onDateSaved: () => { loadQueueCounts(true); loadList(false, true); },
+      }));
       renderQuickPills({
         all: by.reduce((a, b) => a + b.n, 0),
         imported: cnt('已导入'),
@@ -2527,14 +2539,27 @@ export async function checkin(m) {
             el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
             el('td', { class: 'nowrap' }, feeCell),
             el('td', { class: 'muted nowrap' }, fl.isWalkin ? '走读免宿' : (s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分配')),
-            el('td', { class: 'num muted nowrap' }, fmtDT(s.checkin_at) || '未报到'),
+            el('td', { class: 'num muted nowrap' }, s.checkin_at
+              ? fmtDT(s.checkin_at)
+              : el('div', { class: 'row gap-1', style: 'align-items:center;flex-wrap:wrap' },
+                  el('span', {}, '未报到'),
+                  s.followup_status ? followupPill(s.followup_status) : null,
+                  s.followup_status === '晚报到' && s.expected_arrival_date ? el('span', { class: 'fs-xs num', style: 'color:var(--foreground)' }, s.expected_arrival_date.slice(5)) : null
+                )),
             el('td', { class: 'muted nowrap' }, checkinOp(s)),
             el('td', { class: 'nowrap' }, el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
               btn(actLabel, {
                 size: 'sm',
                 variant: (activeSt || pending) ? 'primary' : 'outline',
                 onClick: openForRow,
-              })
+              }),
+              s.status === '已导入' && canRecordFollowup() ? btn('联系', {
+                size: 'sm',
+                variant: 'outline',
+                iconName: 'phone',
+                title: s.noshow_reason ? `原因：${s.noshow_reason}` : '记录未报到联系/晚报到/退报情况',
+                onClick: () => openFollowupDialog(s, { onSaved: () => { loadQueueCounts(true); loadList(false, true); } }),
+              }) : null
             ))
           );
         }))
@@ -2670,6 +2695,7 @@ export async function checkin(m) {
       el('label', { class: 'check-label', style: 'font-size:var(--text-sm)' }, autoChk, '办完自动下一位'),
     ]),
     el('div', { class: 'stack' },
+      reportDateHost,
       stationBarHost,
       el('section', { class: 'panel stack-sm' },
         el('div', { class: 'scan-bar' },

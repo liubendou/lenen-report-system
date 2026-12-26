@@ -2925,6 +2925,45 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   padding-top: 6px; border-top: 1px dashed var(--border);
 }
 
+/* 报到日期提醒条与未报到联系跟进卡片 */
+.report-date-banner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px;
+  padding: 12px 15px; border-radius: var(--radius);
+  background: var(--card); color: var(--card-foreground);
+  border: 1px solid var(--border); border-left: 4px solid var(--primary);
+  box-shadow: var(--shadow-xs);
+}
+.report-date-banner[data-tone="warn"] {
+  background: var(--tone-warn-bg); border-color: var(--tone-warn-bd); border-left-color: var(--tone-warn);
+}
+.report-date-banner[data-tone="danger"] {
+  background: var(--tone-danger-bg); border-color: var(--tone-danger-bd); border-left-color: var(--destructive);
+}
+.report-date-banner[data-tone="ok"] {
+  background: var(--tone-ok-bg); border-color: var(--tone-ok-bd); border-left-color: var(--tone-ok);
+}
+.rdb-icon {
+  width: 34px; height: 34px; border-radius: var(--radius);
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  background: var(--muted); color: var(--primary);
+}
+.report-date-banner[data-tone="warn"] .rdb-icon { background: rgba(217, 119, 6, 0.14); color: var(--tone-warn); }
+.report-date-banner[data-tone="danger"] .rdb-icon { background: rgba(220, 38, 38, 0.12); color: var(--destructive); }
+.report-date-banner[data-tone="ok"] .rdb-icon { background: rgba(22, 163, 74, 0.12); color: var(--tone-ok); }
+.followup-contact-card,
+.followup-card {
+  padding: 11px 13px; border-radius: var(--radius);
+  background: var(--muted); border: 1px solid var(--border);
+}
+.followup-subbox {
+  padding: 10px 12px; border-radius: var(--radius);
+  background: var(--accent); border: 1px dashed var(--tone-info-bd);
+}
+.followup-log-item {
+  padding: 6px 9px; border-radius: var(--radius-sm);
+  background: var(--card); border: 1px solid var(--border);
+}
+
 /* ==================== 12. 响应式断点 ==================== */
 @media (max-width: 1024px) {
   .app-sidebar {

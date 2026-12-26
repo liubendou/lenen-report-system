@@ -7,6 +7,7 @@ import {
   el, btn, pageHeader, emptyState, skeletonRows, svgDonut, svgRing, formatAuditDetail, formatAuditAction,
 } from '../ui.js';
 import { staggerIn, countUp } from '../fx.js';
+import { buildReportDateBanner } from './noshow.js';
 
 function kpiCard(label, value, icoName, opts = {}, animate = true) {
   const fmt = opts.format || (v => String(Math.round(v)));
@@ -112,8 +113,25 @@ export async function dash(m) {
       ));
     }
 
+    // 0.5 报到日期进度与未报到联系提醒条
+    if (has(['student.view', 'student.edit', 'report.view'])) {
+      blocks.push(buildReportDateBanner({
+        reportDate: d.report_date || (state.settings && state.settings.report_date) || '',
+        todayStr: d.date || todaySh(),
+        unarrived: q.unarrived || 0,
+        uncontacted: q.unarrivedUncontacted || 0,
+        late: q.lateArrival || 0,
+        quit: q.quitCount || 0,
+        arrivedToday: q.todayCheckins || 0,
+        onDateSaved: () => load(true),
+      }));
+    }
+
     // 1. 角色感知待办行动条
     const todos = [];
+    if (has(['student.view', 'student.edit', 'report.view']) && q.unarrivedUncontacted !== undefined && (d.report_date || q.unarrived > 0)) {
+      todos.push(todoCard('未报到待联系', q.unarrivedUncontacted, 'warn', 'phone', `共 ${q.unarrived || 0} 人未报到（晚到 ${q.lateArrival || 0} · 退报 ${q.quitCount || 0}）`, () => navigate('#noshow', { status: '__none__' })));
+    }
     if (has('admin.users') && q.pendingUsers !== undefined) {
       todos.push(todoCard('待激活员工', q.pendingUsers, 'danger', 'user-cog', '前往分配岗位', () => navigate('#admin', { tab: 'users', status: 'pending' })));
     }

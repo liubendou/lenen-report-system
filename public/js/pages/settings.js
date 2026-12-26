@@ -78,6 +78,7 @@ export async function settings(m) {
     // 2. 基础配置表单
     const fOrg = el('input', { class: 'input', value: cfg.org_name || '', maxlength: 40 });
     const fCamp = el('input', { class: 'input', value: cfg.camp_name || '', maxlength: 40 });
+    const fReportDate = el('input', { type: 'date', class: 'input num', value: cfg.report_date || '', style: 'flex:1;min-width:0' });
     const fLate = el('input', { type: 'time', class: 'input num', value: cfg.late_time || '', style: 'flex:1;min-width:0' });
     const fPaper = el('select', { class: 'select' },
       el('option', { value: 'a4', selected: cfg.print_paper !== 'thermal' }, 'A4 标准纸'),
@@ -100,6 +101,7 @@ export async function settings(m) {
         const r = await runAction(saveBtn, () => api('/api/settings/save', {
           org_name: fOrg.value.trim(),
           camp_name: fCamp.value.trim(),
+          report_date: fReportDate.value.trim(),
           late_time: fLate.value.trim(),
           print_paper: fPaper.value,
           backup_keep: Number(fKeep.value) || 30,
@@ -117,6 +119,10 @@ export async function settings(m) {
       el('div', { class: 'grid-2', style: 'gap:12px' },
         el('div', { class: 'field' }, el('label', {}, '机构名称（显示在登录页、侧栏与打印回执）'), fOrg),
         el('div', { class: 'field' }, el('label', {}, '营期 / 系统副标题'), fCamp),
+        el('div', { class: 'field' },
+          el('label', {}, '本期报到日期（报到当天自动提醒联系未到学员，可随时修改）'),
+          el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, fReportDate, btn('清空', { size: 'sm', variant: 'outline', onClick: () => { fReportDate.value = ''; } }))
+        ),
         el('div', { class: 'field' },
           el('label', {}, '考勤迟到判定线（HH:MM，留空不判定迟到）'),
           el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, fLate, btn('清空', { size: 'sm', variant: 'outline', onClick: () => { fLate.value = ''; } }))

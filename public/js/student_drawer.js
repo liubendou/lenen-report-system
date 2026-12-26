@@ -13,6 +13,7 @@ import { mountFeeEditor } from './fee_editor.js';
 import { openSupplyFixDialog, openBookFixDialog } from './gear_dialogs.js';
 import { printReceipt } from './print.js';
 import { sfx } from './fx.js';
+import { followupPill, openFollowupDialog, canRecordFollowup } from './pages/noshow.js';
 
 export async function openStudentDrawer(studentId, opts = {}) {
   const listIds = Array.isArray(opts.listIds) ? opts.listIds.map(Number) : [];
@@ -730,6 +731,29 @@ export async function openStudentDrawer(studentId, opts = {}) {
               )
             )
           ),
+          (s.status === '已导入' || s.followup_status || (Array.isArray(j.followups) && j.followups.length > 0)) ? (() => {
+            const fuLogs = Array.isArray(j.followups) ? j.followups : [];
+            const expStr = [s.expected_arrival_date, s.expected_arrival_note].filter(Boolean).join(' ');
+            return el('div', { class: 'followup-card stack-sm' },
+              el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
+                el('div', { class: 'row gap-2', style: 'align-items:center;flex-wrap:wrap' },
+                  icon('phone', 15),
+                  el('strong', { style: 'font-size:var(--text-sm)' }, '未报到联系跟进'),
+                  followupPill(s.followup_status),
+                  expStr ? el('span', { class: 'num fs-xs', style: 'font-weight:600' }, `预计报到：${expStr}`) : null
+                ),
+                canRecordFollowup() ? btn(s.followup_status ? '更新跟进' : '联系登记', {
+                  size: 'sm', variant: 'outline', iconName: 'phone',
+                  onClick: () => openFollowupDialog(s, {
+                    history: fuLogs,
+                    onSaved: () => { load(); if (opts.onChanged) opts.onChanged(); },
+                  }),
+                }) : null
+              ),
+              s.noshow_reason ? el('div', { class: 'fs-sm' }, '原因说明：', s.noshow_reason) : null,
+              fuLogs.length ? el('div', { class: 'muted-sm fs-xs num' }, `最近联系：${fmtDT(fuLogs[0].at).slice(5, 16)} · ${fuLogs[0].by_name || fuLogs[0].by || ''}（共 ${fuLogs.length} 条记录）`) : null
+            );
+          })() : null,
           el('div', { class: 'grid-kpi' },
             canSeeFee ? el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实缴合计'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, fmtMoney(paidSum)), el('div', { class: 'kpi-sub' }, j.fee_ok ? '必缴四项已齐' : '必缴未齐')) : null,
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已领物资'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${ledN} 项`)),

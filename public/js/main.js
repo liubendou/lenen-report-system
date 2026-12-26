@@ -16,6 +16,7 @@ import { classHub } from './pages/class_hub.js';
 import { campusesClasses } from './pages/campuses_classes.js';
 import { students } from './pages/students.js';
 import { checkin } from './pages/checkin.js';
+import { noshow } from './pages/noshow.js';
 import { fees } from './pages/fees.js';
 import { attendance, leaves } from './pages/attendance_leaves.js';
 import { scores, importStudents } from './pages/scores_import.js';
@@ -107,6 +108,7 @@ const NAV_DOMAINS = [
     ico: 'scan-line',
     children: [
       { key: 'ck-reg', label: '学员报到', href: '#checkin?station=register', route: 'checkin', param: ['station', 'register'], isDefault: true, perm: ['student.view', 'student.edit', 'student.create'] },
+      { key: 'ck-noshow', label: '未报到跟进', href: '#noshow', route: 'noshow', perm: ['student.view', 'student.edit', 'report.view'] },
       { key: 'ck-dorm', label: '分配宿舍', href: '#checkin?station=dorm', route: 'checkin', param: ['station', 'dorm'], perm: ['dorm.assign', 'dorm.manage'] },
       { key: 'ck-sup', label: '领取物资', href: '#checkin?station=supplies', route: 'checkin', param: ['station', 'supplies'], perm: 'supply.record' },
       { key: 'ck-bk', label: '领取教材', href: '#checkin?station=books', route: 'checkin', param: ['station', 'books'], perm: 'book.give' },
@@ -159,6 +161,7 @@ const ROUTE_DEFS = {
   'class-hub': { label: '班级管理', perm: CLASS_ANY_PERM, fn: classHub, domain: 'class-hub' },
   fees: { label: '财务管理', perm: ['fee.record', 'fee.edit', 'deposit.refund', 'depart.process'], fn: fees, domain: 'fees' },
   checkin: { label: '学员到校', perm: ['student.view', 'student.edit', 'student.create', 'dorm.assign', 'dorm.manage', 'supply.record', 'book.give', 'watercard.issue', 'watercard.manage', 'fee.record', 'fee.edit'], fn: checkin, domain: 'checkin' },
+  noshow: { label: '未报到跟进', perm: ['student.view', 'student.edit', 'report.view'], fn: noshow, domain: 'checkin' },
   'campus-ops': { label: '校园管理', perm: ['repair.report', 'repair.handle', 'patrol.assign', 'patrol.record', 'issue.report', 'issue.handle', 'dorm.manage'], fn: postOps, domain: 'campus-ops' },
   departure: { label: '学员离校', perm: ['depart.process', 'deposit.refund'], fn: departure, domain: 'departure' },
   admin: { label: '系统管理', perm: ['admin.users', 'admin.positions', 'audit.view'], allowSystem: true, fn: adminHub, domain: 'admin' },

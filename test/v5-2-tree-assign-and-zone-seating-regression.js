@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.6.1 与 175 条路由',
-      proc.getStdout().includes('路由 175 条') && proc.getStdout().includes('5.6.1'),
+    ok('服务启动日志确认版本 5.7.0 与 178 条路由',
+      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.0'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=59');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=60');
     const readerJsText = await readerJs.text();
-    ok('v5.6.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=59 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=59') &&
+    ok('v5.7.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=60 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=60') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -848,7 +848,48 @@ function walkJsFiles(dir, out = []) {
       stuSrc561.includes('confirmCancelCampus') && stuSrc561.includes('confirmCancelClass') && stuSrc561.includes('取消校区') && stuSrc561.includes('取消分班'),
       JSON.stringify({ cancelClsBatch: cancelClsBatch.j, cancelCpSkip: cancelCpSkip.j, detAfterCancelCls: detAfterCancelCls && { cp: detAfterCancelCls.campus, cl: detAfterCancelCls.class_name }, detS42: detS42 && { cp: detS42.campus, cl: detS42.class_name } }));
 
-    console.log(`\nv5.6.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (7) v5.7.0 报到日期配置（可修改）+ 未报到学员联系跟进（晚报到/退报/原因/历史记录/Excel导出）
+    const rdBad = await adm.call('POST', '/api/report-date/save', { report_date: '2026-02-31' });
+    const rdSet1 = await adm.call('POST', '/api/report-date/save', { report_date: '2026-12-26' });
+    const rdSet2 = await adm.call('POST', '/api/report-date/save', { report_date: '2026-12-27' });
+    const dashAfterRd = (await adm.call('GET', '/api/dash')).j;
+    ok('v5.7.0 报到日期支持新建、修改与非法日期拦截(400)，/api/dash 实时同步返回 report_date 与未报到统计',
+      rdBad.status === 400 &&
+      rdSet1.status === 200 && rdSet1.j.report_date === '2026-12-26' &&
+      rdSet2.status === 200 && rdSet2.j.report_date === '2026-12-27' &&
+      dashAfterRd.report_date === '2026-12-27' && typeof dashAfterRd.queues.unarrived === 'number',
+      JSON.stringify({ rdBad: rdBad.status, rdSet1: rdSet1.j, rdSet2: rdSet2.j, rd: dashAfterRd.report_date, q: dashAfterRd.queues }));
+
+    // 记录未报到跟进：先「联系中」→ 再更新「晚报到」(预计报到日期+时段+原因)；另记 1 人「已退报」
+    const fu1 = await adm.call('POST', '/api/student/followup', {
+      student_id: sSeatPaid.id, followup_status: '联系中', reason: '电话暂未接通',
+    });
+    const fu2 = await adm.call('POST', '/api/student/followup', {
+      student_id: sSeatPaid.id, followup_status: '晚报到',
+      expected_arrival_date: '2026-12-29', expected_arrival_note: '下午3点到', reason: '学校期末考试未结束',
+    });
+    const fuQuit = await adm.call('POST', '/api/student/followup', {
+      student_id: sSeatUnpaid.id, followup_status: '已退报', reason: '改报其他机构确定不来',
+    });
+    const noshowAll = (await adm.call('GET', '/api/students/noshow')).j;
+    const noshowLate = (await adm.call('GET', '/api/students/noshow?followup_status=' + encodeURIComponent('晚报到'))).j;
+    const noshowXlsx = await fetch(BASE + '/api/students/noshow?format=xlsx', { headers: { Cookie: adm.cookie } });
+    const noshowXlsxBuf = Buffer.from(await noshowXlsx.arrayBuffer());
+    const detFu = (await adm.call('POST', '/api/student/detail', { id: sSeatPaid.id })).j;
+    const noshowSrc = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'noshow.js'), 'utf8');
+    ok('v5.7.0 未报到联系跟进记录晚报到预计时间/退报原因、保留多次联系历史并支持导出 Excel',
+      fu1.status === 200 && fu2.status === 200 && fuQuit.status === 200 &&
+      fu2.j.student.followup_status === '晚报到' && fu2.j.student.expected_arrival_date === '2026-12-29' &&
+      fuQuit.j.student.followup_status === '已退报' && fuQuit.j.student.expected_arrival_date === '' &&
+      noshowAll.report_date === '2026-12-27' && noshowAll.summary.late >= 1 && noshowAll.summary.quit >= 1 &&
+      Array.isArray(noshowLate.students) && noshowLate.students.some(x => x.id === sSeatPaid.id) &&
+      noshowXlsx.status === 200 && noshowXlsxBuf.subarray(0, 2).toString() === 'PK' &&
+      Array.isArray(detFu.followups) && detFu.followups.length === 2 &&
+      detFu.followups[0].status === '晚报到' && detFu.followups[1].status === '联系中' &&
+      noshowSrc.includes('/api/report-date/save') && noshowSrc.includes('/api/student/followup'),
+      JSON.stringify({ sum: noshowAll.summary, lateN: noshowLate.students && noshowLate.students.length, histN: detFu.followups && detFu.followups.length, xlsxStatus: noshowXlsx.status }));
+
+    console.log(`\nv5.7.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
