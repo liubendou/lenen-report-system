@@ -4,10 +4,26 @@ import {
   el, btn, openDialog, toast, segControl, classCombo, runAction,
 } from '../ui.js';
 import { celebrate } from '../fx.js';
+import {
+  parseLodgingStandardsFE,
+  getRoomTypePresetsFE,
+  getStayDaysPresetsFE,
+  inferBedsFromRoomTypeFE,
+} from '../lodging_standards.js';
 
 const QUICK_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中'];
 const BUILDER_REASONS = ['厕所', '水房', '杂物间', '宿管室', '维修中', '不可用'];
-const ROOM_TYPE_PRESETS = ['4人间', '6人间', '8人间', '独卫4人间', '独卫6人间'];
+
+function buildStayDaysSelect(selectedVal, standards, compact = false) {
+  const days = getStayDaysPresetsFE(standards);
+  const cur = Number(selectedVal) || 0;
+  if (cur > 0 && !days.includes(cur)) days.push(cur);
+  days.sort((a, b) => a - b);
+  return el('select', { class: compact ? 'select input-sm' : 'select', 'aria-label': '住期限定' },
+    el('option', { value: '0', selected: cur === 0 }, '不限住期（自动随首住学员，推荐）'),
+    ...days.map(d => el('option', { value: String(d), selected: cur === d }, `仅限 ${d} 天（固定住期）`))
+  );
+}
 
 function defaultRoomTypeForBeds(beds) {
   const n = Math.max(1, Math.min(20, Math.trunc(Number(beds) || 4)));
@@ -141,14 +157,39 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
     el('option', { value: '男', selected: initSex === '男' }, '男'),
     el('option', { value: '女', selected: initSex === '女' }, '女')
   );
-  const beds = el('input', { class: 'input num', type: 'number', min: '1', max: '20', value: existing ? existing.beds : '4' });
-  const initRoomType = existing ? (existing.room_type || '') : defaultRoomTypeForBeds(4);
-  const roomTypeCombo = classCombo(initRoomType, ROOM_TYPE_PRESETS, '如 4人间 / 6人间 / 独卫4人间');
+  const standards = parseLodgingStandardsFE();
+  const roomTypePresets = getRoomTypePresetsFE(standards);
+  const initBeds = existing ? Number(existing.beds) || 6 : 6;
+  const beds = el('input', { class: 'input num', type: 'number', min: '1', max: '20', value: String(initBeds) });
+  const initRoomType = existing ? (existing.room_type || '') : defaultRoomTypeForBeds(initBeds);
+  const roomTypeCombo = classCombo(initRoomType, roomTypePresets, '如 6人间 / 8人间 / 4人间');
+  const stayDaysSel = buildStayDaysSelect(existing ? existing.stay_days : 0, standards, false);
+  const bedTypeWarn = el('div', { class: 'field-hint text-warn', hidden: true });
+  const syncBedTypeWarn = () => {
+    const expected = inferBedsFromRoomTypeFE(roomTypeCombo.input.value, standards);
+    const actual = Number(beds.value) || 0;
+    if (expected > 0 && actual > 0 && expected !== actual) {
+      bedTypeWarn.hidden = false;
+      bedTypeWarn.textContent = `⚠️ 防错提醒：所选户型「${roomTypeCombo.input.value.trim()}」标准床数为 ${expected} 床，当前填写 ${actual} 床，请确认是否手滑填错`;
+    } else {
+      bedTypeWarn.hidden = true;
+      bedTypeWarn.textContent = '';
+    }
+  };
   let roomTypeTouched = !!(existing && existing.room_type);
-  roomTypeCombo.input.addEventListener('input', () => { roomTypeTouched = true; });
+  roomTypeCombo.input.addEventListener('input', () => {
+    roomTypeTouched = true;
+    const expected = inferBedsFromRoomTypeFE(roomTypeCombo.input.value, standards);
+    if (expected > 0 && !(existing && Number(existing.used) > 0)) {
+      beds.value = String(expected);
+    }
+    syncBedTypeWarn();
+  });
   beds.addEventListener('input', () => {
     if (!roomTypeTouched) roomTypeCombo.input.value = defaultRoomTypeForBeds(beds.value);
+    syncBedTypeWarn();
   });
+  syncBedTypeWarn();
   const clsSel = el('select', { class: 'select', 'aria-label': '宿舍归属' });
   populateClassSelect(
     clsSel,
@@ -218,11 +259,18 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
         el('div', { class: 'field' }, el('label', {}, '床位数'), beds)
       ),
       floorHint,
-      el('div', { class: 'grid-3' },
+      bedTypeWarn,
+      el('div', { class: 'grid-2' },
         el('div', { class: 'field' },
-          el('label', {}, '宿舍户型（可选）'),
+          el('label', {}, '宿舍户型（与导入标准统一）'),
           roomTypeCombo
         ),
+        el('div', { class: 'field' },
+          el('label', {}, '住期限定（32天/42天隔离）'),
+          stayDaysSel
+        )
+      ),
+      el('div', { class: 'grid-2' },
         el('div', { class: 'field' },
           el('label', {}, '宿舍归属'),
           clsSel
@@ -289,6 +337,7 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
             sex: sx.value,
             beds: bedCount,
             room_type: roomTypeCombo.input.value.trim().slice(0, 20),
+            stay_days: Number(stayDaysSel.value) || 0,
             class_id: clsSel.value ? Number(clsSel.value) : null,
             bed_names: customNames,
             key_code: keyCodeInp.value.trim().slice(0, 30),
@@ -334,8 +383,23 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
     el('option', { value: '男', selected: defaultSex !== '女' }, '男生层'),
     el('option', { value: '女', selected: defaultSex === '女' }, '女生层')
   );
-  const defBeds = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '20', value: '4' });
-  const defRoomType = classCombo(defaultRoomTypeForBeds(4), ROOM_TYPE_PRESETS, '如 4人间 / 6人间 / 独卫4人间', 'input input-sm');
+  const standards = parseLodgingStandardsFE();
+  const roomTypePresets = getRoomTypePresetsFE(standards);
+  const defBeds = el('input', { class: 'input input-sm num', type: 'number', min: '1', max: '20', value: '6' });
+  const defRoomType = classCombo(defaultRoomTypeForBeds(6), roomTypePresets, '如 6人间 / 8人间 / 4人间', 'input input-sm');
+  const defStayDays = buildStayDaysSelect(0, standards, true);
+  const batchBedWarn = el('div', { class: 'field-hint text-warn', hidden: true });
+  const syncBatchBedWarn = () => {
+    const expected = inferBedsFromRoomTypeFE(defRoomType.input.value, standards);
+    const actual = Number(defBeds.value) || 0;
+    if (expected > 0 && actual > 0 && expected !== actual) {
+      batchBedWarn.hidden = false;
+      batchBedWarn.textContent = `⚠️ 防错提醒：批量户型「${defRoomType.input.value.trim()}」标准为 ${expected} 床，当前床位为 ${actual} 床，请确认是否一致`;
+    } else {
+      batchBedWarn.hidden = true;
+      batchBedWarn.textContent = '';
+    }
+  };
   let roomTypeTouched = false;
   const paritySel = el('select', { class: 'select input-sm' },
     el('option', { value: 'all' }, '连续编号'),
@@ -596,8 +660,19 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
   [fStart, fEnd, numStart, numEnd, prefix].forEach(x => x.addEventListener('input', rebuild));
   [paritySel, fmtSel].forEach(x => x.addEventListener('change', rebuild));
   defSex.addEventListener('change', applyDefaultSexToAll);
-  defBeds.addEventListener('change', applyDefaultBedsToAll);
-  defRoomType.input.addEventListener('input', () => { roomTypeTouched = true; applyDefaultRoomTypeToAll(); });
+  defBeds.addEventListener('change', () => { applyDefaultBedsToAll(); syncBatchBedWarn(); });
+  defBeds.addEventListener('input', syncBatchBedWarn);
+  defRoomType.input.addEventListener('input', () => {
+    roomTypeTouched = true;
+    const expected = inferBedsFromRoomTypeFE(defRoomType.input.value, standards);
+    if (expected > 0) {
+      defBeds.value = String(expected);
+      applyDefaultBedsToAll();
+    }
+    applyDefaultRoomTypeToAll();
+    syncBatchBedWarn();
+  });
+  syncBatchBedWarn();
   rebuild();
 
   openDialog({
@@ -612,8 +687,10 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
         el('div', { class: 'field' }, el('label', {}, '结束楼层'), fEnd),
         el('div', { class: 'field' }, el('label', {}, '默认楼层性别'), defSex),
         el('div', { class: 'field' }, el('label', {}, '默认床位'), defBeds),
-        el('div', { class: 'field' }, el('label', {}, '宿舍户型'), defRoomType)
+        el('div', { class: 'field' }, el('label', {}, '宿舍户型'), defRoomType),
+        el('div', { class: 'field' }, el('label', {}, '住期限定'), defStayDays)
       ),
+      batchBedWarn,
       el('div', { class: 'row gap-1', style: 'align-items:center' },
         el('span', { class: 'muted-sm' }, '快捷楼层：'),
         btn('仅 1 层', { size: 'sm', variant: 'ghost', onClick: () => applyFloorPreset(1, 1) }),
@@ -677,6 +754,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
               sex: flSex,
               beds,
               room_type: String(room_type || defRoomType.input.value || '').trim().slice(0, 20),
+              stay_days: Number(defStayDays.value) || 0,
               bad,
               note,
               class_id: defClassId,

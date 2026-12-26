@@ -3,6 +3,7 @@ import { api, state, has, downloadFile, downloadCsvRows, readFileB64, getClasses
 import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl, classCombo, runAction } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
 import { celebrate } from '../fx.js';
+import { openLodgingStandardsDialog, parseLodgingStandardsFE } from '../lodging_standards.js';
 
 function excelCol(idx) {
   let s = '', n = idx + 1;
@@ -142,6 +143,7 @@ export async function importStudents(m) {
     const sTuition = colSelect(headers, autoMap.tuition ?? -1, true);
     const sLodging = colSelect(headers, autoMap.lodging ?? -1, true);
     const sRoomType = colSelect(headers, autoMap.room_type ?? -1, true);
+    const sStayDays = colSelect(headers, autoMap.stay_days ?? -1, true);
     const sLodgingFee = colSelect(headers, autoMap.lodging_fee_target ?? autoMap.lodging_fee ?? -1, true);
     const sFaceDeposit = colSelect(headers, autoMap.face_deposit ?? -1, true);
     const sFaceAudit = colSelect(headers, autoMap.face_audit ?? -1, true);
@@ -195,6 +197,7 @@ export async function importStudents(m) {
         tuition: Number(sTuition.value),
         lodging: Number(sLodging.value),
         room_type: Number(sRoomType.value),
+        stay_days: Number(sStayDays.value),
         lodging_fee_target: Number(sLodgingFee.value),
         face_deposit: Number(sFaceDeposit.value),
         face_audit: Number(sFaceAudit.value),
@@ -232,16 +235,57 @@ export async function importStudents(m) {
         showStep3(r);
         return;
       }
+      const lodgingSummaryNodes = (Array.isArray(r.lodging_summary) && r.lodging_summary.length)
+        ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;margin-bottom:8px;align-items:center' },
+            el('span', { class: 'muted-sm', style: 'font-weight:600' }, '住宿档位识别汇总：'),
+            ...r.lodging_summary.map(x => pill(`${x.label} · ${x.count}人`, 'info'))
+          )
+        : null;
+      const lodgingWarnList = Array.isArray(r.lodging_warnings) ? r.lodging_warnings : [];
+      const lodgingWarnBox = lodgingWarnList.length
+        ? el('div', { class: 'notice', 'data-tone': 'danger', style: 'margin-bottom:8px' },
+            el('div', { class: 'stack-sm', style: 'gap:4px' },
+              el('strong', {}, `⚠️ 发现 ${lodgingWarnList.length} 条房型/价格核对异常（请先核对再正式导入，避免分错宿舍）：`),
+              ...lodgingWarnList.slice(0, 20).map(w => el('div', { style: 'font-size:var(--text-sm)' }, `第 ${w.row} 行（${w.name}）：${w.msg}`)),
+              lodgingWarnList.length > 20 ? el('div', { class: 'muted-sm' }, `…其余 ${lodgingWarnList.length - 20} 条异常请核对表格或标准价目表`) : null
+            )
+          )
+        : null;
       dryBox.replaceChildren(...[
-        el('div', { class: 'row', style: 'gap:8px;margin-bottom:8px' },
+        el('div', { class: 'row', style: 'gap:8px;margin-bottom:8px;flex-wrap:wrap' },
           pill(`可新增 ${r.ok} 人`, 'ok'),
           r.updated ? pill(`可更新 ${r.updated} 人`, 'info') : null,
-          r.errors.length ? pill(`错误 ${r.errors.length} 行`, 'danger') : pill('零错误', 'ok')
+          r.errors.length ? pill(`错误 ${r.errors.length} 行`, 'danger') : pill('零错误', 'ok'),
+          lodgingWarnList.length ? pill(`价型预警 ${lodgingWarnList.length} 条`, 'warn') : null
         ),
+        lodgingSummaryNodes,
+        lodgingWarnBox,
         ...r.errors.slice(0, 30).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)),
         r.errors.length > 30 ? el('div', { class: 'muted' }, `…其余 ${r.errors.length - 30} 条错误可在导入后一键下载完整错误表`) : null,
       ].filter(Boolean));
     }
+
+    const stdList = parseLodgingStandardsFE(chosen.preview.lodgingStandards);
+    const pricedStds = stdList.filter(x => x.price > 0);
+    const stdSummaryBar = el('div', { class: 'notice', 'data-tone': pricedStds.length ? 'info' : 'warn' },
+      el('div', { class: 'row-between', style: 'gap:10px;flex-wrap:wrap;align-items:center' },
+        el('span', { style: 'font-size:var(--text-sm)' },
+          pricedStds.length
+            ? `已启用住宿价目自动校对：${pricedStds.map(x => `${x.room_type}${x.stay_days ? '·' + x.stay_days + '天' : ''} ¥${x.price}`).join(' ｜ ')}`
+            : '尚未填写「6人间/8人间 × 32天/42天」标准价格，建议先配置标准价目表，导入时可自动按金额识别天数并拦截错价'
+        ),
+        has('dorm.manage') ? btn('配置房型价目标准', {
+          size: 'sm', variant: 'outline',
+          onClick: () => openLodgingStandardsDialog({
+            standards: stdList,
+            onSaved: (next) => {
+              chosen.preview.lodgingStandards = next;
+              showStep2();
+            },
+          }),
+        }) : null
+      )
+    );
 
     const mergedNotice = (mergedSubHeader || Number(skippedBannerRows) > 0)
       ? el('div', { class: 'notice', 'data-tone': 'ok' },
@@ -255,6 +299,7 @@ export async function importStudents(m) {
         btn('重选文件', { size: 'sm', variant: 'outline', onClick: showStep1 })
       ),
       mergedNotice,
+      stdSummaryBar,
       el('div', { class: 'muted-sm' }, '身份证号或手机号至少映射一列；无身份证时需同时有姓名、性别和手机号（报到号将在报到时自动生成）'),
       el('div', { class: 'stack-sm' },
         el('div', { class: 'muted-sm', style: 'font-weight:600' }, '基础映射列'),
@@ -274,6 +319,7 @@ export async function importStudents(m) {
           el('div', { class: 'field' }, el('label', {}, '学费状态列（已交清/未交清）'), sTuition),
           el('div', { class: 'field' }, el('label', {}, '是否住宿列（住宿/走读）'), sLodging),
           el('div', { class: 'field' }, el('label', {}, '住宿费-房型列'), sRoomType),
+          el('div', { class: 'field' }, el('label', {}, '住期天数列（可选，也可由金额自动识别）'), sStayDays),
           el('div', { class: 'field' }, el('label', {}, '住宿费-金额列'), sLodgingFee),
           el('div', { class: 'field' }, el('label', {}, '面授定金（元）列'), sFaceDeposit),
           el('div', { class: 'field' }, el('label', {}, '面授审查列'), sFaceAudit),
@@ -346,12 +392,28 @@ export async function importStudents(m) {
       );
     }
 
+    const step3Summary = (Array.isArray(r.lodging_summary) && r.lodging_summary.length)
+      ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+          el('span', { class: 'muted-sm', style: 'font-weight:600' }, '本次住宿档位归档：'),
+          ...r.lodging_summary.map(x => pill(`${x.label} · ${x.count}人`, 'info'))
+        )
+      : null;
+    const step3Warns = Array.isArray(r.lodging_warnings) && r.lodging_warnings.length
+      ? el('div', { class: 'notice', 'data-tone': 'warn' },
+          el('div', { class: 'stack-sm', style: 'gap:4px' },
+            el('strong', {}, `⚠️ 有 ${r.lodging_warnings.length} 条记录房型与标准价格存在差异，建议分宿前复核：`),
+            ...r.lodging_warnings.slice(0, 15).map(w => el('div', { style: 'font-size:var(--text-sm)' }, `第 ${w.row} 行（${w.name}）：${w.msg}`))
+          )
+        )
+      : null;
     stage.replaceChildren(...[
-      el('div', { class: 'row', style: 'gap:10px' },
+      el('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' },
         pill(`成功新增 ${r.ok} 人`, 'ok'),
         r.updated ? pill(`已更新 ${r.updated} 人`, 'info') : null,
         r.errors.length ? pill(`跳过错误 ${r.errors.length} 行`, 'danger') : pill('全部导入成功', 'ok')
       ),
+      step3Summary,
+      step3Warns,
       assignCard,
       r.errors.length ? el('div', { class: 'stack-sm' },
         el('div', { class: 'row' },

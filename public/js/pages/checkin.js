@@ -1711,23 +1711,36 @@ export async function checkin(m) {
               ...extraFlags,
             });
             const r = await runAction(targetBtn, async () => {
-              try {
-                return await postAssign();
-              } catch (err) {
-                if (err && err.code === 'ROOM_TYPE_MISMATCH') {
-                  const sType = err.student_room_type || (err.data && err.data.student_room_type) || stuRt || '未指定';
-                  const tType = err.dorm_room_type || (err.data && err.data.dorm_room_type) || dRt || `${dormObj.beds}人间`;
-                  const okMismatch = await askConfirm(
-                    '确认跨户型调配宿舍？',
-                    `学员意向房型为「${sType}」，目标宿舍「${dormObj.building} ${dormObj.room}」户型为「${tType}」。跨户型调配请提醒核对住宿费差价，确认继续分配吗？`,
-                    { ok: '确认跨户型调配' }
-                  );
-                  if (!okMismatch) return { _cancelled: true };
-                  return await postAssign({ allow_room_type_mismatch: true });
+              const execAssign = async (extraFlags = {}) => {
+                try {
+                  return await postAssign(extraFlags);
+                } catch (err) {
+                  if (!extraFlags.allow_room_type_mismatch && err && err.code === 'ROOM_TYPE_MISMATCH') {
+                    const sType = err.student_room_type || (err.data && err.data.student_room_type) || stuRt || '未指定';
+                    const tType = err.dorm_room_type || (err.data && err.data.dorm_room_type) || dRt || `${dormObj.beds}人间`;
+                    const okMismatch = await askConfirm(
+                      '确认跨户型调配宿舍？',
+                      `学员意向房型为「${sType}」，目标宿舍「${dormObj.building} ${dormObj.room}」户型为「${tType}」。跨户型调配请提醒核对住宿费差价，确认继续分配吗？`,
+                      { ok: '确认跨户型调配' }
+                    );
+                    if (!okMismatch) return { _cancelled: true };
+                    return await execAssign({ ...extraFlags, allow_room_type_mismatch: true });
+                  }
+                  if (!extraFlags.allow_stay_days_mix && err && (err.code === 'STAY_DAYS_MIX_CONFIRM' || err.code === 'STAY_DAYS_MISMATCH')) {
+                    const isTail = err.code === 'STAY_DAYS_MIX_CONFIRM';
+                    const okMix = await askConfirm(
+                      isTail ? '尾房异期混住确认' : '住期冲突提醒（宿舍仍富裕）',
+                      err.message,
+                      { ok: isTail ? '确认尾房混住' : '仍要特批混住', danger: !isTail }
+                    );
+                    if (!okMix) return { _cancelled: true };
+                    return await execAssign({ ...extraFlags, allow_stay_days_mix: true });
+                  }
+                  sfx('err');
+                  throw err;
                 }
-                sfx('err');
-                throw err;
-              }
+              };
+              return execAssign();
             });
             if (!r || r._cancelled) return;
             sfx('ok');
@@ -1744,24 +1757,34 @@ export async function checkin(m) {
                   const dRt = getDormRt(d) || `${d.beds}人间`;
                   const matched = isDormRtMatch(d);
                   const rtTag = stuRt ? (matched ? ` ✓${dRt}` : ` [跨户型:${dRt}]`) : ` · ${dRt}`;
-                  return el('option', { value: d.id }, `${d.class_id ? '[本班优先] ' : '[跨班混住] '}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}${rtTag}）`);
+                  const daysTag = d.stay_days_label ? ` · ${d.stay_days_label}` : '';
+                  return el('option', { value: d.id }, `${d.class_id ? '[本班优先] ' : '[跨班混住] '}${d.building} ${d.floor}层 ${d.room}（${d.sex} ${d.used}/${d.beds}${rtTag}${daysTag}）`);
                 })
               : el('option', { value: '' }, `「${stuCampus || '未分校区'}」暂无可分配的「${stu.sex}」宿舍床位`)
           );
           const quickAssign = (btnEl, strategy) => runAction(btnEl, async () => {
-            try {
-              return await api('/api/dorm/quick-assign', {
-                student_id: stu.id,
-                strategy,
-                ...overridePayload('dorm'),
-              });
-            } catch (e) {
-              sfx('err');
-              throw e;
-            }
+            const execQuick = async (extra = {}) => {
+              try {
+                return await api('/api/dorm/quick-assign', {
+                  student_id: stu.id,
+                  strategy,
+                  ...overridePayload('dorm'),
+                  ...extra,
+                });
+              } catch (e) {
+                if (!extra.allow_stay_days_mix && e && e.code === 'STAY_DAYS_MIX_CONFIRM') {
+                  const okMix = await askConfirm('尾房异期混住确认', e.message, { ok: '确认尾房混住' });
+                  if (!okMix) return { _cancelled: true };
+                  return execQuick({ ...extra, allow_stay_days_mix: true });
+                }
+                sfx('err');
+                throw e;
+              }
+            };
+            return execQuick();
           }, {
             onDone: async (r) => {
-              if (!r) return;
+              if (!r || r._cancelled) return;
               sfx('ok');
               const bTxt = r.bed_name || (r.bed_no ? `${r.bed_no}号床` : '');
               toast(`已分配：${r.dorm.building} ${r.dorm.floor}层 ${r.dorm.room}${bTxt ? ` · ${bTxt}` : ''}`, 'ok');

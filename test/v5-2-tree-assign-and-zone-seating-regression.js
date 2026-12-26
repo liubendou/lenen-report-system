@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.5.4 与 171 条路由',
-      proc.getStdout().includes('路由 172 条') && proc.getStdout().includes('5.5.4'),
+    ok('服务启动日志确认版本 5.6.0 与 173 条路由',
+      proc.getStdout().includes('路由 173 条') && proc.getStdout().includes('5.6.0'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=57');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=58');
     const readerJsText = await readerJs.text();
-    ok('v5.5.4 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=57 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=57') &&
+    ok('v5.6.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=58 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=58') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -695,7 +695,7 @@ function walkJsFiles(dir, out = []) {
       classroom_id: crId, mode: 'selected_to_cols', student_ids: [sSeatUnpaid.id], cols: [5], only_paid: false,
       override_fee: true, override_reason: '先预排座位报到补交',
     });
-    ok('v5.5.4 选学校+选过道后列排座：先排已缴并返回 skipped_unpaid_students 明细、特批接排第2人至2排，且前端含吸底/左侧确认栏',
+    ok('v5.6.0 选学校+选过道后列排座：先排已缴并返回 skipped_unpaid_students 明细、特批接排第2人至2排，且前端含吸底/左侧确认栏',
       rPart.status === 200 && rPart.j.assigned === 1 && rPart.j.skipped_unpaid === 1 &&
       Array.isArray(rPart.j.skipped_unpaid_students) && rPart.j.skipped_unpaid_students[0].id !== null &&
       rPart.j.skipped_unpaid_students[0].name === '排座未缴乙' &&
@@ -704,7 +704,90 @@ function walkJsFiles(dir, out = []) {
       clsSrc.includes('seat-action-dock') && clsSrc.includes('seat-left-action') && clsSrc.includes('resolveBoundSchoolForCol'),
       JSON.stringify({ rPart: rPart.j, rOv: rOv.j }));
 
-    console.log(`\nv5.5.4 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (5) v5.6.0 封训住宿标准价目（6/8人间 × 32/42天）双向校验 + 宿舍富裕禁混 / 最后尾房可混全链路
+    const stdSave = await adm.call('POST', '/api/lodging-standards/save', {
+      standards: [
+        { room_type: '6人间', beds: 6, stay_days: 32, price: 800 },
+        { room_type: '6人间', beds: 6, stay_days: 42, price: 1000 },
+        { room_type: '8人间', beds: 8, stay_days: 32, price: 600 },
+        { room_type: '8人间', beds: 8, stay_days: 42, price: 780 },
+      ],
+    });
+    ok('v5.6.0 保存封训 6/8人间×32/42天 住宿标准价目表成功',
+      stdSave.status === 200 && Array.isArray(stdSave.j.standards) && stdSave.j.standards.length === 4,
+      JSON.stringify(stdSave.j));
+
+    // 建新校区「封训分校」避免受前序宿舍干扰：2间6人间 + 1间8人间
+    await adm.call('POST', '/api/campuses/save', { name: '封训分校' });
+    await adm.call('POST', '/api/dorms/save', { campus: '封训分校', building: '集训楼', floor: 1, room: '101', sex: '男', beds: 6, room_type: '6人间' });
+    await adm.call('POST', '/api/dorms/save', { campus: '封训分校', building: '集训楼', floor: 1, room: '102', sex: '男', beds: 6, room_type: '6人间' });
+    await adm.call('POST', '/api/dorms/save', { campus: '封训分校', building: '集训楼', floor: 1, room: '103', sex: '男', beds: 8, room_type: '8人间' });
+
+    const impCsv = [
+      '姓名,性别,本人电话,校区,班级,学费,是否住宿,房型,住宿费-金额,面授审查',
+      '封训甲32,男,13911110001,封训分校,,已交清,住宿,6人间,800,定金住宿费已交',
+      '封训乙42,男,13911110002,封训分校,,已交清,住宿,六人间,1000,定金住宿费已交',
+      '封训错价丙,男,13911110003,封训分校,,已交清,住宿,6人间,600,定金住宿费已交',
+      '封训丁8床,男,13911110004,封训分校,,已交清,住宿,8人间42天,780,定金住宿费已交',
+    ].join('\n');
+    const impB64 = Buffer.from(impCsv, 'utf8').toString('base64');
+    const impDry = await adm.call('POST', '/api/students/import', { filename: 'camp_lodging.csv', b64: impB64, dry_run: true });
+    const impCommit = await adm.call('POST', '/api/students/import', { filename: 'camp_lodging.csv', b64: impB64, dry_run: false });
+    const stuMapByName = new Map();
+    for (const nm of ['封训甲32', '封训乙42', '封训错价丙', '封训丁8床']) {
+      const lr = await adm.call('GET', `/api/students?q=${encodeURIComponent(nm)}`);
+      const hit = (lr.j.students || []).find(x => x.name === nm);
+      if (hit) stuMapByName.set(nm, hit);
+    }
+    const s32 = stuMapByName.get('封训甲32');
+    const s42 = stuMapByName.get('封训乙42');
+    const s8d = stuMapByName.get('封训丁8床');
+    ok('v5.6.0 导入按「房型+金额」自动识别 32天/42天 并对 6人间填8人间价(¥600) 发出精准预警',
+      impDry.status === 200 && impDry.j.ok === 4 &&
+      Array.isArray(impDry.j.lodging_warnings) && impDry.j.lodging_warnings.length === 1 &&
+      impDry.j.lodging_warnings[0].name === '封训错价丙' && /8人间·32天/.test(impDry.j.lodging_warnings[0].msg) &&
+      impCommit.status === 200 && impCommit.j.ok === 4 &&
+      s32 && s32.room_type === '6人间' && s32.stay_days === 32 &&
+      s42 && s42.room_type === '6人间' && s42.stay_days === 42 &&
+      s8d && s8d.room_type === '8人间' && s8d.stay_days === 42,
+      JSON.stringify({ warns: impDry.j.lodging_warnings, s32, s42, s8d }));
+
+    const fxDorms = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('封训分校'))).j.dorms || [];
+    const d101 = fxDorms.find(x => x.room === '101');
+    const d102 = fxDorms.find(x => x.room === '102');
+    const d103 = fxDorms.find(x => x.room === '103');
+    for (const stObj of [s32, s42, s8d]) {
+      for (const [it, amt] of [['报名费', 200], ['住宿费', stObj.lodging_fee_target || 800], ['书费', 100], ['学费', 3000], ['押金', 100]]) {
+        await adm.call('POST', '/api/fees/set', { student_id: stObj.id, item: it, amount: amt, paid: true, method: '微信' });
+      }
+    }
+    const asg32 = await adm.call('POST', '/api/dorm/assign', { student_id: s32.id, dorm_id: d101.id });
+    const mixBlockedAbundant = await adm.call('POST', '/api/dorm/assign', { student_id: s42.id, dorm_id: d101.id });
+    const crossTypeBlocked = await adm.call('POST', '/api/dorm/assign', { student_id: s42.id, dorm_id: d103.id });
+    await adm.call('POST', '/api/dorms/delete', { id: d102.id });
+    const tailConfirm = await adm.call('POST', '/api/dorm/assign', { student_id: s42.id, dorm_id: d101.id });
+    const tailQuick = await adm.call('POST', '/api/dorm/quick-assign', { student_id: s42.id, strategy: 'class' });
+    // 同时验证自动分配在尾房场景默认跳过异期混住、勾选 allow_tail_mix 才合并安排
+    await adm.call('POST', '/api/checkin/confirm', {
+      student_id: s42.id, idcard: '110105199905050031', name: s42.name, phone: s42.phone,
+      campus: '封训分校', lodging: '住宿', room_type: '6人间',
+    });
+    const autoNoMix = await adm.call('POST', '/api/dorm/auto', { campus: '封训分校', sex: '男', dry_run: true, allow_tail_mix: false });
+    const autoAllowMix = await adm.call('POST', '/api/dorm/auto', { campus: '封训分校', sex: '男', dry_run: true, allow_tail_mix: true });
+    const tailOk = await adm.call('POST', '/api/dorm/assign', { student_id: s42.id, dorm_id: d101.id, allow_stay_days_mix: true });
+    const afterMix = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('封训分校'))).j.dorms.find(x => x.id === d101.id);
+    ok('v5.6.0 宿舍富裕时禁止 32天/42天 混住并推荐空房、严禁跨 6/8人间、仅剩最后尾房时弹窗确认/勾选尾房混住才放行并标混住徽章',
+      asg32.status === 200 &&
+      mixBlockedAbundant.status === 409 && mixBlockedAbundant.j.code === 'STAY_DAYS_MISMATCH' && mixBlockedAbundant.j.is_tail_room === false && mixBlockedAbundant.j.abundant_count >= 1 &&
+      crossTypeBlocked.status === 409 && crossTypeBlocked.j.code === 'ROOM_TYPE_MISMATCH' &&
+      tailConfirm.status === 409 && tailConfirm.j.code === 'STAY_DAYS_MIX_CONFIRM' && tailConfirm.j.is_tail_room === true &&
+      tailQuick.status === 409 && tailQuick.j.code === 'STAY_DAYS_MIX_CONFIRM' && tailQuick.j.is_tail_room === true &&
+      autoNoMix.status === 200 && autoNoMix.j.skipped_tail_mix === 1 && autoNoMix.j.assigned === 0 &&
+      autoAllowMix.status === 200 && autoAllowMix.j.tail_mixed_count === 1 && autoAllowMix.j.assigned === 1 &&
+      tailOk.status === 200 && afterMix && afterMix.is_mixed_days === true && afterMix.occ_days.join(',') === '32,42',
+      JSON.stringify({ ab: mixBlockedAbundant.j, ct: crossTypeBlocked.j, tc: tailConfirm.j, tq: tailQuick.j, autoNoMix: autoNoMix.j, autoAllowMix: autoAllowMix.j, afterMix: afterMix && { is_mixed_days: afterMix.is_mixed_days, occ_days: afterMix.occ_days, label: afterMix.stay_days_label } }));
+
+    console.log(`\nv5.6.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

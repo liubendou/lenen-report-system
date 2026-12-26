@@ -664,6 +664,7 @@ export function classCombo(value = '', classes = [], placeholder = '选已有班
 const AUDIT_ACTION_MAP = {
   'classroom.export': '导出教室座位表',
   'dorm.room_type_mismatch': '跨户型调宿',
+  'dorm.stay_days_mix': '异期尾房混住',
   'reset-admin': '重置校长密码',
 };
 const AUDIT_VAL_MAP = {

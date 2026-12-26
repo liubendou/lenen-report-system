@@ -2450,6 +2450,26 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
 .room-type-pill.is-mismatch {
   background: var(--tone-warn-bg); color: var(--tone-warn); border: 1px dashed var(--tone-warn-bd);
 }
+.stay-days-pill {
+  display: inline-flex; align-items: center; padding: 2px 7px;
+  border-radius: 999px; font-size: var(--text-xs); font-weight: 600; line-height: 1.4;
+  white-space: nowrap; border: 1px solid transparent;
+}
+.stay-days-pill.is-32 {
+  background: rgba(37, 99, 235, 0.12); color: #1d4ed8; border-color: rgba(37, 99, 235, 0.25);
+}
+.stay-days-pill.is-42 {
+  background: rgba(124, 58, 237, 0.12); color: #6d28d9; border-color: rgba(124, 58, 237, 0.25);
+}
+.stay-days-pill.is-match {
+  box-shadow: 0 0 0 1px var(--tone-ok-bd);
+}
+.stay-days-pill.is-mix {
+  background: var(--tone-warn-bg); color: var(--tone-warn); border-color: var(--tone-warn-bd);
+}
+.stay-days-pill.is-conflict {
+  background: var(--tone-danger-bg); color: var(--tone-danger); border: 1px dashed var(--tone-danger-bd);
+}
 
 /* ---------- 11.11 v5.1 乐恩教育九大业务导航树、上下文工作台、报到号面板与离校双栏 ---------- */
 /* 1) 左侧 9 大业务导航树（1440x900 紧凑优雅） */

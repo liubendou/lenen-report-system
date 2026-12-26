@@ -9,6 +9,7 @@ import {
 import { FEE_ITEMS } from '../fee_editor.js';
 import { openFeePresetManager } from '../fee_presets.js';
 import { openReaderHelpDialog } from '../idcard_reader.js';
+import { openLodgingStandardsDialog, parseLodgingStandardsFE } from '../lodging_standards.js';
 
 export async function settings(m) {
   if (!state.me || !state.me.system) {
@@ -403,6 +404,27 @@ export async function settings(m) {
       smsForm
     );
 
+    // 4.5 住宿房型标准价目表快捷入口
+    const stdItems = parseLodgingStandardsFE(s.lodging_standards);
+    const stdPriced = stdItems.filter(x => x.price > 0);
+    const lodgingStdSec = el('section', { class: 'panel stack-sm' },
+      el('div', { class: 'panel-head', style: 'margin-bottom:0' },
+        el('div', {},
+          el('h2', { class: 'panel-title' }, '封训住宿房型标准价目表（6/8人间 · 32/42天）'),
+          el('p', { class: 'panel-sub' },
+            stdPriced.length
+              ? `当前已设价目：${stdPriced.map(x => `${x.room_type}${x.stay_days ? '·' + x.stay_days + '天' : ''} ¥${x.price}`).join(' ｜ ')}`
+              : '配置本期 6人间/8人间 × 32天/42天 标准价格后，导入自动双向校对防错，分宿舍严格做到「富裕期不混住、最后尾房可混住」'
+          )
+        ),
+        btn('配置住宿标准价目', {
+          size: 'sm',
+          variant: 'primary',
+          onClick: () => openLodgingStandardsDialog({ standards: stdItems, onSaved: () => load(true) }),
+        })
+      )
+    );
+
     // 5. 现场硬件读卡助手下载
     const readerSec = el('section', { class: 'panel stack-sm' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },
@@ -437,7 +459,7 @@ export async function settings(m) {
       )
     );
 
-    body.replaceChildren(healthSec, cfgSec, smsSec, readerSec, bkSec, prSec);
+    body.replaceChildren(healthSec, cfgSec, smsSec, lodgingStdSec, readerSec, bkSec, prSec);
   }
 
   const unsub = onDataChange(['settings'], () => load(true));
