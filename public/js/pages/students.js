@@ -633,6 +633,14 @@ export async function students(m) {
         btn('批量分校区 / 分班级', { size: 'sm', variant: 'primary', iconName: 'building-2', onClick: () => openBatchAssign('both') }),
         btn('仅分校区', { size: 'sm', variant: 'outline', onClick: () => openBatchAssign('campus') }),
         btn('仅分班级', { size: 'sm', variant: 'outline', onClick: () => openBatchAssign('class') }),
+        btn('批量取消校区', {
+          size: 'sm', variant: 'destructive-outline', iconName: 'rotate-ccw',
+          onClick: (e) => confirmCancelCampus([...selected], `所选 ${selected.size} 名学生`, () => { selected.clear(); reload(false); }, e && e.currentTarget),
+        }),
+        btn('批量取消分班', {
+          size: 'sm', variant: 'destructive-outline', iconName: 'rotate-ccw',
+          onClick: (e) => confirmCancelClass([...selected], `所选 ${selected.size} 名学生`, () => { selected.clear(); reload(false); }, e && e.currentTarget),
+        }),
         btn('取消', { size: 'sm', variant: 'ghost', onClick: () => { selected.clear(); renderCurrent(); } })
       )
     );
@@ -1102,12 +1110,69 @@ export async function students(m) {
   async function batchAssignChunked(ids, extraPayload) {
     const uniq = [...new Set(ids.map(Number).filter(Boolean))];
     let totalUpdated = 0;
+    const allSkipped = [];
     for (let i = 0; i < uniq.length; i += 500) {
       const chunk = uniq.slice(i, i + 500);
       const res = await api('/api/students/batch-assign', { ids: chunk, ...extraPayload });
       totalUpdated += Number(res && res.updated) || 0;
+      if (Array.isArray(res && res.skipped)) allSkipped.push(...res.skipped);
     }
-    return { ok: true, updated: totalUpdated };
+    return { ok: true, updated: totalUpdated, skipped: allSkipped };
+  }
+
+  function formatPlacementCancelMsg(label, res) {
+    const n = Number(res && res.updated) || 0;
+    const sk = Array.isArray(res && res.skipped) ? res.skipped : [];
+    const skSample = sk.slice(0, 2).map(x => `${x.name}（${x.reason}）`).join('；');
+    if (n === 0 && sk.length > 0) {
+      return `未能${label}：跳过 ${sk.length} 人 — ${skSample}`;
+    }
+    if (n === 0) return `所选学员均处于未分配状态，无需${label}`;
+    return `已${label} ${n} 人${sk.length ? `；跳过 ${sk.length} 人：${skSample}` : ''}`;
+  }
+
+  async function confirmCancelCampus(ids, labelText, onDone, btnEl = null, { single = false } = {}) {
+    const uniq = [...new Set(ids.map(Number).filter(Boolean))];
+    if (!uniq.length) { toast('请先选择需要取消分校区的学员', 'warn'); return false; }
+    const ok = await askConfirm(
+      '取消分校区？',
+      `将 ${labelText} 退回「未分校区」状态（同时清空已分配班级）？若学员当前仍住在宿舍、占有教室座位或持有水卡，系统会安全拦截并保留原状态。`,
+      { danger: true, ok: '确认取消校区' }
+    );
+    if (!ok) return false;
+    const r = await runAction(btnEl, () => batchAssignChunked(uniq, {
+      campus: '',
+      class_name: '',
+      skip_blocked: !single,
+    }), {
+      okMsg: (res) => formatPlacementCancelMsg('取消分校区', res),
+    });
+    if (r === undefined) return false;
+    invalidateMetaCache('campuses');
+    invalidateMetaCache('classes');
+    if (onDone) await onDone(r);
+    return true;
+  }
+
+  async function confirmCancelClass(ids, labelText, onDone, btnEl = null, { single = false } = {}) {
+    const uniq = [...new Set(ids.map(Number).filter(Boolean))];
+    if (!uniq.length) { toast('请先选择需要取消分班的学员', 'warn'); return false; }
+    const ok = await askConfirm(
+      '取消分班？',
+      `将 ${labelText} 移出当前班级并退回「未分班」状态（保留所属校区）？若学员当前入住班级专属宿舍，请先退床或换宿。`,
+      { danger: true, ok: '确认取消分班' }
+    );
+    if (!ok) return false;
+    const r = await runAction(btnEl, () => batchAssignChunked(uniq, {
+      class_name: '',
+      skip_blocked: !single,
+    }), {
+      okMsg: (res) => formatPlacementCancelMsg('取消分班', res),
+    });
+    if (r === undefined) return false;
+    invalidateMetaCache('classes');
+    if (onDone) await onDone(r);
+    return true;
   }
 
   function formatRoomTierLabel(s) {
@@ -1376,6 +1441,27 @@ export async function students(m) {
       },
     }) : null;
 
+    const selectedAssignedIds = scoped
+      .filter(s => treeSelected.has(s.id) && Boolean(isCampusView ? String(s.campus || '').trim() : String(s.class_name || '').trim()))
+      .map(s => s.id);
+
+    const batchCancelBtn = (canEdit && selectedAssignedIds.length > 0) ? btn(
+      isCampusView ? `批量取消校区（${selectedAssignedIds.length}）` : `批量取消分班（${selectedAssignedIds.length}）`,
+      {
+        size: 'sm',
+        variant: 'destructive-outline',
+        iconName: 'rotate-ccw',
+        onClick: (e) => {
+          const onAfter = async () => {
+            treeSelected.clear();
+            await loadAssignTreeData(true);
+          };
+          if (isCampusView) confirmCancelCampus(selectedAssignedIds, `已勾选的 ${selectedAssignedIds.length} 名已分校区学员`, onAfter, e && e.currentTarget);
+          else confirmCancelClass(selectedAssignedIds, `已勾选的 ${selectedAssignedIds.length} 名已分班学员`, onAfter, e && e.currentTarget);
+        },
+      }
+    ) : null;
+
     const controlBar = el('div', { class: 'stu-assign-bar', style: 'margin-bottom:0' },
       modeSwitch,
       cpFilterSel,
@@ -1389,6 +1475,7 @@ export async function students(m) {
       canEdit ? el('div', { class: 'row', style: 'gap:8px;margin-left:auto;flex-wrap:wrap;align-items:center' },
         el('strong', { class: 'num' }, `已勾选 ${treeSelected.size} 人`),
         treeSelected.size > 0 ? btn('清空', { size: 'sm', variant: 'ghost', onClick: () => { treeSelected.clear(); renderAssignTree(); } }) : null,
+        batchCancelBtn,
         targetSel,
         confirmBtn
       ) : null
@@ -1475,6 +1562,22 @@ export async function students(m) {
                       ),
                       subInfo ? el('div', { class: 'muted fs-xs', style: 'margin-top:1px' }, subInfo) : null
                     ),
+                    canEdit && curTag ? el('button', {
+                      type: 'button',
+                      class: 'link-btn fs-xs text-danger',
+                      style: 'flex-shrink:0',
+                      title: isCampusView ? `取消「${s.name}」的校区分配（${s.campus}）` : `取消「${s.name}」的班级分配（${s.class_name}）`,
+                      onclick: (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const onAfter = async () => {
+                          treeSelected.delete(s.id);
+                          await loadAssignTreeData(true);
+                        };
+                        if (isCampusView) confirmCancelCampus([s.id], `「${s.name}」（现属 ${s.campus}${s.class_name ? ` / ${s.class_name}` : ''}）`, onAfter, e.currentTarget, { single: true });
+                        else confirmCancelClass([s.id], `「${s.name}」（现属 ${s.class_name}）`, onAfter, e.currentTarget, { single: true });
+                      },
+                    }, isCampusView ? '取消校区' : '取消分班') : null,
                     el('button', {
                       type: 'button',
                       class: 'link-btn fs-xs',
@@ -1558,7 +1661,7 @@ export async function students(m) {
         );
       });
 
-      const hintText = `层级结构：生源学校 → ${assignLv2Dim === 'room_type' ? '房型档位' : '报考专业'} → 招生主管 → 生源校班级与个人（点左侧复选框一键全选整组，点行主体展开细分）`;
+      const hintText = `层级结构：生源学校 → ${assignLv2Dim === 'room_type' ? '房型档位' : '报考专业'} → 招生主管 → 生源校班级与个人（点左侧复选框全选整组；需撤销重分请切上方「已分配」单个或批量取消）`;
       treeBody = el('div', { class: 'assign-tree-hub' },
         el('div', { class: 'muted-sm', style: 'padding:0 2px' }, `${hintText} · 当前共 ${lv1Nodes.length} 所学校，${scoped.length} 名学员`),
         ...lv1Nodes
@@ -1654,6 +1757,12 @@ export async function students(m) {
           assignSchoolInp,
           assignMajorInp,
           canEdit ? el('div', { class: 'row', style: 'gap:6px;margin-left:auto;flex-wrap:wrap' },
+            selected.size > 0 ? btn(`批量取消分校区（${selected.size}）`, {
+              size: 'sm',
+              variant: 'destructive-outline',
+              iconName: 'rotate-ccw',
+              onClick: (e) => confirmCancelCampus([...selected], `所选 ${selected.size} 名学员`, () => { selected.clear(); reload(false); }, e && e.currentTarget),
+            }) : null,
             targetCpSel,
             btn(selected.size ? `一键分配校区（已选 ${selected.size} 人）` : '请先勾选学员', {
               size: 'sm',
@@ -1731,6 +1840,12 @@ export async function students(m) {
         assignSchoolInp,
         assignMajorInp,
         canEdit ? el('div', { class: 'row', style: 'gap:6px;margin-left:auto;flex-wrap:wrap' },
+          selected.size > 0 ? btn(`批量取消分班（${selected.size}）`, {
+            size: 'sm',
+            variant: 'destructive-outline',
+            iconName: 'rotate-ccw',
+            onClick: (e) => confirmCancelClass([...selected], `所选 ${selected.size} 名学员`, () => { selected.clear(); reload(false); }, e && e.currentTarget),
+          }) : null,
           targetClSel,
           btn(selected.size ? `一键分配班级（已选 ${selected.size} 人）` : '请先勾选学员', {
             size: 'sm',
@@ -2181,15 +2296,19 @@ export async function students(m) {
       const hit = rows.filter(r => selected.has(r.id)).length;
       headChk.indeterminate = hit > 0 && hit < rows.length;
     }
+    const showAssignRowOp = canEdit && (activeView === 'assign_campus' || activeView === 'assign_class');
     const tbl = el('table', { class: 'tbl' },
       el('thead', {}, el('tr', {},
         canEdit ? el('th', { class: 'dt-col-chk' }, headChk) : null,
         el('th', {}, '姓名'),
-        ...activeCols.map(c => el('th', {}, c.label))
+        ...activeCols.map(c => el('th', {}, c.label)),
+        showAssignRowOp ? el('th', { class: 'nowrap' }, '撤销重分') : null
       )),
       el('tbody', {}, rows.map(s => {
         const isSel = selected.has(s.id);
         const subMeta = [s.course_type, s.school].filter(Boolean).join(' · ');
+        const isCpMode = activeView === 'assign_campus';
+        const canCancelRow = isCpMode ? Boolean(s.campus) : Boolean(s.class_name);
         return el('tr', {
           class: isSel ? 'is-sel is-click' : 'is-click',
           onclick: (e) => { if (!e.target.closest('button,input,a')) openStu(s.id); },
@@ -2205,7 +2324,16 @@ export async function students(m) {
               subMeta ? el('div', { class: 'muted fs-xs' }, subMeta) : null
             )
           ),
-          ...activeCols.map(c => c.render(s))
+          ...activeCols.map(c => c.render(s)),
+          showAssignRowOp ? el('td', { class: 'nowrap' }, canCancelRow ? btn(isCpMode ? '取消校区' : '取消分班', {
+            size: 'sm',
+            variant: 'destructive-outline',
+            onClick: (e) => {
+              const onAfter = () => { selected.delete(s.id); reload(false); };
+              if (isCpMode) confirmCancelCampus([s.id], `「${s.name}」（现属 ${s.campus}${s.class_name ? ` / ${s.class_name}` : ''}）`, onAfter, e && e.currentTarget, { single: true });
+              else confirmCancelClass([s.id], `「${s.name}」（现属 ${s.class_name}）`, onAfter, e && e.currentTarget, { single: true });
+            },
+          }) : el('span', { class: 'muted fs-xs' }, '未分配')) : null
         );
       }))
     );

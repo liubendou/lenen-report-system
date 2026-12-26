@@ -1153,7 +1153,33 @@ export async function dorm(m) {
         ] : [],
         body: [
           el('div', { class: 'stack-sm' },
-            el('h3', { class: 'panel-title' }, `逐床位明细（${occ.length}/${rm.beds}）`),
+            el('div', { class: 'row-between gap-2', style: 'align-items:center;flex-wrap:wrap' },
+              el('h3', { class: 'panel-title', style: 'margin:0' }, `逐床位明细（${occ.length}/${rm.beds}）`),
+              canAssign && occ.length > 0 ? btn(`清空本房床位（${occ.length}人）`, {
+                size: 'sm',
+                variant: 'destructive-outline',
+                iconName: 'rotate-ccw',
+                onClick: async (e) => {
+                  const target = e && e.currentTarget;
+                  if (!(await askConfirm(
+                    `清空 ${rm.building} ${rm.room} 全部床位？`,
+                    `将本房当前 ${occ.length} 名入住学生全部退床并退回待分宿队列？（若房间存在未归还的钥匙保管人，系统会自动跳过并保留该生）`,
+                    { danger: true, ok: '确认清空床位' }
+                  ))) return;
+                  const r = await runAction(target, () => api('/api/dorm/batch-unassign', { dorm_id: rm.id }), {
+                    okMsg: (ret) => {
+                      const n = Number(ret && ret.cleared) || 0;
+                      const sk = Array.isArray(ret && ret.skipped) ? ret.skipped : [];
+                      if (!n && sk.length) return `未退床：跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）`;
+                      return `已清空 ${n} 个床位${sk.length ? `；跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）` : ''}`;
+                    },
+                  });
+                  if (r === undefined) return;
+                  await reload(true);
+                  renderRoom();
+                },
+              }) : null
+            ),
             el('div', { class: 'table-wrap' }, el('table', { class: 'tbl' },
               el('thead', {}, el('tr', {}, el('th', {}, '床铺'), el('th', {}, '入住学生'), el('th', {}, '状态'), el('th', {}, '操作'))),
               el('tbody', {}, bedRows)
@@ -1478,12 +1504,75 @@ export async function dorm(m) {
       const printNodes = [];
       if (activeBuilding) {
         const bLabel = `${activeCampus && activeCampus !== '__none__' ? activeCampus + ' · ' : ''}${activeBuilding}（${sexTitle()}）`;
+        const bRooms = scopedDorms.filter(d => d.building === activeBuilding);
+        const bOccRows = scopedOccs.filter(o => o.building === activeBuilding);
         printNodes.push(btn('打印本楼门贴', {
           size: 'sm', variant: 'outline', iconName: 'printer',
-          onClick: () => printDormDoorCards(scopedDorms.filter(d => d.building === activeBuilding), scopedOccs, bLabel),
+          onClick: () => printDormDoorCards(bRooms, scopedOccs, bLabel),
         }));
+        if (canAssign && bOccRows.length > 0) {
+          printNodes.push(btn(`批量退床（${bOccRows.length}）`, {
+            size: 'sm',
+            variant: 'destructive-outline',
+            iconName: 'rotate-ccw',
+            onClick: () => {
+              const flCounts = new Map();
+              for (const o of bOccRows) flCounts.set(Number(o.floor), (flCounts.get(Number(o.floor)) || 0) + 1);
+              const flList = [...flCounts.entries()].sort((a, b) => a[0] - b[0]);
+              let scopeMode = flList.length > 1 ? 'floor' : 'building';
+              const flSel = el('select', { class: 'select select-sm' },
+                ...flList.map(([fl, cnt]) => el('option', { value: String(fl) }, `${fl} 层（已住 ${cnt} 人）`))
+              );
+              const flBox = el('div', { class: 'field' }, el('label', {}, '选择要清空入住的楼层'), flSel);
+              const bldTip = el('div', { class: 'notice', 'data-tone': 'danger' },
+                `将退离「${bLabel}」当前全部 ${bOccRows.length} 名入住学生，学生将立即回到左侧待分宿队列（钥匙保管人与离校办理中学员会自动跳过）。`
+              );
+              const syncScope = () => {
+                flBox.hidden = scopeMode !== 'floor';
+                bldTip.hidden = scopeMode !== 'building';
+              };
+              const scopeSeg = segControl([
+                { value: 'floor', label: '按楼层批量退床' },
+                { value: 'building', label: `清空本楼全部（${bOccRows.length}人）` },
+              ], scopeMode, (v) => { scopeMode = v; syncScope(); }, 'seg-sm');
+              syncScope();
+              openDialog({
+                title: `批量退床 · ${bLabel}`,
+                description: '退床后学员将退回左侧「待分宿」队列，可随时重新分配宿舍；已领取钥匙的保管人会被自动保护跳过。',
+                content: el('div', { class: 'stack-sm' }, scopeSeg, flBox, bldTip),
+                actions: [
+                  { label: '取消', variant: 'outline' },
+                  {
+                    label: '确认批量退床',
+                    variant: 'destructive',
+                    iconName: 'rotate-ccw',
+                    onClick: async ({ event }) => {
+                      const target = event && event.currentTarget;
+                      const payload = {
+                        building: activeBuilding,
+                        sex: activeSex,
+                        ...(activeCampus ? { campus: activeCampus } : {}),
+                        ...(scopeMode === 'floor' ? { floor: Number(flSel.value) } : {}),
+                      };
+                      const r = await runAction(target, () => api('/api/dorm/batch-unassign', payload), {
+                        okMsg: (ret) => {
+                          const n = Number(ret && ret.cleared) || 0;
+                          const sk = Array.isArray(ret && ret.skipped) ? ret.skipped : [];
+                          if (!n && sk.length) return `未退床：跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）`;
+                          return `已批量退床 ${n} 人${sk.length ? `；跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）` : ''}`;
+                        },
+                      });
+                      if (r === undefined) return false;
+                      sfx('ok');
+                      await reload(true);
+                    },
+                  },
+                ],
+              });
+            },
+          }));
+        }
         if (canManage) {
-          const bRooms = scopedDorms.filter(d => d.building === activeBuilding);
           const freeIds = bRooms.filter(d => d.used === 0).map(d => d.id);
           const occCnt = bRooms.length - freeIds.length;
           printNodes.push(btn('删除本楼空房', {
@@ -1723,6 +1812,32 @@ export async function dorm(m) {
 
     const dt = createDataTable({
       rowId: o => o.student_id,
+      selectable: canAssign,
+      bulkActions: canAssign ? [
+        {
+          label: '批量退床',
+          iconName: 'rotate-ccw',
+          variant: 'destructive',
+          onClick: async (ids, rows, clear) => {
+            if (!(await askConfirm(
+              `批量退床（${rows.length}人）？`,
+              `确认将所选 ${rows.length} 名学员批量退床，退回待分宿队列？（钥匙保管人及离校办理中学员会自动跳过）`,
+              { danger: true, ok: '确认批量退床' }
+            ))) return;
+            const r = await runAction(null, () => api('/api/dorm/batch-unassign', { student_ids: ids }), {
+              okMsg: (ret) => {
+                const n = Number(ret && ret.cleared) || 0;
+                const sk = Array.isArray(ret && ret.skipped) ? ret.skipped : [];
+                if (!n && sk.length) return `未退床：跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）`;
+                return `已批量退床 ${n} 人${sk.length ? `；跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）` : ''}`;
+              },
+            });
+            if (r === undefined) return;
+            clear();
+            await reload(true);
+          },
+        },
+      ] : [],
       columns: [
         { key: 'name', label: '姓名', sortable: true, render: o => canViewStu ? el('button', { type: 'button', class: 'link-btn', onclick: () => state.openStudentDrawer && state.openStudentDrawer(o.student_id, { tab: 'dorm' }) }, o.name) : el('strong', {}, o.name) },
         { key: 'sex', label: '性别', sortable: true },
@@ -1838,9 +1953,38 @@ export async function dorm(m) {
 
     const dt = createDataTable({
       rowId: d => d.id,
-      selectable: canManage,
-      bulkActions: canManage ? [
-        {
+      selectable: canManage || canAssign,
+      bulkActions: [
+        ...(canAssign ? [{
+          label: '批量清空所选房间床位',
+          iconName: 'rotate-ccw',
+          variant: 'destructive-outline',
+          onClick: async (ids, rows, clear) => {
+            const occRooms = rows.filter(d => d.used > 0);
+            const totalOcc = occRooms.reduce((a, d) => a + (Number(d.used) || 0), 0);
+            if (!totalOcc) {
+              toast('所选房间当前均为空房，无需退床', 'warn');
+              return;
+            }
+            if (!(await askConfirm(
+              `批量清空所选房间床位？`,
+              `所选 ${rows.length} 间房中共住 ${totalOcc} 人，确认全部退床并退回待分宿队列？（钥匙保管人会自动跳过）`,
+              { danger: true, ok: '确认清空床位' }
+            ))) return;
+            const r = await runAction(null, () => api('/api/dorm/batch-unassign', { dorm_ids: ids }), {
+              okMsg: (ret) => {
+                const n = Number(ret && ret.cleared) || 0;
+                const sk = Array.isArray(ret && ret.skipped) ? ret.skipped : [];
+                if (!n && sk.length) return `未退床：跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）`;
+                return `已清空 ${n} 个床位${sk.length ? `；跳过 ${sk.length} 人（${sk.slice(0, 2).map(x => `${x.name}：${x.reason}`).join('；')}）` : ''}`;
+              },
+            });
+            if (r === undefined) return;
+            clear();
+            await reload(true);
+          },
+        }] : []),
+        ...(canManage ? [{
           label: '批量删除所选空房',
           iconName: 'trash',
           variant: 'destructive',
@@ -1861,8 +2005,8 @@ export async function dorm(m) {
             invalidateMetaCache('campuses');
             await reload(true);
           },
-        },
-      ] : [],
+        }] : []),
+      ],
       columns: [
         { key: 'campus', label: '校区', sortable: true, class: 'nowrap', render: d => d.campus || el('span', { class: 'muted' }, '未归属') },
         { key: 'building', label: '楼栋', sortable: true },

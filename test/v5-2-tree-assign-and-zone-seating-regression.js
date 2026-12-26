@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.6.0 与 173 条路由',
-      proc.getStdout().includes('路由 173 条') && proc.getStdout().includes('5.6.0'),
+    ok('服务启动日志确认版本 5.6.1 与 175 条路由',
+      proc.getStdout().includes('路由 175 条') && proc.getStdout().includes('5.6.1'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=58');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=59');
     const readerJsText = await readerJs.text();
-    ok('v5.6.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=58 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=58') &&
+    ok('v5.6.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=59 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=59') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -787,7 +787,68 @@ function walkJsFiles(dir, out = []) {
       tailOk.status === 200 && afterMix && afterMix.is_mixed_days === true && afterMix.occ_days.join(',') === '32,42',
       JSON.stringify({ ab: mixBlockedAbundant.j, ct: crossTypeBlocked.j, tc: tailConfirm.j, tq: tailQuick.j, autoNoMix: autoNoMix.j, autoAllowMix: autoAllowMix.j, afterMix: afterMix && { is_mixed_days: afterMix.is_mixed_days, occ_days: afterMix.occ_days, label: afterMix.stay_days_label } }));
 
-    console.log(`\nv5.6.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (6) v5.6.1 四模块撤销重来（分校区/分班级/分宿舍/分座位单个+批量取消）与排座粘性画布/底部快选列
+    // 6a. 分座位：按列批量取消 + 按学校批量取消 + 清空本教室（学员立即回到待排名单）
+    const layBeforeCancel = (await adm.call('GET', `/api/classroom/layout?classroom_id=${crId}`)).j;
+    const occBeforeCancel = (layBeforeCancel.seats || []).filter(s => s.occupant).length;
+    const cancelCol5 = await adm.call('POST', '/api/seat/batch-unassign', { classroom_id: crId, cols: [5] });
+    const layAfterCol5 = (await adm.call('GET', `/api/classroom/layout?classroom_id=${crId}`)).j;
+    const pendIdsAfterCol5 = new Set((layAfterCol5.pending_students || []).map(p => Number(p.id)));
+    const cancelSchool = await adm.call('POST', '/api/seat/batch-unassign', { classroom_id: crId, school: '石家庄医高专' });
+    const cancelAllCr = await adm.call('POST', '/api/seat/batch-unassign', { classroom_id: crId, clear_all: true });
+    const layAfterAll = (await adm.call('GET', `/api/classroom/layout?classroom_id=${crId}`)).j;
+    ok('v5.6.1 批量取消座位支持按列、按学校与清空全教室，取消后学员立即退回左侧待排队列',
+      occBeforeCancel >= 2 &&
+      cancelCol5.status === 200 && cancelCol5.j.cleared === 2 &&
+      pendIdsAfterCol5.has(sSeatPaid.id) && pendIdsAfterCol5.has(sSeatUnpaid.id) &&
+      cancelSchool.status === 200 && cancelSchool.j.cleared >= 1 &&
+      cancelAllCr.status === 200 &&
+      (layAfterAll.seats || []).filter(s => s.occupant).length === 0,
+      JSON.stringify({ occBeforeCancel, c5: cancelCol5.j, cSch: cancelSchool.j, cAll: cancelAllCr.j }));
+
+    // 6b. 分宿舍：钥匙保管人受保护跳过 + 批量退床（按房间 / 按学生 / 按楼栋楼层）
+    const keyIss = await adm.call('POST', '/api/dorm/key/action', { dorm_id: d101.id, action: 'issue', student_id: s32.id, key_code: 'K-101' });
+    const dormBatchRoom = await adm.call('POST', '/api/dorm/batch-unassign', { dorm_id: d101.id });
+    const keyRet = await adm.call('POST', '/api/dorm/key/action', { dorm_id: d101.id, action: 'return' });
+    const dormBatchStu = await adm.call('POST', '/api/dorm/batch-unassign', { student_ids: [s32.id] });
+    const d101After = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('封训分校'))).j.dorms.find(x => x.id === d101.id);
+    ok('v5.6.1 批量退床保护钥匙保管人（自动跳过并说明原因），还钥匙后按学生批量退床清零房间',
+      keyIss.status === 200 && keyRet.status === 200 &&
+      dormBatchRoom.status === 200 && dormBatchRoom.j.cleared === 1 &&
+      Array.isArray(dormBatchRoom.j.skipped) && dormBatchRoom.j.skipped.length === 1 &&
+      dormBatchRoom.j.skipped[0].student_id === s32.id && /钥匙保管人/.test(dormBatchRoom.j.skipped[0].reason) &&
+      dormBatchStu.status === 200 && dormBatchStu.j.cleared === 1 &&
+      d101After && d101After.used === 0,
+      JSON.stringify({ keyIss: keyIss.status, dormBatchRoom: dormBatchRoom.j, dormBatchStu: dormBatchStu.j, used: d101After && d101After.used }));
+
+    // 6c. 分班级 & 分校区：单个取消 + 批量取消（skip_blocked 跳过有住宿舍学员，清校区自动清班级）
+    await adm.call('POST', '/api/dorm/assign', { student_id: s32.id, dorm_id: d101.id });
+    const cancelClsBatch = await adm.call('POST', '/api/students/batch-assign', {
+      ids: [sSeatPaid.id, sSeatUnpaid.id], class_name: '', skip_blocked: true,
+    });
+    const detAfterCancelCls = (await adm.call('POST', '/api/student/detail', { id: sSeatPaid.id })).j.student;
+    const cancelCpSkip = await adm.call('POST', '/api/students/batch-assign', {
+      ids: [s32.id, s42.id], campus: '', skip_blocked: true,
+    });
+    const detS32 = (await adm.call('POST', '/api/student/detail', { id: s32.id })).j.student;
+    const detS42 = (await adm.call('POST', '/api/student/detail', { id: s42.id })).j.student;
+    const dormSrc561 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'dorm.js'), 'utf8');
+    const stuSrc561 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'students.js'), 'utf8');
+    const cssSrc561 = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
+    ok('v5.6.1 取消分班保留校区、批量取消校区跳过在住学员并自动清空班级，且四模块前端均含单/批量取消与粘性排座画布',
+      cancelClsBatch.status === 200 && cancelClsBatch.j.updated === 2 &&
+      detAfterCancelCls && detAfterCancelCls.campus === '北一校区' && detAfterCancelCls.class_name === '' &&
+      cancelCpSkip.status === 200 && cancelCpSkip.j.updated === 1 &&
+      Array.isArray(cancelCpSkip.j.skipped) && cancelCpSkip.j.skipped.length === 1 && cancelCpSkip.j.skipped[0].id === s32.id &&
+      detS32 && detS32.campus === '封训分校' &&
+      detS42 && detS42.campus === '' && detS42.class_name === '' &&
+      cssSrc561.includes('.classroom-seat-stage') && cssSrc561.includes('.seat-dock-cols') &&
+      clsSrc.includes('classroom-seat-stage') && clsSrc.includes('seat-dock-cols') && clsSrc.includes('/api/seat/batch-unassign') &&
+      dormSrc561.includes('/api/dorm/batch-unassign') && dormSrc561.includes('清空本房床位') &&
+      stuSrc561.includes('confirmCancelCampus') && stuSrc561.includes('confirmCancelClass') && stuSrc561.includes('取消校区') && stuSrc561.includes('取消分班'),
+      JSON.stringify({ cancelClsBatch: cancelClsBatch.j, cancelCpSkip: cancelCpSkip.j, detAfterCancelCls: detAfterCancelCls && { cp: detAfterCancelCls.campus, cl: detAfterCancelCls.class_name }, detS42: detS42 && { cp: detS42.campus, cl: detS42.class_name } }));
+
+    console.log(`\nv5.6.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
