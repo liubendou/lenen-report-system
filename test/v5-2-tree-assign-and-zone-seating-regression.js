@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.5.1 与 171 条路由',
-      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.5.1'),
+    ok('服务启动日志确认版本 5.5.2 与 171 条路由',
+      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.5.2'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=54');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=55');
     const readerJsText = await readerJs.text();
-    ok('v5.5.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=54 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=54') &&
+    ok('v5.5.2 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=55 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=55') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -668,7 +668,27 @@ function walkJsFiles(dir, out = []) {
       ckSrc.includes('promise-no-input') && ckSrc.includes('promise-report-badge'),
       JSON.stringify(tapDet.j && tapDet.j.student && tapDet.j.student.receipts));
 
-    console.log(`\nv5.5.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (4) v5.5.2 排座全链路：过道后目标列选校2人排座（含1未缴返回 skipped_unpaid_students 明细 + 特批完成2人全部落座）+ 吸底确认栏与物理分区无误拦截
+    const sSeatPaid = await addStu('排座已缴甲', '护理学', '23护理1班', '王主管', '2026-12-08T08:00:00Z', true);
+    const sSeatUnpaid = await addStu('排座未缴乙', '护理学', '23护理1班', '王主管', '2026-12-07T08:00:00Z', false);
+    // B区第1列位于第4列过道之后，即物理第5列（逻辑4列）
+    const rPart = await adm.call('POST', '/api/classroom/auto-seat', {
+      classroom_id: crId, mode: 'selected_to_cols', student_ids: [sSeatPaid.id, sSeatUnpaid.id], cols: [5], only_paid: true,
+    });
+    const rOv = await adm.call('POST', '/api/classroom/auto-seat', {
+      classroom_id: crId, mode: 'selected_to_cols', student_ids: [sSeatUnpaid.id], cols: [5], only_paid: false,
+      override_fee: true, override_reason: '先预排座位报到补交',
+    });
+    ok('v5.5.2 选学校+选过道后列排座：先排已缴并返回 skipped_unpaid_students 明细、特批接排第2人至2排，且前端含吸底/左侧确认栏',
+      rPart.status === 200 && rPart.j.assigned === 1 && rPart.j.skipped_unpaid === 1 &&
+      Array.isArray(rPart.j.skipped_unpaid_students) && rPart.j.skipped_unpaid_students[0].id !== null &&
+      rPart.j.skipped_unpaid_students[0].name === '排座未缴乙' &&
+      rPart.j.assignments[0].r === 1 && rPart.j.assignments[0].c === 5 &&
+      rOv.status === 200 && rOv.j.assigned === 1 && rOv.j.assignments[0].r === 2 && rOv.j.assignments[0].c === 5 &&
+      clsSrc.includes('seat-action-dock') && clsSrc.includes('seat-left-action') && clsSrc.includes('resolveBoundSchoolForCol'),
+      JSON.stringify({ rPart: rPart.j, rOv: rOv.j }));
+
+    console.log(`\nv5.5.2 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

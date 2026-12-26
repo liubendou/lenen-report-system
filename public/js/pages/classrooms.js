@@ -266,6 +266,19 @@ export async function classrooms(m) {
     return null;
   }
 
+  // 仅当列明确绑定了具体生源学校（z.school 非空）时才视为「学校专属列」，避免 A区/B区/C区 物理分区误弹跨校提醒
+  function resolveBoundSchoolForCol(c) {
+    const colN = Number(c);
+    const cr = layout.classroom;
+    if (cr && Array.isArray(cr.zones)) {
+      const hit = cr.zones.find(z => z && Array.isArray(z.cols) && z.cols.map(Number).includes(colN));
+      if (hit) return String(hit.school || '').trim();
+    }
+    const cs = layout.col_schools && layout.col_schools[colN];
+    if (cs && cs.school && cs.school !== cs.name) return String(cs.school).trim();
+    return '';
+  }
+
   function countDraftSeatsInCols(cols) {
     if (!Array.isArray(cols) || !cols.length) return 0;
     const set = new Set(cols.map(Number));
@@ -682,20 +695,23 @@ export async function classrooms(m) {
       )
     );
 
-    // 模式 2：指定列/区域单独排座
-    const pickedCols = new Set();
-    const colChkChips = Array.from({ length: cr.cols }, (_, i) => {
-      const c = i + 1;
-      const cs = resolveViewColSchool(c);
+    // 模式 2：指定列/区域单独排座（自动过滤整列过道并显示逻辑列号）
+    const autoColMeta = (Array.isArray(layout.col_meta) && layout.col_meta.length === cr.cols)
+      ? layout.col_meta
+      : buildFallbackColMeta(cr, layout.seats || [], zones);
+    const pickedCols = new Set([...selectedCols]);
+    const colChkChips = autoColMeta.filter(cm => !cm.is_aisle).map(cm => {
+      const c = Number(cm.c);
+      const boundSch = resolveBoundSchoolForCol(c);
       const chip = el('button', {
         type: 'button',
-        class: 'qp-btn',
+        class: pickedCols.has(c) ? 'qp-btn is-active' : 'qp-btn',
         style: 'padding:2px 8px;font-size:12px',
         onclick: () => {
           if (pickedCols.has(c)) { pickedCols.delete(c); chip.classList.remove('is-active'); }
           else { pickedCols.add(c); chip.classList.add('is-active'); }
         },
-      }, `${c}列${cs ? `(${(cs.school || cs.name).slice(0, 3)})` : ''}`);
+      }, `${cm.label}${boundSch ? `(${boundSch.slice(0, 3)})` : ''}`);
       return chip;
     });
     const zoneSel = el('select', { class: 'select select-sm' },
@@ -870,8 +886,7 @@ export async function classrooms(m) {
     const cr = layout.classroom;
     if (!cr || !stu) return false;
 
-    const colSch = resolveViewColSchool(seat.c);
-    const targetSchool = colSch ? String(colSch.school || colSch.name || '').trim() : String(seat.zone || '').trim();
+    const targetSchool = resolveBoundSchoolForCol(seat.c);
     const stuSchool = String(stu.school || '').trim();
     if (!overrideExtra._schoolConfirmed && targetSchool && stuSchool !== targetSchool) {
       const okCross = await askConfirm(
@@ -1017,7 +1032,7 @@ export async function classrooms(m) {
     });
   }
 
-  function openSeatAssignDialog(seat) {
+  function openSeatAssignDialog(seat, batchTrigger = null) {
     const cr = layout.classroom;
     const allP = layout.pending_students || [];
     if (!allP.length && !canManage) {
@@ -1025,8 +1040,7 @@ export async function classrooms(m) {
       return;
     }
 
-    const colSch = resolveViewColSchool(seat.c);
-    const targetSchool = colSch ? String(colSch.school || colSch.name || '').trim() : String(seat.zone || '').trim();
+    const targetSchool = resolveBoundSchoolForCol(seat.c);
 
     const sorted = allP.slice().sort((a, b) => {
       if (targetSchool) {
@@ -1058,6 +1072,11 @@ export async function classrooms(m) {
     }) : null;
 
     const bodyParts = [];
+    if (batchTrigger && canAssign && selectedStudentIds.size > 0 && selectedCols.size > 0) {
+      bodyParts.push(el('div', { class: 'notice', 'data-tone': 'ok', style: 'justify-content:space-between;flex-wrap:wrap;gap:8px' },
+        el('span', {}, `当前已勾选 `, el('strong', {}, `${selectedStudentIds.size} 名学员`), ` 与目标列 `, el('strong', {}, batchTrigger.colLabels), `，可直接按报名顺序批量排入目标列。`)
+      ));
+    }
     if (stuSel && canAssign) {
       bodyParts.push(el('div', { class: 'field' }, el('label', {}, '安排学员落座'), stuSel));
     } else if (!sorted.length) {
@@ -1099,13 +1118,20 @@ export async function classrooms(m) {
     }
     if (stuSel && canAssign) {
       actions.push({
-        label: '确认安排落座',
-        variant: 'primary',
+        label: '仅此座排1人',
+        variant: batchTrigger ? 'outline' : 'primary',
         onClick: async () => {
           const hit = sorted.find(p => Number(p.id) === Number(stuSel.value));
           if (!hit) return false;
           return tryAssignToSeat(seat, hit);
         },
+      });
+    }
+    if (batchTrigger && canAssign && selectedStudentIds.size > 0 && selectedCols.size > 0) {
+      actions.push({
+        label: `⚡ 批量排入已选 ${selectedStudentIds.size} 人到目标列`,
+        variant: 'primary',
+        onClick: async ({ event }) => batchTrigger.run(event && event.currentTarget),
       });
     }
 
@@ -1511,36 +1537,74 @@ export async function classrooms(m) {
         btnEl.classList.add('is-loading');
       }
       try {
+        const effectiveOnlyPaid = overrideExtra.only_paid !== undefined ? !!overrideExtra.only_paid : snakeOnlyPaid;
         const ret = await api('/api/classroom/auto-seat', {
           classroom_id: cr.id,
           mode: 'selected_to_cols',
           student_ids: stuIds,
           cols,
-          only_paid: snakeOnlyPaid,
+          only_paid: effectiveOnlyPaid,
           ...overrideExtra,
         });
         const assignedN = Number(ret.assigned) || 0;
         const unseatedList = Array.isArray(ret.unseated_students) ? ret.unseated_students : [];
         const skippedUnpaid = Number(ret.skipped_unpaid) || 0;
+        const skippedUnpaidList = Array.isArray(ret.skipped_unpaid_students) ? ret.skipped_unpaid_students : [];
+        const unpaidNames = skippedUnpaidList.map(u => u.name).filter(Boolean).join('、');
+
+        if (assignedN === 0 && skippedUnpaid > 0 && effectiveOnlyPaid) {
+          const desc = `${unpaidNames ? `学员「${unpaidNames}」` : `所选 ${skippedUnpaid} 名学员`}尚未交清费用，当前已勾选「仅排已交费学员」，因此被自动跳过未排入。`;
+          if (has('fee.override')) {
+            const reasonInp = el('input', { class: 'input', maxlength: 120, placeholder: '如：先预排班级座位，报到当日补交学费' });
+            openDialog({
+              title: '所选学员含未交清费用，未排入座位',
+              description: desc,
+              content: el('div', { class: 'field' }, el('label', {}, '如需先预排座位，请填写特批放行原因'), reasonInp),
+              actions: [
+                { label: '暂不排座', variant: 'outline' },
+                {
+                  label: '特批放行并立即排座',
+                  variant: 'primary',
+                  onClick: async ({ event }) => {
+                    const reason = reasonInp.value.trim();
+                    if (!reason) { toast('请填写特批放行原因', 'warn'); reasonInp.focus(); return false; }
+                    return runSelectedToCols(event && event.currentTarget, { only_paid: false, override_fee: true, override_reason: reason });
+                  },
+                },
+              ],
+            });
+            setTimeout(() => reasonInp.focus(), 30);
+          } else {
+            toast(`${desc}请先在「财务管理」交费后再排座，或联系校长特批放行。`, 'warn', { duration: 5200 });
+          }
+          return false;
+        }
+
         if (assignedN > 0) {
           celebrate();
           sfx('ok');
         }
         const parts = [`已按报名顺序一条龙排入 ${assignedN} 人`];
-        if (skippedUnpaid > 0) parts.push(`跳过未交费 ${skippedUnpaid} 人`);
-        if (unseatedList.length > 0) parts.push(`剩余 ${unseatedList.length} 人未排入（已保留勾选，请继续勾选下一列接排）`);
-        toast(parts.join('，'), assignedN > 0 ? 'ok' : 'warn', { duration: 4800 });
+        if (skippedUnpaid > 0) {
+          parts.push(`跳过未交费 ${skippedUnpaid} 人${unpaidNames ? `（${unpaidNames}，已保留勾选，取消「仅排已交费」可特批预排）` : ''}`);
+        }
+        if (unseatedList.length > 0) parts.push(`剩余 ${unseatedList.length} 人空座已满未排入（已保留勾选，请继续勾选下一列接排）`);
+        toast(parts.join('；'), assignedN > 0 ? 'ok' : 'warn', { duration: 5400 });
 
         selectedStudentIds.clear();
         for (const u of unseatedList) {
           if (u && u.student_id) selectedStudentIds.add(Number(u.student_id));
         }
-        selectedCols.clear();
+        for (const u of skippedUnpaidList) {
+          if (u && u.student_id) selectedStudentIds.add(Number(u.student_id));
+        }
+        if (!skippedUnpaidList.length && !unseatedList.length) selectedCols.clear();
         await loadList(true);
         return true;
       } catch (err) {
         const msg = (err && err.message) || '一条龙排座失败';
-        if (!overrideExtra.override_fee && !snakeOnlyPaid && /缴费门禁|未缴|交费/.test(msg)) {
+        const effectiveOnlyPaid = overrideExtra.only_paid !== undefined ? !!overrideExtra.only_paid : snakeOnlyPaid;
+        if (!overrideExtra.override_fee && !effectiveOnlyPaid && /缴费门禁|未缴|交费/.test(msg)) {
           if (has('fee.override')) {
             const reasonInp = el('input', { class: 'input', maxlength: 120, placeholder: '请填写特批原因（必填）' });
             openDialog({
@@ -1555,7 +1619,7 @@ export async function classrooms(m) {
                   onClick: async ({ event }) => {
                     const reason = reasonInp.value.trim();
                     if (!reason) { toast('请填写特批原因', 'warn'); reasonInp.focus(); return false; }
-                    return runSelectedToCols(event && event.currentTarget, { override_fee: true, override_reason: reason });
+                    return runSelectedToCols(event && event.currentTarget, { only_paid: false, override_fee: true, override_reason: reason });
                   },
                 },
               ],
@@ -1576,10 +1640,14 @@ export async function classrooms(m) {
       }
     }
 
-    // 「指定列 + 按报名顺序一条龙排座」操作栏
+    // 「指定列 + 按报名顺序一条龙排座」操作栏（顶部汇总 + 左侧即时按钮 + 底部吸底常驻确认栏）
     const snakeBarHost = el('div');
+    const pActionHost = el('div');
+    const actionDockHost = el('div', { class: 'seat-action-dock', hidden: true });
     const renderSnakeBar = () => {
+      const allPending = layout.pending_students || [];
       const selStuCount = selectedStudentIds.size;
+      const selUnpaidCount = allPending.filter(p => selectedStudentIds.has(Number(p.id)) && p.fee_ok === false).length;
       const pickedColsSorted = [...selectedCols].sort((a, b) => a - b);
       const pickedLabels = pickedColsSorted.map(c => {
         const cm = colMetaMap.get(Number(c));
@@ -1587,11 +1655,12 @@ export async function classrooms(m) {
       });
       const pickedColSet = new Set(pickedColsSorted);
       const freeInPicked = seats.filter(s => s.status === 'seat' && !s.occupant && pickedColSet.has(Number(s.c))).length;
+      const readyToAssign = selStuCount > 0 && pickedColsSorted.length > 0;
 
       const onlyPaidChk = el('input', {
         type: 'checkbox',
         checked: snakeOnlyPaid,
-        onchange: () => { snakeOnlyPaid = onlyPaidChk.checked; },
+        onchange: () => { snakeOnlyPaid = onlyPaidChk.checked; renderSnakeBar(); },
       });
 
       const quickColBtns = nonAisleCols.map(cm => {
@@ -1616,6 +1685,7 @@ export async function classrooms(m) {
         el('div', { class: 'row-between gap-2', style: 'flex-wrap:wrap;align-items:center' },
           el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
             el('span', { class: 'num', style: 'font-weight:600;font-size:var(--text-sm)' }, `已选待排学员 `, el('strong', { style: 'color:var(--primary)' }, String(selStuCount)), ` 人`),
+            selUnpaidCount > 0 ? pill(`含 ${selUnpaidCount} 人未交清费用`, 'warn') : null,
             el('span', { class: 'muted-sm num' }, pickedLabels.length
               ? `已指定列：${pickedLabels.join('、')}（剩余空座 ${freeInPicked} 个）`
               : '尚未指定目标列（请点下方胶囊或座位图列头勾选）')
@@ -1627,7 +1697,7 @@ export async function classrooms(m) {
             canAssign ? btn('⚡ 按报名顺序一条龙分配座位', {
               size: 'sm',
               variant: 'primary',
-              disabled: !selStuCount || !pickedColsSorted.length,
+              disabled: !readyToAssign,
               onClick: (e) => runSelectedToCols(e && e.currentTarget),
             }) : null
           )
@@ -1640,6 +1710,63 @@ export async function classrooms(m) {
       ].filter(Boolean);
 
       snakeBarHost.replaceChildren(el('div', { class: 'seat-snake-bar stack-sm' }, ...barChildren));
+
+      // 左侧待排栏内嵌快捷确认条（滚动到网格中部时紧贴学校列表即可一键确认）
+      if (canAssign && selStuCount > 0) {
+        pActionHost.replaceChildren(el('div', { class: 'seat-left-action' },
+          el('div', { class: 'row-between gap-1', style: 'flex-wrap:wrap;align-items:center' },
+            el('span', { class: 'num fs-xs', style: 'font-weight:600' },
+              `已选 ${selStuCount} 人${selUnpaidCount > 0 ? `（含${selUnpaidCount}未缴）` : ''}`
+            ),
+            el('span', { class: 'muted-sm num', style: 'font-size:12px' },
+              pickedLabels.length ? `→ ${pickedLabels.join('、')}` : '请勾选右侧目标列'
+            )
+          ),
+          btn(readyToAssign ? `⚡ 确认分配座位（${selStuCount}人 → ${pickedLabels.join('、')}）` : '请先在右侧点选目标列（如 4列）', {
+            size: 'sm',
+            variant: 'primary',
+            className: 'w-full',
+            disabled: !readyToAssign,
+            onClick: (e) => runSelectedToCols(e && e.currentTarget),
+          })
+        ));
+      } else {
+        pActionHost.replaceChildren();
+      }
+
+      // 底部吸底常驻确认条（无论页面滚动到哪一排都始终可见，彻底解决滚屏后找不到分配按钮问题）
+      if (canAssign && (selStuCount > 0 || pickedColsSorted.length > 0)) {
+        const dockOnlyPaidChk = el('input', {
+          type: 'checkbox',
+          checked: snakeOnlyPaid,
+          onchange: () => { snakeOnlyPaid = dockOnlyPaidChk.checked; renderSnakeBar(); },
+        });
+        actionDockHost.hidden = false;
+        actionDockHost.replaceChildren(
+          el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+            el('strong', { class: 'num' }, selStuCount > 0 ? `已勾选 ${selStuCount} 人` : '尚未勾选左侧学员'),
+            selUnpaidCount > 0 ? pill(`含 ${selUnpaidCount} 人未交清`, 'warn') : null,
+            el('span', { class: 'muted-sm' }, '→'),
+            el('strong', { class: 'num' }, pickedLabels.length ? `目标列：${pickedLabels.join('、')}（空 ${freeInPicked} 座）` : '请点右侧列头选目标列')
+          ),
+          el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
+            el('label', { class: 'check-label', style: 'font-size:12.5px;color:inherit' }, dockOnlyPaidChk, '仅排已交费'),
+            btn('清空', {
+              size: 'sm', variant: 'ghost',
+              onClick: () => { selectedStudentIds.clear(); selectedCols.clear(); renderPendingList(); renderSnakeBar(); renderGridOnly(); },
+            }),
+            btn(readyToAssign ? `⚡ 确认分配座位（${selStuCount}人）` : '选齐学员与列后分配', {
+              size: 'sm',
+              variant: 'primary',
+              disabled: !readyToAssign,
+              onClick: (e) => runSelectedToCols(e && e.currentTarget),
+            })
+          )
+        );
+      } else {
+        actionDockHost.hidden = true;
+        actionDockHost.replaceChildren();
+      }
     };
 
     // 左侧待排座学员面板：生源学校 → 报考专业人数 → 学员名单三层树形勾选
@@ -1788,6 +1915,7 @@ export async function classrooms(m) {
           );
         })) : null;
 
+        const sUnpaidCnt = sg.students.filter(x => x.fee_ok === false).length;
         return el('div', { class: 'assign-tree-lv1' },
           el('div', {
             class: 'assign-node-head',
@@ -1801,6 +1929,7 @@ export async function classrooms(m) {
             schChk,
             el('span', { class: 'assign-node-chevron' }, isSchOpen ? '▾' : '▸'),
             el('span', { class: 'assign-node-title' }, sg.school),
+            sUnpaidCnt > 0 ? pill(`含${sUnpaidCnt}未缴`, 'warn') : null,
             el('span', { class: 'assign-node-count num' }, sSelCnt > 0 ? `已选 ${sSelCnt}/${sg.students.length}人` : `${sg.students.length}人`)
           ),
           majorListNode
@@ -1991,7 +2120,16 @@ export async function classrooms(m) {
                 if (pickedPending && canAssign) {
                   await tryAssignToSeat(seat, pickedPending);
                 } else {
-                  openSeatAssignDialog(seat);
+                  const batchInfo = (inPickedCol && canAssign && selectedStudentIds.size > 0 && selectedCols.size > 0)
+                    ? {
+                        colLabels: [...selectedCols].sort((a, b) => a - b).map(colN => {
+                          const m = colMetaMap.get(Number(colN));
+                          return m ? m.label : `${colN}列`;
+                        }).join('、'),
+                        run: (btnEl) => runSelectedToCols(btnEl),
+                      }
+                    : null;
+                  openSeatAssignDialog(seat, batchInfo);
                 }
               },
             },
@@ -2034,10 +2172,12 @@ export async function classrooms(m) {
           el('div', { class: 'row-between', style: 'align-items:center' }, ...leftHeadNodes),
           pSearch,
           pNoticeHost,
+          pActionHost,
           pListHost
         ),
         el('section', { class: 'panel stack-sm' }, ...rightPanelNodes)
-      )
+      ),
+      actionDockHost
     );
   }
 

@@ -2877,6 +2877,21 @@ input[type="date"].input-sm, input[type="time"].input-sm { width: 150px; max-wid
   border-radius: var(--radius); font-size: var(--text-sm);
   box-shadow: var(--shadow-xs);
 }
+.seat-left-action {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; border-radius: var(--radius);
+  background: var(--accent); border: 1.5px solid var(--tone-info-bd);
+}
+.seat-left-action .btn { width: 100%; justify-content: center; }
+.seat-action-dock {
+  position: sticky; bottom: 14px; z-index: 26;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px;
+  padding: 11px 16px; border-radius: calc(var(--radius) + 4px);
+  background: var(--card); color: var(--card-foreground);
+  border: 2px solid var(--primary);
+  box-shadow: var(--shadow-lg), 0 0 0 3px var(--focus-ring);
+  font-size: var(--text-sm);
+}
 
 /* ==================== 12. 响应式断点 ==================== */
 @media (max-width: 1024px) {
