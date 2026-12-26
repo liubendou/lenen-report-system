@@ -383,8 +383,9 @@ export async function classrooms(m) {
         el('div', { class: 'muted-sm', style: 'margin-top:2px' }, [
           !activeCampus && cr.campus ? cr.campus : '',
           cr.location || '',
+          `${cr.rows}排 × ${getEffectiveSeatCols(cr)}列`,
           cr.manager_name ? `负责：${cr.manager_name}` : '',
-        ].filter(Boolean).join(' · ') || `${cr.rows}排 × ${getEffectiveSeatCols(cr)}列`),
+        ].filter(Boolean).join(' · ')),
         el('div', { class: 'row gap-1', style: 'margin-top:4px;font-size:12px' },
           el('span', { class: 'num', style: 'font-weight:600' }, `已排 ${cr.used_seats || 0} / ${cr.total_seats || 0}`),
           cr.disabled_count > 0 ? el('span', { class: 'muted-sm num' }, `坏/墙 ${cr.disabled_count}`) : null,
