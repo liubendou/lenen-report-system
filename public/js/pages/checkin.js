@@ -398,7 +398,7 @@ export async function checkin(m) {
   }
 
   function parseReceipts(stu) {
-    if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false };
+    if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false, promise_no: '' };
     let obj = stu.receipts;
     if (!obj && stu.receipts_json) {
       try { obj = typeof stu.receipts_json === 'string' ? JSON.parse(stu.receipts_json) : stu.receipts_json; } catch { obj = {}; }
@@ -408,6 +408,7 @@ export async function checkin(m) {
       deposit_receipt: Boolean(obj.deposit_receipt),
       dorm_receipt: Boolean(obj.dorm_receipt),
       signed: Boolean(obj.signed),
+      promise_no: String(obj.promise_no || '').trim(),
     };
   }
 
@@ -565,6 +566,26 @@ export async function checkin(m) {
     const rcDep = el('input', { type: 'checkbox' });
     const rcDorm = el('input', { type: 'checkbox' });
     const rcSign = el('input', { type: 'checkbox' });
+    const rcPromiseNoNew = el('input', {
+      type: 'text',
+      class: 'input input-sm num promise-no-input',
+      maxlength: 40,
+      placeholder: '填写纸质承诺书编号',
+      'aria-label': '纸质承诺书编号',
+      oninput: () => { if (rcPromiseNoNew.value.trim()) rcSign.checked = true; },
+    });
+    const newDepBadge = el('span', { class: 'promise-report-badge num' });
+    const newDormBadge = el('span', { class: 'promise-report-badge num' });
+    const syncNewRepBadges = () => {
+      const no = repNo.value.trim();
+      const txt = no ? `报到号：${no}` : '报到号：确认建档后自动生成';
+      newDepBadge.textContent = txt;
+      newDormBadge.textContent = txt;
+      newDepBadge.classList.toggle('is-ready', Boolean(no));
+      newDormBadge.classList.toggle('is-ready', Boolean(no));
+    };
+    repNo.addEventListener('input', syncNewRepBadges);
+    syncNewRepBadges();
     const camArea = el('div');
 
     const customNewFields = getCheckinCustomFields().map(f => ({
@@ -606,6 +627,7 @@ export async function checkin(m) {
               deposit_receipt: rcDep.checked,
               dorm_receipt: rcDorm.checked,
               signed: rcSign.checked,
+              promise_no: rcPromiseNoNew.value.trim(),
             },
             contact2_name: c2n.value.trim(),
             contact2_phone: c2p.value.trim(),
@@ -673,9 +695,18 @@ export async function checkin(m) {
       ),
       el('div', { class: 'checkin-promise-card' },
         el('strong', { class: 'muted-sm' }, '📋 承诺书与票据核验：'),
-        el('label', { class: 'promise-check-item' }, rcSign, el('span', {}, '已签纸质承诺书')),
-        el('label', { class: 'promise-check-item' }, rcDep, el('span', {}, '已领押金票据')),
-        el('label', { class: 'promise-check-item' }, rcDorm, el('span', {}, '已领住宿票据'))
+        el('div', { class: 'promise-check-item' },
+          el('label', { class: 'promise-check-lbl' }, rcSign, el('span', {}, '已签纸质承诺书')),
+          rcPromiseNoNew
+        ),
+        el('div', { class: 'promise-check-item' },
+          el('label', { class: 'promise-check-lbl' }, rcDep, el('span', {}, '已领押金票据')),
+          newDepBadge
+        ),
+        el('div', { class: 'promise-check-item' },
+          el('label', { class: 'promise-check-lbl' }, rcDorm, el('span', {}, '已领住宿票据')),
+          newDormBadge
+        )
       ),
       camArea,
       el('div', { class: 'row' }, submit)
@@ -1079,6 +1110,28 @@ export async function checkin(m) {
         const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt, disabled: !canEditPromise });
         const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt, disabled: !canEditPromise });
         const rcSign = el('input', { type: 'checkbox', checked: rcs.signed, disabled: !canEditPromise });
+        const rcPromiseNo = el('input', {
+          type: 'text',
+          class: 'input input-sm num promise-no-input',
+          maxlength: 40,
+          value: rcs.promise_no || '',
+          disabled: !canEditPromise,
+          placeholder: '填写纸质承诺书编号',
+          'aria-label': '纸质承诺书编号',
+          oninput: () => { if (rcPromiseNo.value.trim()) rcSign.checked = true; },
+        });
+        const depReportBadge = el('span', { class: 'promise-report-badge num' });
+        const dormReportBadge = el('span', { class: 'promise-report-badge num' });
+        const syncPromiseReportNo = () => {
+          const curNo = (repNo.value || '').trim() || String(stu.report_no || '').trim();
+          const txt = curNo ? `报到号：${curNo}` : '报到号：待确认报到生成';
+          depReportBadge.textContent = txt;
+          dormReportBadge.textContent = txt;
+          depReportBadge.classList.toggle('is-ready', Boolean(curNo));
+          dormReportBadge.classList.toggle('is-ready', Boolean(curNo));
+        };
+        repNo.addEventListener('input', syncPromiseReportNo);
+        syncPromiseReportNo();
         const camArea = el('div');
         const canUndo = has('student.edit') && stu.status === '报到中' && !detail.fees.length && !detail.dorm && !detail.supplies.length && !detail.books.length && !detail.att.length && !detail.leaves.length;
 
@@ -1126,6 +1179,7 @@ export async function checkin(m) {
                 deposit_receipt: rcDep.checked,
                 dorm_receipt: rcDorm.checked,
                 signed: rcSign.checked,
+                promise_no: rcPromiseNo.value.trim(),
               },
               contact2_name: c2n.value.trim(),
               contact2_phone: c2p.value.trim(),
@@ -1205,7 +1259,7 @@ export async function checkin(m) {
         ) : null;
 
         // 报到后补充更新「承诺书与票据核验」按钮
-        const savePromiseOnlyBtn = (!canConfirm && canEditPromise) ? btn('保存承诺书与票据核验', {
+        const savePromiseOnlyBtn = ((!canConfirm || stu.status !== '已导入') && canEditPromise) ? btn('保存承诺书与票据核验', {
           size: 'sm', variant: 'outline', iconName: 'check',
           onClick: (e) => runAction(e.currentTarget, () => api('/api/student/edit', {
             id: stu.id,
@@ -1217,6 +1271,7 @@ export async function checkin(m) {
               signed: rcSign.checked,
               deposit_receipt: rcDep.checked,
               dorm_receipt: rcDorm.checked,
+              promise_no: rcPromiseNo.value.trim(),
             },
           }), {
             okMsg: '承诺书与票据核验已更新',
@@ -1333,9 +1388,18 @@ export async function checkin(m) {
               el('strong', {}, '📋 承诺书与票据核验'),
               savePromiseOnlyBtn
             ),
-            el('label', { class: 'promise-check-item' }, rcSign, el('span', {}, '已签纸质承诺书')),
-            el('label', { class: 'promise-check-item' }, rcDep, el('span', {}, '已领押金票据')),
-            el('label', { class: 'promise-check-item' }, rcDorm, el('span', {}, flags.isWalkin ? '已领住宿票据（走读可不勾）' : '已领住宿票据'))
+            el('div', { class: 'promise-check-item' },
+              el('label', { class: 'promise-check-lbl' }, rcSign, el('span', {}, '已签纸质承诺书')),
+              rcPromiseNo
+            ),
+            el('div', { class: 'promise-check-item' },
+              el('label', { class: 'promise-check-lbl' }, rcDep, el('span', {}, '已领押金票据')),
+              depReportBadge
+            ),
+            el('div', { class: 'promise-check-item' },
+              el('label', { class: 'promise-check-lbl' }, rcDorm, el('span', {}, flags.isWalkin ? '已领住宿票据（走读可不勾）' : '已领住宿票据')),
+              dormReportBadge
+            )
           ),
           el('div', { class: 'row-between' },
             el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },

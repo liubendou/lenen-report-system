@@ -104,7 +104,9 @@ function buildReceiptNode(detail) {
     try { rcs = typeof s.receipts_json === 'string' ? JSON.parse(s.receipts_json) : s.receipts_json; } catch { rcs = {}; }
   }
   rcs = rcs && typeof rcs === 'object' ? rcs : {};
-  const promiseTxt = rcs.signed ? '已签' : '待签';
+  const promiseTxt = rcs.signed
+    ? (rcs.promise_no ? `已签（编号 ${rcs.promise_no}）` : '已签')
+    : (rcs.promise_no ? `编号 ${rcs.promise_no}` : '待签');
   const ticketParts = [
     rcs.deposit_receipt ? '押金票据已领' : '押金票据待领',
     isWalkin ? '走读免住宿票据' : (rcs.dorm_receipt ? '住宿票据已领' : '住宿票据待领'),

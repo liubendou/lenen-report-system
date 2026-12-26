@@ -54,6 +54,32 @@ function fmtSeatTitle(seatNo) {
   return /[排列座号]$/.test(s) ? s : `${s}号座`;
 }
 
+function getEffectiveSeatCols(cr) {
+  if (!cr) return 0;
+  if (cr.seat_cols !== undefined && cr.seat_cols !== null && Number.isFinite(Number(cr.seat_cols))) {
+    return Number(cr.seat_cols);
+  }
+  const zones = Array.isArray(cr.zones) ? cr.zones : [];
+  const zoneColSet = new Set();
+  for (const z of zones) {
+    if (Array.isArray(z.cols)) z.cols.forEach(c => zoneColSet.add(Number(c)));
+  }
+  if (zoneColSet.size > 0 && Number(cr.aisle_count) > 0) return zoneColSet.size;
+  return Number(cr.cols) || 0;
+}
+
+function formatAisleBadge(cr) {
+  const aCols = Number(cr && cr.aisle_cols) || 0;
+  const aCells = Number(cr && cr.aisle_count) || 0;
+  const rows = Number(cr && cr.rows) || 0;
+  if (aCols > 0) {
+    const extra = Math.max(0, aCells - aCols * rows);
+    return extra > 0 ? `${aCols}列过道+${extra}格` : `${aCols}列过道`;
+  }
+  if (aCells > 0) return `过道 ${aCells}格`;
+  return '';
+}
+
 function normCols(cols, maxCols) {
   const set = new Set();
   for (const x of (Array.isArray(cols) ? cols : [])) {
@@ -345,11 +371,11 @@ export async function classrooms(m) {
           !activeCampus && cr.campus ? cr.campus : '',
           cr.location || '',
           cr.manager_name ? `负责：${cr.manager_name}` : '',
-        ].filter(Boolean).join(' · ') || `${cr.rows}排 × ${cr.cols}列`),
+        ].filter(Boolean).join(' · ') || `${cr.rows}排 × ${getEffectiveSeatCols(cr)}列`),
         el('div', { class: 'row gap-1', style: 'margin-top:4px;font-size:12px' },
           el('span', { class: 'num', style: 'font-weight:600' }, `已排 ${cr.used_seats || 0} / ${cr.total_seats || 0}`),
           cr.disabled_count > 0 ? el('span', { class: 'muted-sm num' }, `坏/墙 ${cr.disabled_count}`) : null,
-          cr.aisle_count > 0 ? el('span', { class: 'muted-sm num' }, `过道 ${cr.aisle_count}`) : null
+          formatAisleBadge(cr) ? el('span', { class: 'muted-sm num' }, formatAisleBadge(cr)) : null
         )
       );
     })));
@@ -958,8 +984,13 @@ export async function classrooms(m) {
         onclick: () => { noteInp.value = rs; },
       }, rs))
     );
+    const cmListU = (Array.isArray(layout.col_meta) && layout.col_meta.length)
+      ? layout.col_meta
+      : buildFallbackColMeta(cr, layout.seats || [], cr.zones || []);
+    const cmU = cmListU.find(x => Number(x.c) === Number(seat.c));
+    const dispColU = cmU && !cmU.is_aisle && cmU.display_col ? cmU.display_col : seat.c;
     openDialog({
-      title: `不可用座位管理：${cr.name} · ${seat.r}排 ${seat.c}列`,
+      title: `不可用座位管理：${cr.name} · ${seat.r}排 ${dispColU}列`,
       description: `当前状态：${statusLabel}${seat.note ? `（${seat.note}）` : ''}。可直接恢复为正常可用座位，或修改不可用类型。`,
       content: el('div', { class: 'stack-sm' },
         el('div', { class: 'field' }, el('label', {}, '原因备注'), noteInp),
@@ -1125,10 +1156,16 @@ export async function classrooms(m) {
         variant: 'outline',
         onClick: () => {
           if (!freeSeats.length) { toast('当前教室暂无其他空座', 'warn'); return false; }
+          const cmListF = (Array.isArray(layout.col_meta) && layout.col_meta.length)
+            ? layout.col_meta
+            : buildFallbackColMeta(cr, layout.seats || [], cr.zones || []);
+          const cmByCF = new Map(cmListF.map(cm => [Number(cm.c), cm]));
           const nextSel = el('select', { class: 'select' },
             ...freeSeats.map(fs => {
               const fcs = resolveViewColSchool(fs.c);
-              return el('option', { value: fs.id }, `${fs.c}列 ${fs.r}排 · ${shortSeatText(fs)}号（${fcs ? (fcs.school || fcs.name) : '公共列'}）`);
+              const fcm = cmByCF.get(Number(fs.c));
+              const posLabel = fs.seat_no ? fs.seat_no : `${fs.r}排${fcm && fcm.display_col ? fcm.display_col : fs.c}列`;
+              return el('option', { value: fs.id }, `${posLabel}（${fcs ? (fcs.school || fcs.name) : '公共列'}）`);
             })
           );
           openDialog({
@@ -2072,7 +2109,11 @@ export async function classrooms(m) {
           const needed = item.meta ? item.meta.total : 0;
           const unseated = item.meta ? item.meta.unseated : 0;
           const ok = assignedSeats >= needed && assignedSeats > 0;
-          const colTxt = z && z.cols && z.cols.length ? `${z.cols.join(',')}列 · ` : '';
+          const cmEditMap = new Map(buildFallbackColMeta(cr, [...draftMap.values()], draftZones).map(cm => [Number(cm.c), cm]));
+          const dispZoneCols = z && z.cols && z.cols.length
+            ? z.cols.map(c => { const cm = cmEditMap.get(Number(c)); return cm && cm.display_col ? cm.display_col : c; })
+            : [];
+          const colTxt = dispZoneCols.length ? `${dispZoneCols.join(',')}列 · ` : '';
           const statusTxt = item.meta
             ? `${item.meta.total}人 · ${assignedSeats > 0 ? `已划${assignedSeats}座${ok ? ' ✓' : ` 缺${needed - assignedSeats}座`}` : '点列头指派'}`
             : (assignedSeats > 0 ? `${colTxt}已划${assignedSeats}座` : '点列头指派');
@@ -2085,7 +2126,7 @@ export async function classrooms(m) {
           return el('button', {
             type: 'button',
             class: cls,
-            title: z && z.cols.length ? `已指定：${z.cols.join(',')}列（选中后点击网格顶部列头切换）` : '选中后点击网格顶部列头将整列指定给该学校',
+            title: dispZoneCols.length ? `已指定：${dispZoneCols.join(',')}列（选中后点击网格顶部列头切换）` : '选中后点击网格顶部列头将整列指定给该学校',
             onclick: () => {
               const targetZ = ensureSchoolZone(item.school);
               brushZone = targetZ.name;
@@ -2435,7 +2476,7 @@ export async function classrooms(m) {
     if (canManage && clsObj) {
       if (freeRooms.length) {
         const freeSel = el('select', { class: 'select select-sm', 'aria-label': '选择已有空闲教室绑定本班' },
-          ...freeRooms.map(r => el('option', { value: String(r.id) }, `${r.name}${r.campus ? `（${r.campus}）` : ''} · ${r.rows}×${r.cols}`))
+          ...freeRooms.map(r => el('option', { value: String(r.id) }, `${r.name}${r.campus ? `（${r.campus}）` : ''} · ${r.rows}排×${getEffectiveSeatCols(r)}列`))
         );
         bindNodes.push(
           freeSel,

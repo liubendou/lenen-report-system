@@ -1195,6 +1195,30 @@ export async function students(m) {
     return lv1Map;
   }
 
+  function getCampusScopedClasses(campusName) {
+    const cp = String(campusName || '').trim();
+    const knownNames = new Set();
+    const allKnown = [];
+    for (const cl of cachedClassItems) {
+      if (!cl || !cl.name) continue;
+      knownNames.add(cl.name);
+      allKnown.push({
+        ...cl,
+        campus_name: String(cl.campus_name || cl.campus || '').trim(),
+      });
+    }
+    for (const name of cachedClasses) {
+      if (name && !knownNames.has(name)) {
+        knownNames.add(name);
+        allKnown.push({ name, campus_name: '', class_code: '' });
+      }
+    }
+    const filtered = (cp && cp !== '__none__')
+      ? allKnown.filter(cl => cl.campus_name === cp)
+      : allKnown;
+    return filtered.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
   function renderAssignTree() {
     if (!isAssignTreeActive()) return;
     const isCampusView = activeView === 'assign_campus';
@@ -1206,11 +1230,10 @@ export async function students(m) {
 
     const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name), ...cachedClassItems.map(x => x.campus_name).filter(Boolean)])]
       .sort((a, b) => a.localeCompare(b, 'zh-CN'));
-    const classChoices = cachedClassItems.length
-      ? cachedClassItems.filter(cl => !assignTreeCampusFilter || !cl.campus_name || cl.campus_name === assignTreeCampusFilter)
-      : cachedClasses.map(name => ({ name, campus_name: '' }));
-    const extraClsNames = cachedClasses.filter(n => !classChoices.some(x => x.name === n)).map(name => ({ name, campus_name: '' }));
-    const allClsChoices = [...classChoices, ...extraClsNames];
+    const allClsChoices = getCampusScopedClasses(assignTreeCampusFilter);
+    if (assignTargetClass && !allClsChoices.some(cl => cl.name === assignTargetClass)) {
+      assignTargetClass = '';
+    }
 
     const lv1Map = buildAssignTreeData(scoped);
 
@@ -1245,6 +1268,10 @@ export async function students(m) {
         class: 'qp-btn',
         onclick: () => {
           assignDisplayMode = 'list';
+          if (!isCampusView) {
+            initCampus = '';
+            campusSel.value = assignTreeCampusFilter || '';
+          }
           renderViewTabs(false);
           renderAssignBar();
           reload(false);
@@ -1312,8 +1339,10 @@ export async function students(m) {
           'aria-label': '选择目标班级',
           onchange: () => { assignTargetClass = targetSel.value; },
         },
-          el('option', { value: '' }, '选择目标班级…'),
-          ...allClsChoices.map(cl => el('option', { value: cl.name, selected: cl.name === assignTargetClass }, cl.campus_name ? `${cl.name}（${cl.campus_name}）` : cl.name))
+          el('option', { value: '' }, allClsChoices.length ? '选择目标班级…' : (assignTreeCampusFilter ? `「${assignTreeCampusFilter}」暂无班级` : '暂无可选班级')),
+          ...allClsChoices.map(cl => el('option', { value: cl.name, selected: cl.name === assignTargetClass },
+            (!assignTreeCampusFilter && cl.campus_name) ? `${cl.name}（${cl.campus_name}）` : cl.name
+          ))
         );
 
     const confirmBtn = canEdit ? btn('确认分配', {
@@ -1587,6 +1616,9 @@ export async function students(m) {
       class: 'qp-btn',
       onclick: async () => {
         assignDisplayMode = 'tree';
+        if (activeView === 'assign_class') {
+          assignTreeCampusFilter = (curCpVal && curCpVal !== '__none__') ? curCpVal : '';
+        }
         renderViewTabs(false);
         await loadAssignTreeData(false);
       },
@@ -1663,18 +1695,19 @@ export async function students(m) {
       el('option', { value: '' }, '全部校区'),
       ...cpNames.map(c => el('option', { value: c, selected: c === filterCp }, c))
     );
-    const classChoices = cachedClassItems.length
-      ? cachedClassItems.filter(cl => !filterCp || !cl.campus_name || cl.campus_name === filterCp)
-      : cachedClasses.map(name => ({ name, campus_name: '' }));
-    const extraClsNames = cachedClasses.filter(n => !classChoices.some(x => x.name === n)).map(name => ({ name, campus_name: '' }));
-    const allClsChoices = [...classChoices, ...extraClsNames];
+    const allClsChoices = getCampusScopedClasses(filterCp);
+    if (assignTargetClass && !allClsChoices.some(cl => cl.name === assignTargetClass)) {
+      assignTargetClass = '';
+    }
     const targetClSel = el('select', {
       class: 'select select-sm',
       'aria-label': '选择目标班级',
       onchange: () => { assignTargetClass = targetClSel.value; },
     },
-      el('option', { value: '' }, '选择目标班级…'),
-      ...allClsChoices.map(cl => el('option', { value: cl.name, selected: cl.name === assignTargetClass }, cl.campus_name ? `${cl.name}（${cl.campus_name}）` : cl.name))
+      el('option', { value: '' }, allClsChoices.length ? '选择目标班级…' : (filterCp ? `「${filterCp}」暂无班级` : '暂无可选班级')),
+      ...allClsChoices.map(cl => el('option', { value: cl.name, selected: cl.name === assignTargetClass },
+        (!filterCp && cl.campus_name) ? `${cl.name}（${cl.campus_name}）` : cl.name
+      ))
     );
     const isUnassignedCl = curClVal === '__none__';
     assignBarHost.replaceChildren(
@@ -1763,7 +1796,7 @@ export async function students(m) {
     const allCls = cachedClassItems.length
       ? cachedClassItems
       : cachedClasses.map(name => ({ name, campus_name: '', class_code: '' }));
-    const filteredCls = rnCampus ? allCls.filter(c => !c.campus_name || c.campus_name === rnCampus) : allCls;
+    const filteredCls = rnCampus ? allCls.filter(c => String(c.campus_name || '').trim() === rnCampus) : allCls;
 
     if (rnClass && !filteredCls.some(c => c.name === rnClass)) {
       rnClass = filteredCls[0] ? filteredCls[0].name : '';
@@ -2027,7 +2060,7 @@ export async function students(m) {
     const allCls = cachedClassItems.length
       ? cachedClassItems
       : cachedClasses.map(name => ({ name, campus_name: '', class_code: '' }));
-    const filteredCls = rnCampus ? allCls.filter(c => !c.campus_name || c.campus_name === rnCampus) : allCls;
+    const filteredCls = rnCampus ? allCls.filter(c => String(c.campus_name || '').trim() === rnCampus) : allCls;
     if (!rnClass || !filteredCls.some(c => c.name === rnClass)) {
       rnClass = filteredCls[0] ? filteredCls[0].name : '';
     }
@@ -2219,9 +2252,14 @@ export async function students(m) {
       cachedClasses = [...new Set([...(j.classes || []), ...cachedClassItems.map(x => x.name).filter(Boolean)])]
         .sort((a, b) => a.localeCompare(b, 'zh-CN'));
       fillSelect(campusSel, '全部校区', cachedCampuses, [['__none__', '未分校区']]);
-      fillSelect(clsSel, '全部班级', cachedClasses, [['__none__', '未分班']]);
       if (initCampus) { campusSel.value = initCampus; initCampus = ''; }
+      const activeCpFilter = campusSel.value && campusSel.value !== '__none__' ? campusSel.value : '';
+      const scopedClsNames = activeCpFilter ? getCampusScopedClasses(activeCpFilter).map(x => x.name) : cachedClasses;
+      fillSelect(clsSel, '全部班级', scopedClsNames, [['__none__', '未分班']]);
       if (initCls) { clsSel.value = initCls; initCls = ''; }
+      if (activeCpFilter && clsSel.value && clsSel.value !== '__none__' && !scopedClsNames.includes(clsSel.value)) {
+        clsSel.value = '';
+      }
       renderPills();
       currentRows = j.students || [];
       const total = j.total ?? currentRows.length;
@@ -2245,7 +2283,18 @@ export async function students(m) {
   qInput.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
   assignSchoolInp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
   assignMajorInp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => reload(true), 220); });
-  [sexSel, campusSel, clsSel, dormSel, feeSel, sortSel].forEach(s => s.addEventListener('change', () => { renderPills(); renderAssignBar(); reload(true); }));
+  campusSel.addEventListener('change', () => {
+    const activeCp = campusSel.value && campusSel.value !== '__none__' ? campusSel.value : '';
+    const scopedClsNames = activeCp ? getCampusScopedClasses(activeCp).map(x => x.name) : cachedClasses;
+    if (activeCp && clsSel.value && clsSel.value !== '__none__' && !scopedClsNames.includes(clsSel.value)) {
+      clsSel.value = '';
+    }
+    fillSelect(clsSel, '全部班级', scopedClsNames, [['__none__', '未分班']]);
+    renderPills();
+    renderAssignBar();
+    reload(true);
+  });
+  [sexSel, clsSel, dormSel, feeSel, sortSel].forEach(s => s.addEventListener('change', () => { renderPills(); renderAssignBar(); reload(true); }));
 
   const unsub = onDataChange(['students', 'fees', 'dorms', 'leaves', 'settings'], async (ev) => {
     if (ev && ev.kind === 'settings') {

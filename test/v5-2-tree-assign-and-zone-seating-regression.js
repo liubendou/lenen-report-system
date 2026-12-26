@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.5.0 与 171 条路由',
-      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.5.0'),
+    ok('服务启动日志确认版本 5.5.1 与 171 条路由',
+      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.5.1'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=53');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=54');
     const readerJsText = await readerJs.text();
-    ok('v5.5.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=53 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=53') &&
+    ok('v5.5.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=54 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=54') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -599,7 +599,7 @@ function walkJsFiles(dir, out = []) {
     await adm.call('POST', '/api/checkin/confirm', {
       student_id: tapStu.id, idcard: '110105199905050023', name: '刷卡考勤测试生', phone: '13800138955',
       campus: '北一校区', class_name: '2026集训1班', lodging: '住宿',
-      health_status: '良好', receipts: { signed: true, deposit_receipt: true, dorm_receipt: true },
+      health_status: '良好', receipts: { signed: true, promise_no: 'CN-2026-088', deposit_receipt: true, dorm_receipt: true },
     });
     await adm.call('POST', '/api/dorm/assign', { student_id: tapStu.id, dorm_id: tapDormId });
     const wcIssue = await adm.call('POST', '/api/watercards/issue', {
@@ -644,7 +644,31 @@ function walkJsFiles(dir, out = []) {
       bakRes.status === 200 && bakAud && bakAud.detail && bakAud.detail.includes('热备份成功') && bakAud.detail !== '{}',
       JSON.stringify(bakAud));
 
-    console.log(`\nv5.5.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // ================= 8. v5.5.1 现场反馈 3 项专项回归 =================
+    // (1) 分配班级仅显示对应校区班级（无跨校区 extraClsNames 回灌）
+    ok('v5.5.1 分配班级采用严格校区过滤 getCampusScopedClasses 且无跨校区 extraClsNames 泄露',
+      stuSrc.includes('getCampusScopedClasses') && !stuSrc.includes('extraClsNames'),
+      'students.js campus-scoped class dropdown');
+
+    // (2) 教室接口准确区分有效座位列 seat_cols 与整列过道 aisle_cols（5排×6列而非5排×7列）
+    const roomsListRes = await adm.call('GET', '/api/classrooms');
+    const roomSummary = (roomsListRes.j && roomsListRes.j.classrooms || []).find(r => r.id === crId);
+    const roomLayCheck = (await adm.call('GET', `/api/classroom/layout?classroom_id=${crId}`)).j;
+    ok('v5.5.1 教室卡片与布局准确区分 seat_cols(9) 与 aisle_cols(2)，不把过道混入有效列数',
+      roomSummary && roomSummary.cols === 11 && roomSummary.seat_cols === 9 && roomSummary.aisle_cols === 2 &&
+      roomLayCheck && roomLayCheck.classroom && roomLayCheck.classroom.seat_cols === 9 && roomLayCheck.classroom.aisle_cols === 2 &&
+      clsSrc.includes('getEffectiveSeatCols') && clsSrc.includes('formatAisleBadge'),
+      JSON.stringify({ sum: roomSummary && { cols: roomSummary.cols, seat_cols: roomSummary.seat_cols, aisle_cols: roomSummary.aisle_cols }, lay: roomLayCheck && roomLayCheck.classroom && { seat_cols: roomLayCheck.classroom.seat_cols, aisle_cols: roomLayCheck.classroom.aisle_cols } }));
+
+    // (3) 纸质承诺书编号 promise_no 持久化回显 + 押金/住宿票据旁展示报到号
+    const tapDet = await adm.call('POST', '/api/student/detail', { id: tapStu.id });
+    ok('v5.5.1 纸质承诺书编号 promise_no 落盘回显且报到页票据行带报到号徽章',
+      tapDet.status === 200 && tapDet.j.student && tapDet.j.student.receipts &&
+      tapDet.j.student.receipts.promise_no === 'CN-2026-088' &&
+      ckSrc.includes('promise-no-input') && ckSrc.includes('promise-report-badge'),
+      JSON.stringify(tapDet.j && tapDet.j.student && tapDet.j.student.receipts));
+
+    console.log(`\nv5.5.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

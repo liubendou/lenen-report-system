@@ -112,7 +112,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
   }
 
   function parseReceipts(stu) {
-    if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false };
+    if (!stu) return { deposit_receipt: false, dorm_receipt: false, signed: false, promise_no: '' };
     let obj = stu.receipts;
     if (!obj && stu.receipts_json) {
       try { obj = typeof stu.receipts_json === 'string' ? JSON.parse(stu.receipts_json) : stu.receipts_json; } catch { obj = {}; }
@@ -122,6 +122,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
       deposit_receipt: Boolean(obj.deposit_receipt),
       dorm_receipt: Boolean(obj.dorm_receipt),
       signed: Boolean(obj.signed),
+      promise_no: String(obj.promise_no || '').trim(),
     };
   }
 
@@ -436,6 +437,16 @@ export async function openStudentDrawer(studentId, opts = {}) {
     const rcDep = el('input', { type: 'checkbox', checked: rcs.deposit_receipt });
     const rcDorm = el('input', { type: 'checkbox', checked: rcs.dorm_receipt });
     const rcSign = el('input', { type: 'checkbox', checked: rcs.signed });
+    const rcPromiseNo = el('input', {
+      type: 'text',
+      class: 'input input-sm num',
+      style: 'width:160px',
+      maxlength: 40,
+      value: rcs.promise_no || '',
+      placeholder: '纸质承诺书编号',
+      'aria-label': '纸质承诺书编号',
+      oninput: () => { if (rcPromiseNo.value.trim()) rcSign.checked = true; },
+    });
 
     const customEntries = getCustomActiveFields().map(f => {
       const ctrl = makeFieldControl(f, curExtra[f.key] || '', {
@@ -498,10 +509,11 @@ export async function openStudentDrawer(studentId, opts = {}) {
         ),
         customEntries.length ? el('div', { class: 'grid-2', style: 'gap:10px' }, ...customEntries.map(x => x.node)) : null,
         el('div', { class: 'receipt-check-bar' },
-          el('strong', { class: 'muted-sm' }, '凭证与签到：'),
-          el('label', { class: 'check-label' }, rcDep, '定金收据'),
-          el('label', { class: 'check-label' }, rcDorm, '住宿收据'),
-          el('label', { class: 'check-label' }, rcSign, '学员签到')
+          el('strong', { class: 'muted-sm' }, '凭证与承诺书：'),
+          el('label', { class: 'check-label' }, rcSign, '已签承诺书'),
+          rcPromiseNo,
+          el('label', { class: 'check-label' }, rcDep, '押金票据'),
+          el('label', { class: 'check-label' }, rcDorm, '住宿票据')
         )
       ),
       actions: [
@@ -542,6 +554,7 @@ export async function openStudentDrawer(studentId, opts = {}) {
                 deposit_receipt: rcDep.checked,
                 dorm_receipt: rcDorm.checked,
                 signed: rcSign.checked,
+                promise_no: rcPromiseNo.value.trim(),
               },
               contact2_name: c2n.value.trim(),
               contact2_phone: c2pF ? c2pF.ctrl.value.trim() : (s.contact2_phone || ''),
@@ -708,9 +721,9 @@ export async function openStudentDrawer(studentId, opts = {}) {
                   return el('div', {},
                     el('div', { class: 'muted' }, '凭证与签到'),
                     el('div', { class: 'row gap-1 mt-1', style: 'flex-wrap:wrap' },
-                      pill(rcs.deposit_receipt ? '定金收据✓' : '定金收据未核', rcs.deposit_receipt ? 'ok' : 'neutral'),
-                      pill(rcs.dorm_receipt ? '住宿收据✓' : '住宿收据未核', rcs.dorm_receipt ? 'ok' : 'neutral'),
-                      pill(rcs.signed ? '已签到✓' : '未签到', rcs.signed ? 'ok' : 'neutral')
+                      pill(rcs.signed ? (rcs.promise_no ? `承诺书✓ (${rcs.promise_no})` : '承诺书已签✓') : '承诺书未签', rcs.signed ? 'ok' : 'neutral'),
+                      pill(rcs.deposit_receipt ? '押金票据✓' : '押金票据未领', rcs.deposit_receipt ? 'ok' : 'neutral'),
+                      pill(rcs.dorm_receipt ? '住宿票据✓' : '住宿票据未领', rcs.dorm_receipt ? 'ok' : 'neutral')
                     )
                   );
                 })()
