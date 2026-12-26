@@ -434,10 +434,15 @@ export async function classrooms(m) {
         return !cp || cCp === cp;
       });
       const opts = [el('option', { value: '' }, '通用教室（不限班级）')];
+      const curRoomId = existing ? Number(existing.id) : 0;
       for (const c of filtered) {
         const cCp = String(c.campus_name || c.campus || '').trim();
-        const label = !cp && cCp ? `${c.name}（${cCp}）` : c.name;
-        opts.push(el('option', { value: String(c.id), selected: String(c.id) === String(selectedId || '') }, label));
+        const otherCr = (roomList || []).find(r => Number(r.class_id) === Number(c.id) && Number(r.id) !== curRoomId)
+          || (c.classroom_id && Number(c.classroom_id) !== curRoomId ? { id: c.classroom_id, name: c.classroom_name || '其他教室' } : null);
+        const baseLabel = !cp && cCp ? `${c.name}（${cCp}）` : c.name;
+        const label = otherCr ? `${baseLabel}（已绑 ${otherCr.name}）` : baseLabel;
+        const isSelected = String(c.id) === String(selectedId || '');
+        opts.push(el('option', { value: String(c.id), selected: isSelected, disabled: !!(otherCr && !isSelected) }, label));
       }
       clsSel.replaceChildren(...opts);
       clsSel.value = selectedId ? String(selectedId) : '';

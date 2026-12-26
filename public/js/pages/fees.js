@@ -833,6 +833,7 @@ export async function fees(m) {
       const next = new URLSearchParams(getHashParams());
       next.set('tab', activeTab);
       history.replaceState(null, '', `#fees?${next.toString()}`);
+      if (typeof state.syncNavHighlight === 'function') state.syncNavHighlight();
     }
   }
 

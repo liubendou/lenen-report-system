@@ -251,11 +251,16 @@ async function stopServer(srv) {
     const dA2_101 = dAll.find(d => d.campus === 'A校区' && d.building === '2号楼' && d.room === '101').id;
     const dB101 = dAll.find(d => d.campus === 'B校区' && d.building === '1号楼' && d.room === '101').id;
 
-    // 同层性别一致 + 重名优先 409
-    const badFloorRoom = await adm.call('POST', '/api/dorms/save', { campus: 'A校区', building: '1号楼', floor: 1, room: '103', sex: '女', beds: 2 });
-    ok('同楼层混性别建房被拦 400', badFloorRoom.status === 400, JSON.stringify(badFloorRoom.j));
+    // 同层支持男女分区（楼道中间加门）+ 重名仍返回 409
+    const mixFloorRoom = await adm.call('POST', '/api/dorms/save', { campus: 'A校区', building: '1号楼', floor: 1, room: '103', sex: '女', beds: 2 });
+    const floorsAfterMix = (await adm.call('GET', '/api/dorms')).j.floors || [];
+    const fl1Mix = floorsAfterMix.find(f => f.campus === 'A校区' && f.building === '1号楼' && Number(f.floor) === 1);
+    ok('同楼层支持男女分区建房 200 且楼层标记为混', mixFloorRoom.status === 200 && fl1Mix && fl1Mix.sex === '混', JSON.stringify({ j: mixFloorRoom.j, fl1Mix }));
+    if (mixFloorRoom.j && mixFloorRoom.j.id) {
+      await adm.call('POST', '/api/dorms/delete', { id: mixFloorRoom.j.id });
+    }
     const dupRoom优先 = await adm.call('POST', '/api/dorms/save', { campus: 'A校区', building: '1号楼', floor: 1, room: '101', sex: '女', beds: 2 });
-    ok('重名冲突优先返回 409（优于楼层性别 400）', dupRoom优先.status === 409, JSON.stringify(dupRoom优先.j));
+    ok('重名冲突返回 409', dupRoom优先.status === 409, JSON.stringify(dupRoom优先.j));
     const bcMixFloor = await adm.call('POST', '/api/dorms/batch-create', {
       campus: 'A校区',
       rooms: [
@@ -263,7 +268,7 @@ async function stopServer(srv) {
         { building: '3号楼', floor: 1, room: '102', sex: '女', beds: 2 },
       ],
     });
-    ok('batch-create 拒绝同层混性别 400', bcMixFloor.status === 400, JSON.stringify(bcMixFloor.j));
+    ok('batch-create 支持同层男女分区建房 200', bcMixFloor.status === 200 && bcMixFloor.j.created === 2, JSON.stringify(bcMixFloor.j));
     const fSexOk = await adm.call('POST', '/api/dorms/floor-sex', { campus: 'A校区', building: '2号楼', floor: 1, sex: '女' });
     ok('空层可修改整层性别 200', fSexOk.status === 200);
     await adm.call('POST', '/api/dorms/floor-sex', { campus: 'A校区', building: '2号楼', floor: 1, sex: '男' });

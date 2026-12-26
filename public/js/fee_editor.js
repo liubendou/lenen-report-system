@@ -39,27 +39,30 @@ export function mountFeeEditor({ student, fees = [], fee_ok = false, dorm = null
   }
 
   function updateSummary() {
-    let reqSum = 0, depSum = 0, paidSum = 0, unpaidSum = 0, reqPaidN = 0;
+    const isWalkin = String((student && student.lodging) || '').trim() === '走读';
+    let depSum = 0, paidSum = 0, unpaidSum = 0, paidItemCnt = 0;
+    let tuitionPaid = false, lodgingPaid = isWalkin, otherArrears = false;
     for (const c of controls) {
       const amt = c.amount.value === '' ? 0 : Math.max(0, Number(c.amount.value) || 0);
       const isPaid = c.paid.checked;
-      if (REQ_ITEMS.includes(c.item)) {
-        reqSum += amt;
-        if (isPaid) reqPaidN += 1;
-      } else {
-        depSum += amt;
-      }
-      if (isPaid) paidSum += amt;
-      else unpaidSum += amt;
+      if (c.item === '押金') depSum += amt;
+      if (c.item === '学费') tuitionPaid = isPaid;
+      else if (c.item === '住宿费' && !isWalkin) lodgingPaid = isPaid;
+      else if (c.item !== '押金' && amt > 0 && !isPaid) otherArrears = true;
+      if (isPaid) { paidSum += amt; paidItemCnt += 1; }
+      else if (amt > 0) unpaidSum += amt;
     }
+    const coreOk = tuitionPaid && lodgingPaid && !otherArrears;
     const dirtyN = getDirtyCount();
     dirtyBadge.hidden = dirtyN === 0;
     dirtyBadge.textContent = `有 ${dirtyN} 项未保存`;
     summaryEl.replaceChildren(...[
-      el('span', {}, el('span', { class: 'muted' }, '必缴 4 项：'), el('strong', {}, fmtMoney(reqSum)), el('span', { class: 'muted' }, ` (${reqPaidN}/4)`)),
-      el('span', {}, el('span', { class: 'muted' }, '押金：'), el('strong', {}, fmtMoney(depSum))),
-      el('span', { class: 'text-ok' }, '实缴：', el('strong', {}, fmtMoney(paidSum))),
-      unpaidSum > 0 ? el('span', { class: 'text-warn' }, '待缴：', el('strong', {}, fmtMoney(unpaidSum))) : null,
+      el('span', { class: coreOk ? 'text-ok' : 'text-warn' },
+        el('strong', {}, coreOk ? (isWalkin ? '核心必缴已齐（走读免宿）' : '核心必缴（学费+住宿费）已齐') : '核心必缴未齐')
+      ),
+      el('span', { class: 'text-ok' }, '实缴合计：', el('strong', {}, fmtMoney(paidSum)), el('span', { class: 'muted' }, `（${paidItemCnt}项已缴）`)),
+      depSum > 0 ? el('span', {}, el('span', { class: 'muted' }, '押金：'), el('strong', {}, fmtMoney(depSum))) : null,
+      unpaidSum > 0 ? el('span', { class: 'text-warn' }, '待缴应收：', el('strong', {}, fmtMoney(unpaidSum))) : null,
     ].filter(Boolean));
   }
 
@@ -188,8 +191,14 @@ export function mountFeeEditor({ student, fees = [], fee_ok = false, dorm = null
     amount.addEventListener('input', updateSummary);
     method.addEventListener('input', updateSummary);
 
+    const isWalkinRow = String((student && student.lodging) || '').trim() === '走读';
+    const itemTag = it === '学费'
+      ? '（必缴）'
+      : (it === '住宿费'
+          ? (isWalkinRow ? '（走读免缴）' : '（住宿必缴）')
+          : '（按需/可选）');
     const tr = el('tr', {},
-      el('td', { class: 'nowrap' }, el('strong', {}, it), it === '押金' ? el('span', { class: 'muted' }, '（可选）') : null),
+      el('td', { class: 'nowrap' }, el('strong', {}, it), el('span', { class: 'muted fs-xs' }, itemTag)),
       el('td', {}, amount),
       el('td', {}, method),
       el('td', {}, el('label', { class: 'row', style: 'gap:7px;cursor:pointer;flex-wrap:nowrap' }, paid, paidText)),

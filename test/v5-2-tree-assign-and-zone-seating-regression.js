@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.7.0 与 178 条路由',
-      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.0'),
+    ok('服务启动日志确认版本 5.7.1 与 178 条路由',
+      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.1'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=60');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=61');
     const readerJsText = await readerJs.text();
-    ok('v5.7.0 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=60 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=60') &&
+    ok('v5.7.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=61 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=61') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -889,7 +889,65 @@ function walkJsFiles(dir, out = []) {
       noshowSrc.includes('/api/report-date/save') && noshowSrc.includes('/api/student/followup'),
       JSON.stringify({ sum: noshowAll.summary, lateN: noshowLate.students && noshowLate.students.length, histN: detFu.followups && detFu.followups.length, xlsxStatus: noshowXlsx.status }));
 
-    console.log(`\nv5.7.0 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (8) v5.7.1 一班一教室排他绑定 + 同楼层男女分区共存 + 盲测报告 P0/P1/P2/P3 防回归
+    const clsBind1 = (await adm.call('POST', '/api/classes/save', { name: '排他测试班', campus_id: cp1 })).j.id;
+    const roomEx1 = await adm.call('POST', '/api/classrooms/save', {
+      campus: '北一校区', name: '100教室', class_id: clsBind1, rows: 5, cols: 6,
+    });
+    const roomEx2Dup = await adm.call('POST', '/api/classrooms/save', {
+      campus: '北一校区', name: '200教室', class_id: clsBind1, rows: 5, cols: 6,
+    });
+    const roomEx1EditSelf = await adm.call('POST', '/api/classrooms/save', {
+      id: roomEx1.j.id, campus: '北一校区', name: '100教室-改名', class_id: clsBind1, rows: 5, cols: 6,
+    });
+    const roomEx1Unbind = await adm.call('POST', '/api/classrooms/save', {
+      id: roomEx1.j.id, campus: '北一校区', name: '100教室-通用', class_id: null, rows: 5, cols: 6,
+    });
+    const roomEx2AfterUnbind = await adm.call('POST', '/api/classrooms/save', {
+      campus: '北一校区', name: '200教室', class_id: clsBind1, rows: 5, cols: 6,
+    });
+    ok('v5.7.1 一班一教室排他绑定：第二间教室抢绑同班拦 409，原教室自身保存 200，解绑后可改绑 200',
+      roomEx1.status === 200 && roomEx2Dup.status === 409 &&
+      roomEx1EditSelf.status === 200 && roomEx1Unbind.status === 200 && roomEx2AfterUnbind.status === 200,
+      JSON.stringify({ r1: roomEx1.status, r2Dup: roomEx2Dup.status, r1Self: roomEx1EditSelf.status, r1Unbind: roomEx1Unbind.status, r2Ok: roomEx2AfterUnbind.status }));
+
+    // 同楼层男女分区共存（如楼道中间加门）：batch-create 与单间 save 均允许，但单间依然严格隔绝异性入住
+    const bcHalfHalf = await adm.call('POST', '/api/dorms/batch-create', {
+      campus: '北一校区',
+      rooms: [
+        { building: '隔门测试楼', floor: 1, room: '101', sex: '男', beds: 4 },
+        { building: '隔门测试楼', floor: 1, room: '102', sex: '男', beds: 4 },
+        { building: '隔门测试楼', floor: 1, room: '106', sex: '女', beds: 4 },
+        { building: '隔门测试楼', floor: 1, room: '107', sex: '女', beds: 4 },
+      ],
+    });
+    const dormsHalf = (await adm.call('GET', '/api/dorms?campus=' + encodeURIComponent('北一校区'))).j;
+    const flHalf = (dormsHalf.floors || []).find(f => f.building === '隔门测试楼' && Number(f.floor) === 1);
+    const rm106Female = (dormsHalf.dorms || []).find(d => d.building === '隔门测试楼' && d.room === '106');
+    const boyIntoFemale = rm106Female
+      ? await adm.call('POST', '/api/dorm/assign', { student_id: sSeatPaid.id, dorm_id: rm106Female.id, override_fee: true, override_reason: '测单间性别拦截' })
+      : { status: 0 };
+    ok('v5.7.1 同楼层男女分区建房 200 且楼层记为混，但单间依然严格禁止异性入住(400)',
+      bcHalfHalf.status === 200 && bcHalfHalf.j.created === 4 &&
+      flHalf && flHalf.sex === '混' && boyIntoFemale.status === 400,
+      JSON.stringify({ bc: bcHalfHalf.j, flHalf, boyIntoFemale: boyIntoFemale.status }));
+
+    // 盲测报告 P0/P1/P2/P3 前端关键防线静态核验
+    const settingsSrc571 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'settings.js'), 'utf8');
+    const reportsSrc571 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'reports.js'), 'utf8');
+    const adminSrc571 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'admin.js'), 'utf8');
+    const uiSrc571 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'ui.js'), 'utf8');
+    const dashSrc571 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'dash.js'), 'utf8');
+    ok('v5.7.1 盲测 P0/P1/P2/P3 防线：settings 无 s.lodging_standards、宿舍待分宿按性别分计数、缴费汇总含登记人数合计、Toast 顶层 popover、隐藏 reset-admin.js',
+      !settingsSrc571.includes('s.lodging_standards') && settingsSrc571.includes('cfg.lodging_standards') &&
+      dormSrc561.includes('scopedBoardingPend') &&
+      reportsSrc571.includes("rows.push(['合计', regCnt, paidCnt, fmtMoney(sumN)])") &&
+      !adminSrc571.includes('reset-admin.js') &&
+      uiSrc571.includes('region.showPopover') &&
+      dashSrc571.includes("att_tab: 'report'"),
+      'static-guard-571');
+
+    console.log(`\nv5.7.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

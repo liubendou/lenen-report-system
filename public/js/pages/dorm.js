@@ -4,7 +4,7 @@ import {
   getCampusItems, getHashParams, setHashParams, invalidateMetaCache, onDataChange, navigate,
 } from '../api.js';
 import {
-  el, btn, pill, pageHeader, emptyState, openDialog, askConfirm, toast,
+  el, btn, pill, pageHeader, emptyState, skeletonRows, openDialog, askConfirm, toast,
   STUDENT_STATUSES, fillSelect, opText, matchKw, segControl, quickPillsBar, runAction, truncatedNotice,
 } from '../ui.js';
 import { icon } from '../icons.js';
@@ -1082,7 +1082,7 @@ export async function dorm(m) {
 
       dlg.update({
         title: `${rm.building} · ${rm.room}`,
-        subtitle: `${rmCampus || '未归属校区'} · ${rm.floor} 层（${floorSex}生层）· 已住 ${rm.used}/${rm.beds} 床${rm.note ? ` · 备注：${rm.note}` : ''}`,
+        subtitle: `${rmCampus || '未归属校区'} · ${rm.floor} 层（${floorSex === '混' ? `同层分区·${rm.sex}生房` : `${floorSex}生层`}）· 已住 ${rm.used}/${rm.beds} 床${rm.note ? ` · 备注：${rm.note}` : ''}`,
         badges: [
           rmCampus ? pill(rmCampus, 'info') : pill('未归属', 'warn'),
           rm.room_type ? el('span', { class: 'room-type-pill' }, rm.room_type) : null,
@@ -1324,15 +1324,17 @@ export async function dorm(m) {
   function renderSummary() {
     const dormsList = getScopedDorms();
     const pendList = getScopedPending();
-    const total = dormsList.reduce((a, d) => a + d.beds, 0);
-    const used = dormsList.reduce((a, d) => a + d.used, 0);
-    const freeBeds = dormsList.filter(d => !d.bad).reduce((a, d) => a + Math.max(0, d.beds - d.used), 0);
+    const usableDorms = dormsList.filter(d => !d.bad);
+    const usableBeds = usableDorms.reduce((a, d) => a + (Number(d.beds) || 0), 0);
+    const badBeds = dormsList.filter(d => d.bad).reduce((a, d) => a + (Number(d.beds) || 0), 0);
+    const used = usableDorms.reduce((a, d) => a + (Number(d.used) || 0), 0);
+    const freeBeds = usableDorms.reduce((a, d) => a + Math.max(0, (Number(d.beds) || 0) - (Number(d.used) || 0)), 0);
     const readyPend = pendList.filter(p => p.fee_ok && !isLodgingUnpaid(p)).length;
     const exclusiveCnt = dormsList.filter(d => d.class_id).length;
     const sLbl = `${activeSex}生`;
     summaryWrap.replaceChildren(
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}宿舍间数`), el('div', { class: 'kpi-val' }, `${dormsList.length}`), el('div', { class: 'kpi-sub num' }, `专属 ${exclusiveCnt} · 不可用 ${dormsList.filter(d => d.bad).length}`)),
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}床位占用`), el('div', { class: 'kpi-val' }, `${used}/${total}`), el('div', { class: 'kpi-sub num' }, `入住率 ${total ? Math.round(used / total * 100) : 0}%`)),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}可用床位占用`), el('div', { class: 'kpi-val' }, `${used}/${usableBeds}`), el('div', { class: 'kpi-sub num' }, `入住率 ${usableBeds ? Math.round(used / usableBeds * 100) : 0}%${badBeds > 0 ? ` · 另不可用 ${badBeds} 床` : ''}`)),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `${sLbl}空床`), el('div', { class: 'kpi-val' }, `${freeBeds}`)),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, `待分宿${sLbl}`), el('div', { class: 'kpi-val' }, `${pendList.length}${data.pending_truncated ? '+' : ''}`), el('div', { class: 'kpi-sub num' }, `其中可分宿 ${readyPend} 人`))
     );
@@ -1635,7 +1637,14 @@ export async function dorm(m) {
         const freeN = Math.max(0, totalBeds - usedBeds);
         const occPct = totalBeds > 0 ? Math.round((usedBeds / totalBeds) * 100) : 0;
         const flCampus = rms[0] ? String(rms[0].campus || '') : currentCampusParam();
-        const flSex = getFloorSex(flCampus, activeBuilding || (rms[0] && rms[0].building), fl, rms[0] ? rms[0].sex : '男');
+        const flBld = activeBuilding || (rms[0] && rms[0].building);
+        const flAllSexes = new Set(
+          (data.dorms || [])
+            .filter(x => String(x.campus || '') === flCampus && String(x.building || '') === String(flBld || '') && Number(x.floor) === Number(fl))
+            .map(x => x.sex)
+        );
+        const isMixedFloor = flAllSexes.has('男') && flAllSexes.has('女');
+        const flSex = rms[0] ? rms[0].sex : activeSex;
         const fillCls = occPct >= 100 ? 'floor-occ-fill is-full' : (occPct >= 80 ? 'floor-occ-fill is-high' : 'floor-occ-fill');
         const fillBar = el('div', {
           class: 'floor-occ-bar',
@@ -1649,13 +1658,14 @@ export async function dorm(m) {
 
         return el('div', { class: 'floor-band' },
           el('h3', { class: 'floor-title num' },
-            el('span', { class: flSex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f' }, flSex === '男' ? '男生层' : '女生层'),
+            el('span', { class: flSex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f' }, flSex === '男' ? '男生区' : '女生区'),
+            isMixedFloor ? pill('同层分区·楼道隔门', 'info') : null,
             el('span', {}, `${activeBuilding || ''} · ${fl} 层`),
             fillBar,
             el('span', { class: 'muted-sm' }, `${rms.length} 间 · 入住 ${usedBeds}/${totalBeds}（${occPct}%）· 空 ${freeN} 床`),
             canManage ? btn('改层性别', {
               size: 'sm', variant: 'ghost',
-              onClick: () => openFloorSexDialog(flCampus, activeBuilding || (rms[0] && rms[0].building), fl, flSex),
+              onClick: () => openFloorSexDialog(flCampus, flBld, fl, flSex),
             }) : null
           ),
           el('div', { class: 'room-grid' }, ...rms.map(d => {
@@ -1745,9 +1755,10 @@ export async function dorm(m) {
     gridRtSel.addEventListener('change', () => { gridRoomType = gridRtSel.value; renderFloors(); });
     gridStaySel.addEventListener('change', () => { gridStayDays = gridStaySel.value; renderFloors(); });
 
+    const scopedBoardingPend = scopedPend.filter(p => p.lodging !== '走读');
     const pSeg = segControl([
-      { value: 'all', label: `全部(${data.pending.filter(p => p.lodging !== '走读').length})` },
-      { value: 'ready', label: `已缴齐(${data.pending.filter(p => p.lodging !== '走读' && p.fee_ok && !isLodgingUnpaid(p)).length})` },
+      { value: 'all', label: `全部(${scopedBoardingPend.length})` },
+      { value: 'ready', label: `已缴齐(${scopedBoardingPend.filter(p => p.fee_ok && !isLodgingUnpaid(p)).length})` },
       { value: 'unpaid', label: '未齐' },
     ], pendQuick, v => { pendQuick = v; renderPending(); }, 'seg-sm');
 
@@ -2097,6 +2108,7 @@ export async function dorm(m) {
 
   async function reload(silent = false) {
     const my = ++loadSeq;
+    if (!silent) stageWrap.replaceChildren(skeletonRows(4));
     try {
       const qs = activeCampus ? `?campus=${encodeURIComponent(activeCampus)}` : '';
       const [j, cps] = await Promise.all([
@@ -2131,6 +2143,12 @@ export async function dorm(m) {
     } catch (e) {
       if (my !== loadSeq) return;
       toast(e.message, 'err');
+      if (!silent) {
+        stageWrap.replaceChildren(el('section', { class: 'panel stack-sm' },
+          el('div', { class: 'text-danger' }, e.message || '加载宿舍数据失败'),
+          el('div', {}, btn('重新加载', { size: 'sm', variant: 'outline', onClick: () => reload(false) }))
+        ));
+      }
     }
   }
 

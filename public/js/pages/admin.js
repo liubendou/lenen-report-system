@@ -345,7 +345,7 @@ export async function users(m) {
         key: 'actions', label: '分配与操作', class: 'nowrap',
         render: u => {
           if (u.system || u.username === 'admin') {
-            return el('span', { class: 'muted', style: 'font-size:12.5px' }, '系统账号受保护（改密请点左下角或本机 reset-admin.js）');
+            return el('span', { class: 'muted', style: 'font-size:12.5px' }, '系统账号受保护（请由校长通过左下角「改密码」修改）');
           }
           const sel = el('select', { class: 'select select-sm', 'aria-label': `${u.name} 的岗位` },
             assignable.length
@@ -1098,6 +1098,7 @@ export async function adminHub(m) {
     qs.set('tab', tabKey);
     const next = `#admin?${qs.toString()}`;
     if (location.hash !== next) history.replaceState(null, '', next);
+    if (typeof state.syncNavHighlight === 'function') state.syncNavHighlight();
 
     try {
       if (tabKey === 'users') await users(tabHost);

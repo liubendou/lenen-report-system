@@ -93,7 +93,10 @@ function findFloorSex(floors, dorms, campusVal, building, floorNum, excludeDormI
     && Number(d.floor) === fl
     && (excludeDormId === null || Number(d.id) !== Number(excludeDormId))
   ));
-  if (peers.length > 0) return { sex: peers[0].sex, peerCount: peers.length };
+  if (peers.length > 0) {
+    const sexes = [...new Set(peers.map(d => d.sex).filter(Boolean))];
+    return { sex: sexes.length > 1 ? '混' : (sexes[0] || '男'), peerCount: peers.length };
+  }
   const row = (floors || []).find(x => (
     String(x.campus || '').trim() === cp
     && String(x.building || '').trim() === bStr
@@ -221,11 +224,11 @@ export async function openDormModal({ existing = null, activeBuilding = '', camp
     const info = findFloorSex(floors, dorms, cpSel.value, b.value, f.value, existing ? existing.id : null);
     if (info && info.sex) {
       floorHint.hidden = false;
-      const conflict = sx.value !== info.sex;
-      floorHint.className = conflict ? 'field-hint text-danger' : 'field-hint text-warn';
-      floorHint.textContent = conflict
-        ? `提示：该楼层当前为${info.sex}生层（同层性别须一致），请更换其他楼层或调整目标性别`
-        : `该楼层当前为${info.sex}生层（与当前选择一致）`;
+      const isMixed = info.sex === '混' || sx.value !== info.sex;
+      floorHint.className = 'field-hint';
+      floorHint.textContent = isMixed
+        ? `提示：该楼层已有${info.sex === '混' ? '男女分区' : `${info.sex}生`}宿舍，支持同层分区（如楼道中间加门隔离）`
+        : `该楼层当前已有${info.sex}生宿舍（与当前选择一致）`;
     } else {
       floorHint.hidden = true;
       floorHint.textContent = '';
@@ -431,8 +434,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
 
   function getFloorSex(fl) {
     if (floorSexMap.has(fl)) return floorSexMap.get(fl);
-    const info = findFloorSex(floors, dorms, cpSel.value, bCombo.input.value, fl, null);
-    const sx = info && info.sex ? info.sex : defSex.value;
+    const sx = defSex.value === '女' ? '女' : '男';
     floorSexMap.set(fl, sx);
     return sx;
   }
@@ -469,6 +471,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
     { value: 'bad', label: '标为不可用(厕所等)', tone: 'danger' },
     { value: 'skip', label: '跳过不建', tone: 'warn' },
     { value: 'beds', label: '改单间床位' },
+    { value: 'sex', label: '切单间男女(同层分区)' },
   ], brush, (v) => { brush = v; renderReasonChips(); }, 'seg-sm');
   renderReasonChips();
 
@@ -504,7 +507,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
         if (list.length >= 500) break;
         const old = prevMap.get(`${fl}#${i}`);
         const room = formatRoom(fl, i, pre, fmt, n2);
-        list.push(old ? { ...old, building: b, floor: fl, room, sex: flSex } : {
+        list.push(old ? { ...old, building: b, floor: fl, room } : {
           building: b, floor: fl, idx: i, room, sex: flSex, beds: bd, room_type: defRoomType.input.value.trim().slice(0, 20), bad: false, note: '', skip: false,
         });
       }
@@ -545,7 +548,7 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
     const fN = active.filter(x => !x.bad && x.sex === '女').length;
     const bN = active.filter(x => x.bad).length;
     const skN = generated.length - active.length;
-    meta.textContent = `将创建 ${active.length} 间（男 ${mN} / 女 ${fN} / 不可用 ${bN}${skN ? ` · 跳过 ${skN}` : ''}）· 楼层独立分男女，点下方房间可标注不可用/跳过/床位`;
+    meta.textContent = `将创建 ${active.length} 间（男 ${mN} / 女 ${fN} / 不可用 ${bN}${skN ? ` · 跳过 ${skN}` : ''}）· 支持同层男女分区（楼道隔门），点下方房间可标不可用/跳过/床位/切男女`;
 
     const floorNums = [...new Set(generated.map(x => x.floor))].sort((a, b) => a - b);
     const idxs = [...new Set(generated.map(x => x.idx))];
@@ -589,19 +592,21 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
       const flSex = getFloorSex(fl);
       const flItems = byFloor.get(fl) || [];
       const existFloorInfo = findFloorSex(floors, dorms, cpSel.value, bCombo.input.value, fl, null);
-      const badgeCls = flSex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f';
+      const flSexSet = new Set(flItems.filter(x => !x.skip && !x.bad).map(x => x.sex));
+      const isFlMixed = flSexSet.size > 1;
+      const badgeCls = isFlMixed ? 'pill' : (flSex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f');
       const nextSex = flSex === '男' ? '女' : '男';
 
       return el('div', { class: 'stack-sm', style: 'gap:6px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius)' },
         el('div', { class: 'row-between gap-1', style: 'align-items:center' },
-          el('div', { class: 'row gap-1', style: 'align-items:center' },
+          el('div', { class: 'row gap-1', style: 'align-items:center;flex-wrap:wrap' },
             el('strong', { class: 'num', style: 'font-size:var(--text-sm)' }, `${fl} 层`),
-            el('span', { class: badgeCls }, flSex === '男' ? '男生层' : '女生层'),
-            existFloorInfo && existFloorInfo.sex !== flSex
-              ? el('span', { class: 'fs-xs text-warn' }, `已有房间为${existFloorInfo.sex}生层，同层须一致`)
+            el('span', { class: badgeCls }, isFlMixed ? '男女分区层' : (flSex === '男' ? '男生层' : '女生层')),
+            existFloorInfo && (existFloorInfo.sex === '混' || existFloorInfo.sex !== flSex)
+              ? el('span', { class: 'fs-xs muted' }, `同层已有${existFloorInfo.sex === '混' ? '男女分区' : `${existFloorInfo.sex}生`}宿舍（支持楼道加门分区）`)
               : null
           ),
-          btn(`切换为${nextSex}生层`, {
+          btn(`整层设为${nextSex}生`, {
             size: 'sm',
             variant: 'outline',
             onClick: () => {
@@ -627,6 +632,10 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
               } else if (brush === 'skip') {
                 it.skip = !it.skip;
                 if (it.skip) { it.bad = false; it.note = ''; }
+              } else if (brush === 'sex') {
+                it.sex = it.sex === '男' ? '女' : '男';
+                it.skip = false;
+                it.bad = false;
               } else if (brush === 'beds') {
                 const cycle = [2, 4, 6, 8];
                 const oldDefaultRt = defaultRoomTypeForBeds(it.beds);
@@ -742,16 +751,14 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
           const tpl = bedTplSel.value;
           const keyPrefix = keyPrefixInp.value.trim().slice(0, 20);
           const defClassId = clsSel.value ? Number(clsSel.value) : null;
-          const floorSexes = {};
-          const toCreate = activeList.map(({ building: bName, floor, room, beds, room_type, bad, note }) => {
-            const flSex = getFloorSex(floor);
-            floorSexes[String(floor)] = flSex;
+          const toCreate = activeList.map(({ building: bName, floor, room, sex: roomSex, beds, room_type, bad, note }) => {
+            const effSex = roomSex === '女' ? '女' : '男';
             return {
               campus: selectedCampus,
               building: bName,
               floor,
               room,
-              sex: flSex,
+              sex: effSex,
               beds,
               room_type: String(room_type || defRoomType.input.value || '').trim().slice(0, 20),
               stay_days: Number(defStayDays.value) || 0,
@@ -765,7 +772,6 @@ export async function openSmartDormBuilder({ dorms = [], floors = [], activeBuil
           const badN = toCreate.filter(x => x.bad).length;
           const r = await runAction(event && event.currentTarget, () => api('/api/dorms/batch-create', {
             campus: selectedCampus,
-            floor_sexes: floorSexes,
             rooms: toCreate,
             skip_existing: true,
           }), {

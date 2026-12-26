@@ -72,12 +72,19 @@ export async function classHub(m) {
   }
 
   function syncUrlState() {
+    const prev = getHashParams();
     const cur = new URLSearchParams();
     const clsObj = getCurClassObj();
     const effCampus = (clsObj && clsObj.campus_name) || filterCampus || '';
     cur.set('tab', activeTab);
     if (selectedClassName) cur.set('class_name', selectedClassName);
     if (effCampus) cur.set('campus', effCampus);
+    if (activeTab === 'attendance') {
+      for (const keepK of ['att_tab', 'state', 'overdue', 'date']) {
+        const kv = prev.get(keepK);
+        if (kv) cur.set(keepK, kv);
+      }
+    }
     const nextHash = `#class-hub?${cur.toString()}`;
     if (location.hash !== nextHash) {
       history.replaceState(null, '', nextHash);
@@ -389,10 +396,11 @@ export async function classHub(m) {
       return;
     }
 
-    const subHost = el('div', { class: 'stack' });
+    const subHost = el('div', { class: 'stack' }, skeletonRows(4));
     stageHost.replaceChildren(subHost);
 
     try {
+      subHost.replaceChildren();
       state.cleanup = hubCleanup;
       if (activeTab === 'seats') {
         await classrooms(subHost);
@@ -430,7 +438,7 @@ export async function classHub(m) {
     if (selectedClassName && !classItems.some(cl => cl.name === selectedClassName)) {
       selectedClassName = '';
     }
-    if (!selectedClassName && classItems.length === 1 && activeTab !== 'classes') {
+    if (!selectedClassName && classItems.length > 0 && activeTab !== 'classes') {
       selectedClassName = classItems[0].name;
       safeSet(CTX_CLASS_KEY, selectedClassName);
     }

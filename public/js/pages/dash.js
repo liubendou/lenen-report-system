@@ -182,7 +182,7 @@ export async function dash(m) {
       shortcuts.push(btn('校园管理', { size: 'sm', variant: 'outline', iconName: 'wrench', onClick: () => navigate('#campus-ops', { tab: 'repairs' }) }));
     }
     if (has('att.report')) {
-      shortcuts.push(btn('考勤上报', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#attendance', { tab: 'report' }) }));
+      shortcuts.push(btn('考勤上报', { size: 'sm', variant: 'outline', iconName: 'clipboard-list', onClick: () => navigate('#class-hub', { tab: 'attendance', att_tab: 'report' }) }));
     }
     if (state.me && state.me.system) shortcuts.push(btn('系统与备份', { size: 'sm', variant: 'outline', iconName: 'settings', onClick: () => navigate('#admin', { tab: 'settings' }) }));
     if (shortcuts.length) {

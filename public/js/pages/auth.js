@@ -73,7 +73,8 @@ export function renderLogin(app, { onSuccess, onToggleTheme }) {
         onclick: () => { loginCard.hidden = true; regCard.hidden = false; pageEnter(regCard); rn.input.focus(); },
       }, '新员工自助注册'),
       state.version ? el('span', { class: 'num' }, 'v' + state.version) : null
-    )
+    ),
+    el('div', { class: 'muted-sm', style: 'text-align:center;margin-top:8px;font-size:12px' }, '忘记密码请联系本校校长或系统管理员在「角色与人员」中重置')
   );
 
   const rn = textField({ name: 'rn', label: '真实姓名', placeholder: '用于校长核对身份', autocomplete: 'name', required: true });

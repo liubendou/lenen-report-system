@@ -471,6 +471,10 @@ function syncNavHighlight() {
           matched = spActual === spVal || (!spActual && !!child.isDefaultSub);
         }
       }
+    } else if (hashKey === 'import' && child.key === 'stu-all') {
+      matched = true;
+    } else if ((hashKey === 'attendance' || hashKey === 'attendance-kiosk' || hashKey === 'leaves-compat') && child.key === 'cls-att') {
+      matched = true;
     }
     node.classList.toggle('active', matched);
   }
@@ -764,9 +768,12 @@ function resolveLegacyHash(rawHash) {
   }
   if (k === 'attendance') {
     if (sp.get('kiosk') === '1') return 'attendance-kiosk';
-    if (!sp.get('tab')) sp.set('tab', 'attendance');
-    else if (sp.get('tab') === 'leaves') return 'leaves-compat';
-    else sp.set('tab', 'attendance');
+    const origTab = sp.get('tab') || '';
+    if (origTab === 'leaves') return 'leaves-compat';
+    if (origTab && origTab !== 'attendance' && !sp.get('att_tab')) {
+      sp.set('att_tab', origTab);
+    }
+    sp.set('tab', 'attendance');
     return rewrite('class-hub');
   }
   if (k === 'leaves') return 'leaves-compat';

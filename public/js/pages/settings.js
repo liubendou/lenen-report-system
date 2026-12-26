@@ -411,7 +411,7 @@ export async function settings(m) {
     );
 
     // 4.5 住宿房型标准价目表快捷入口
-    const stdItems = parseLodgingStandardsFE(s.lodging_standards);
+    const stdItems = parseLodgingStandardsFE(cfg.lodging_standards);
     const stdPriced = stdItems.filter(x => x.price > 0);
     const lodgingStdSec = el('section', { class: 'panel stack-sm' },
       el('div', { class: 'panel-head', style: 'margin-bottom:0' },

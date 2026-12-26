@@ -296,15 +296,7 @@ export function openReaderHelpDialog() {
       el('strong', {}, 'Windows 现场电脑读卡助手（KT8003(M) 一键安装包）'),
       dlMeta
     ),
-    el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' },
-      st.pnaBlocked ? btn('从本机读卡入口打开', {
-        variant: 'outline',
-        size: 'sm',
-        iconName: 'scan-line',
-        onClick: () => window.open(proxyHref, '_blank', 'noopener'),
-      }) : null,
-      dlBtn
-    )
+    el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' }, dlBtn)
   );
   api('/api/tools/idcard-reader-win?check=1', undefined, 'GET', { silent: true }).then((info) => {
     if (!document.contains(dlCard)) return;

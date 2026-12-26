@@ -128,19 +128,22 @@ export async function reports(m) {
 
       if (t.key === 'fees') {
         const items = j.items || [];
+        const regCnt = items.reduce((a, x) => a + (Number(x.n) || 0), 0);
         const sumN = items.reduce((a, x) => a + (Number(x.paid_sum) || 0), 0);
         const paidCnt = items.reduce((a, x) => a + (Number(x.paid_n) || 0), 0);
         heads = ['费用项目', '登记人数', '已缴人数', '已缴金额'];
         rows = items.map(x => [x.item, x.n, x.paid_n, fmtMoney(x.paid_sum)]);
-        if (rows.length) rows.push(['合计', '', paidCnt, fmtMoney(sumN)]);
+        if (rows.length) rows.push(['合计', regCnt, paidCnt, fmtMoney(sumN)]);
         stats = [['已收总额', fmtMoney(sumN)], ...(j.byStatus || []).map(x => [x.status, x.n])];
       } else if (t.key === 'reconcile') {
         const logs = j.logs || [];
+        const opCountSum = (j.byOperator || []).reduce((a, x) => a + (Number(x.count) || 0), 0);
+        const nonCashDiff = Math.max(0, logs.length - opCountSum);
         stats = [
           ['实收合计', fmtMoney(j.totalIn)],
           ['退押金合计', fmtMoney(j.totalRefund)],
           ['净收入', fmtMoney(j.net)],
-          ['流水笔数', String(logs.length)],
+          ['流水笔数', nonCashDiff > 0 ? `${logs.length}（含${nonCashDiff}笔0元/免缴）` : String(logs.length)],
         ];
         const mRows = (j.byMethod || []).map(x => [x.key, x.count, fmtMoney(x.in_sum), fmtMoney(x.refund_sum)]);
         const oRows = (j.byOperator || []).map(x => [x.key, x.count, fmtMoney(x.in_sum), fmtMoney(x.refund_sum), fmtMoney((x.in_sum || 0) - (x.refund_sum || 0))]);

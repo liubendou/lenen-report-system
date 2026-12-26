@@ -2163,15 +2163,18 @@ export async function students(m) {
     reportNoPanel.replaceChildren(...[topControls, metaStrip, bodyNode].filter(Boolean));
   }
 
-  async function loadReportNoClass(silent = false) {
+  async function loadReportNoClass(silent = false, reuseMeta = false) {
     const my = ++rnSeq;
-    const [cpItems, clItems] = await Promise.all([
-      getCampusItems(true).catch(() => cachedCampusItems),
-      getClassItems(true).catch(() => cachedClassItems),
-    ]);
-    if (my !== rnSeq) return;
-    cachedCampusItems = cpItems || [];
-    cachedClassItems = clItems || [];
+    if (!silent) reportNoPanel.replaceChildren(skeletonRows(5));
+    if (!reuseMeta) {
+      const [cpItems, clItems] = await Promise.all([
+        getCampusItems(true).catch(() => cachedCampusItems),
+        getClassItems(true).catch(() => cachedClassItems),
+      ]);
+      if (my !== rnSeq) return;
+      cachedCampusItems = cpItems || [];
+      cachedClassItems = clItems || [];
+    }
     const allCls = cachedClassItems.length
       ? cachedClassItems
       : cachedClasses.map(name => ({ name, campus_name: '', class_code: '' }));
@@ -2184,7 +2187,6 @@ export async function students(m) {
       renderReportNoPanel();
       return;
     }
-    if (!silent) reportNoPanel.replaceChildren(skeletonRows(5));
     try {
       const qs = new URLSearchParams({ class_name: rnClass, limit: '500', offset: '0' });
       if (rnCampus) qs.set('campus', rnCampus);
@@ -2494,15 +2496,20 @@ export async function students(m) {
     reportNoPanel
   );
 
+  // 首帧立即渲染 4-Tab 工作流导航并切换显隐，避免直达 #students?view=report_no 闪出空白空壳
+  renderViewTabs(false);
+  if (activeView === 'report_no') reportNoPanel.replaceChildren(skeletonRows(5));
+  else if (isAssignTreeActive()) assignTreePanel.replaceChildren(skeletonRows(5));
+  else listWrap.replaceChildren(skeletonRows(5));
+
   await Promise.all([
     loadStudentFields(true),
-    getCampusItems().then(x => { cachedCampusItems = x || []; }).catch(() => {}),
-    getClassItems().then(x => { cachedClassItems = x || []; }).catch(() => {}),
+    getCampusItems(true).then(x => { cachedCampusItems = x || []; }).catch(() => {}),
+    getClassItems(true).then(x => { cachedClassItems = x || []; }).catch(() => {}),
   ]);
   renderColPicker();
-  renderViewTabs(false);
   if (activeView === 'report_no') {
-    await loadReportNoClass(false);
+    await loadReportNoClass(false, true);
   } else if (isAssignTreeActive()) {
     await loadAssignTreeData(false);
   } else {

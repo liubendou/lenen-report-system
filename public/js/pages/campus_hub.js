@@ -400,7 +400,7 @@ export async function campusHub(m) {
     runSubCleanup();
     state.cleanup = hubCleanup;
 
-    const subHost = el('div', { class: 'stack' });
+    const subHost = el('div', { class: 'stack' }, skeletonRows(4));
     stageHost.replaceChildren(subHost);
 
     try {
@@ -418,6 +418,7 @@ export async function campusHub(m) {
         return;
       }
 
+      subHost.replaceChildren();
       state.cleanup = hubCleanup;
       await mountFn(subHost);
       const childCleanup = (typeof state.cleanup === 'function' && state.cleanup !== hubCleanup) ? state.cleanup : null;
@@ -442,7 +443,7 @@ export async function campusHub(m) {
     if (selectedCampus && !campusItems.some(c => c.name === selectedCampus)) {
       selectedCampus = '';
     }
-    if (!selectedCampus && campusItems.length === 1 && activeTab !== 'campuses') {
+    if (!selectedCampus && campusItems.length > 0 && activeTab !== 'campuses') {
       selectedCampus = campusItems[0].name;
       safeSet(CTX_CAMPUS_KEY, selectedCampus);
     }

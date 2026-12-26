@@ -39,6 +39,7 @@ function setTabInHash(tabKey) {
   const base = (location.hash || '').split('?')[0] === '#campus-ops' ? '#campus-ops' : '#ops';
   const next = `${base}?${qs.toString()}`;
   if (location.hash !== next) history.replaceState(null, '', next);
+  if (typeof state.syncNavHighlight === 'function') state.syncNavHighlight();
 }
 
 function setCampusInHash(campus) {
@@ -556,7 +557,7 @@ async function mountPatrolsTab(host) {
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '发现异常'), el('div', { class: 'kpi-val' }, String(summary.abnormalLogs || 0)))
     );
 
-    const dateInp = el('input', { type: 'date', class: 'input input-sm', value: filterDate });
+    const dateInp = el('input', { type: 'date', class: 'input input-sm', value: filterDate, 'aria-label': '按日期筛选巡查任务', placeholder: '选择巡查日期' });
     dateInp.addEventListener('change', () => { filterDate = dateInp.value; reload(false); });
     const mineChk = el('input', { type: 'checkbox', checked: onlyMine });
     mineChk.addEventListener('change', () => { onlyMine = mineChk.checked; reload(false); });
@@ -1228,10 +1229,11 @@ export async function postOps(m, defaultTab = '') {
     const my = ++mountSeq;
     cleanupCurrentSub();
     state.cleanup = hubCleanup;
-    tabHost.replaceChildren();
+    tabHost.replaceChildren(skeletonRows(4));
     setTabInHash(tabKey);
 
     try {
+      tabHost.replaceChildren();
       if (tabKey === 'repairs') await mountRepairsTab(tabHost);
       else if (tabKey === 'patrols') await mountPatrolsTab(tabHost);
       else if (tabKey === 'issues') await mountIssuesTab(tabHost);

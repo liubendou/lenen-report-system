@@ -93,12 +93,24 @@ export function toast(msg, typeOrBad = 'info', opts = {}) {
   const type = typeof typeOrBad === 'boolean' ? (typeOrBad ? 'err' : 'ok') : typeOrBad;
   const region = document.getElementById('toast-region');
   if (!region) return;
-  if (!toastInit) { toastInit = true; autoList(region, 170); }
+  if (!toastInit) {
+    toastInit = true;
+    autoList(region, 170);
+    if ('popover' in HTMLElement.prototype && !region.hasAttribute('popover')) {
+      try { region.setAttribute('popover', 'manual'); } catch {}
+    }
+  }
 
   const icoName = { ok: 'check-circle', err: 'alert-circle', warn: 'alert-triangle', info: 'info' }[type] || 'info';
   const duration = opts.duration || (type === 'err' ? 5200 : 3000);
   let timer = null;
-  const close = () => { clearTimeout(timer); item.remove(); };
+  const close = () => {
+    clearTimeout(timer);
+    item.remove();
+    if (!region.children.length && typeof region.hidePopover === 'function') {
+      try { region.hidePopover(); } catch {}
+    }
+  };
 
   const item = el('div', {
     class: 'toast-item',
@@ -114,6 +126,12 @@ export function toast(msg, typeOrBad = 'info', opts = {}) {
   );
   region.appendChild(item);
   while (region.children.length > 5) region.firstElementChild.remove();
+  if (typeof region.showPopover === 'function') {
+    try {
+      if (region.matches(':popover-open')) region.hidePopover();
+      region.showPopover();
+    } catch {}
+  }
   timer = setTimeout(close, duration);
 }
 
@@ -663,8 +681,12 @@ export function classCombo(value = '', classes = [], placeholder = '选已有班
 /* ---- 审计日志动作与 JSON 明细转易读中文摘要 ---- */
 const AUDIT_ACTION_MAP = {
   'classroom.export': '导出教室座位表',
+  'classroom.auto_seat_override': '特批排座',
   'dorm.room_type_mismatch': '跨户型调宿',
   'dorm.stay_days_mix': '异期尾房混住',
+  'student.report_no_fill': '自动补齐报到号',
+  'student.report_no_manual': '手动修改报到号',
+  'student.report_no_resequence': '整班重排报到号',
   'reset-admin': '重置校长密码',
 };
 const AUDIT_VAL_MAP = {
@@ -705,6 +727,10 @@ export function formatAuditDetail(action, raw) {
       deduct_key: '钥匙扣款 ¥', deduct_damage: '资产扣款 ¥', deduct_hygiene: '卫生扣款 ¥',
       deduct_supply: '物资扣款 ¥', receipt_signed: '收据核验', card_no: '校园卡号',
       bad: '不可用', count: '数量', title: '标题', content: '内容',
+      ids: '所选记录', stay_days: '住期(天)', bed_names: '床铺名', bed_no: '床号',
+      zone_defs: '教室分区', insert_aisles: '自动插过道', allow_stay_days_mix: '尾房混住',
+      allow_room_type_mismatch: '跨户型确认', report_date: '报到日期',
+      followup_status: '跟进状态', expected_arrival_date: '预计报到',
     };
     const parts = [];
     for (const [k, v] of Object.entries(o)) {

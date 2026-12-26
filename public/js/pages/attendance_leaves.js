@@ -308,7 +308,7 @@ async function mountCheckinTab(m, hp) {
     const late = all.filter(r => r.is_late).length;
     const pct = all.length ? Math.round(present / all.length * 100) : 0;
     kpiWrap.replaceChildren(
-      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '应到人数'), el('div', { class: 'kpi-val' }, `${all.length}`), dayData.late_time ? el('div', { class: 'kpi-sub num' }, `迟到线 ${dayData.late_time}`) : null),
+      el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '应到人数'), el('div', { class: 'kpi-val' }, `${all.length}`), el('div', { class: 'kpi-sub num' }, dayData.late_time ? `仅计已到校 · 迟到线 ${dayData.late_time}` : '仅计已到校学员（不含未报到）')),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实到 / 出勤率'), el('div', { class: 'kpi-val' }, `${present}`), el('div', { class: 'kpi-sub num' }, `${pct}%`)),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '请假'), el('div', { class: 'kpi-val' }, `${leave}`)),
       el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '缺勤'), el('div', { class: 'kpi-val text-danger' }, `${absent}`), late ? el('div', { class: 'kpi-sub num' }, `迟到 ${late} 人`) : null)

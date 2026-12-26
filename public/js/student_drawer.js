@@ -755,7 +755,13 @@ export async function openStudentDrawer(studentId, opts = {}) {
             );
           })() : null,
           el('div', { class: 'grid-kpi' },
-            canSeeFee ? el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '实缴合计'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, fmtMoney(paidSum)), el('div', { class: 'kpi-sub' }, j.fee_ok ? '必缴四项已齐' : '必缴未齐')) : null,
+            canSeeFee ? el('div', { class: 'kpi' },
+              el('div', { class: 'kpi-label' }, '实缴合计'),
+              el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, fmtMoney(paidSum)),
+              el('div', { class: 'kpi-sub' }, j.fee_ok
+                ? (s.lodging === '走读' ? '学费已交清（走读免宿）' : '核心必缴（学费/住宿费）已齐')
+                : ((Array.isArray(j.arrears_tags) && j.arrears_tags.length) ? j.arrears_tags.join(' · ') : '必缴未齐'))
+            ) : null,
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已领物资'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${ledN} 项`)),
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '已发教材'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${bookN} 本`)),
             el('div', { class: 'kpi' }, el('div', { class: 'kpi-label' }, '考勤 / 请假'), el('div', { class: 'kpi-val', style: 'font-size:1.25rem' }, `${j.att.length} / ${j.leaves.length}`))
