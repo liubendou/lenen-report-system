@@ -1643,6 +1643,13 @@ export async function classrooms(m) {
       const cols = [...selectedCols].sort((a, b) => a - b);
       if (!stuIds.length) { toast('请先在左侧勾选要排座的学员（可按学校或专业勾选）', 'warn'); return false; }
       if (!cols.length) { toast('请先在座位图列头或操作栏勾选至少 1 个目标列', 'warn'); return false; }
+      const colSetCheck = new Set(cols);
+      const freeInCols = seats.filter(s => s.status === 'seat' && !s.occupant && colSetCheck.has(Number(s.c))).length;
+      if (stuIds.length > freeInCols) {
+        sfx('err');
+        toast(`选定人数（${stuIds.length}人）多于所选列可用空座数（${freeInCols}座），不能排座，请增选目标列或减少勾选人数`, 'warn', { duration: 4800 });
+        return false;
+      }
       if (btnEl) {
         if (btnEl.disabled) return false;
         btnEl.disabled = true;
@@ -1768,7 +1775,9 @@ export async function classrooms(m) {
       const pickedColSet = new Set(pickedColsSorted);
       const freeInPicked = seats.filter(s => s.status === 'seat' && !s.occupant && pickedColSet.has(Number(s.c))).length;
       const occInPicked = seats.filter(s => s.status === 'seat' && s.occupant && !s.occupant.masked && pickedColSet.has(Number(s.c))).length;
-      const readyToAssign = selStuCount > 0 && pickedColsSorted.length > 0;
+      const seatShortfall = pickedColsSorted.length > 0 && selStuCount > 0 ? Math.max(0, selStuCount - freeInPicked) : 0;
+      const seatsInsufficient = seatShortfall > 0;
+      const readyToAssign = selStuCount > 0 && pickedColsSorted.length > 0 && !seatsInsufficient;
 
       const onlyPaidChk = el('input', {
         type: 'checkbox',
@@ -1818,17 +1827,19 @@ export async function classrooms(m) {
             selUnpaidCount > 0 ? pill(`含 ${selUnpaidCount} 人未交清费用`, 'warn') : null,
             el('span', { class: 'muted-sm num' }, pickedLabels.length
               ? `已指定列：${pickedLabels.join('、')}（空座 ${freeInPicked} / 已排 ${occInPicked}）`
-              : (selStuCount === 1 ? '可直接点右侧任意空座落座，或点下方胶囊/列头选目标列' : '尚未指定目标列（请点下方胶囊或右侧列头勾选）'))
+              : (selStuCount === 1 ? '可直接点右侧任意空座落座，或点下方胶囊/列头选目标列' : '尚未指定目标列（请点下方胶囊或右侧列头勾选）')),
+            seatsInsufficient ? pill(`空座不足：差 ${seatShortfall} 座，不能排座`, 'danger') : null
           ),
           el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
             el('label', { class: 'check-label', style: 'font-size:12.5px' }, onlyPaidChk, '仅排已交费学员'),
             selectedCols.size ? btn('清空选列', { size: 'sm', variant: 'ghost', onClick: () => { selectedCols.clear(); renderSnakeBar(); renderGridOnly(); } }) : null,
             selectedStudentIds.size ? btn('清空选人', { size: 'sm', variant: 'ghost', onClick: () => { selectedStudentIds.clear(); renderPendingList(); renderSnakeBar(); renderGridOnly(); } }) : null,
             cancelPickedColsBtn ? cancelPickedColsBtn() : null,
-            canAssign ? btn('⚡ 按报名顺序一条龙分配座位', {
+            canAssign ? btn(seatsInsufficient ? `空座不足（差 ${seatShortfall} 座）` : '⚡ 按报名顺序一条龙分配座位', {
               size: 'sm',
               variant: 'primary',
               disabled: !readyToAssign,
+              title: seatsInsufficient ? `选定人数（${selStuCount}人）多于所选列可用空座数（${freeInPicked}座），不能排座` : '',
               onClick: (e) => runSelectedToCols(e && e.currentTarget),
             }) : null
           )
@@ -1853,13 +1864,20 @@ export async function classrooms(m) {
               pickedLabels.length ? `→ ${pickedLabels.join('、')}` : (selStuCount === 1 ? '点右侧空座直排 / 选列' : '请选目标列')
             )
           ),
-          btn(readyToAssign ? `⚡ 确认分配座位（${selStuCount}人 → ${pickedLabels.join('、')}）` : (selStuCount === 1 ? '点右侧空座直接落座，或点底部快捷选列' : '请点右侧列头或底部快捷选列'), {
-            size: 'sm',
-            variant: 'primary',
-            className: 'w-full',
-            disabled: !readyToAssign,
-            onClick: (e) => runSelectedToCols(e && e.currentTarget),
-          })
+          btn(
+            seatsInsufficient
+              ? `空座不足（选 ${selStuCount} 人 > 空 ${freeInPicked} 座，不能排座）`
+              : (readyToAssign
+                  ? `⚡ 确认分配座位（${selStuCount}人 → ${pickedLabels.join('、')}）`
+                  : (selStuCount === 1 ? '点右侧空座直接落座，或点底部快捷选列' : '请点右侧列头或底部快捷选列')),
+            {
+              size: 'sm',
+              variant: 'primary',
+              className: 'w-full',
+              disabled: !readyToAssign,
+              onClick: (e) => runSelectedToCols(e && e.currentTarget),
+            }
+          )
         ));
       } else {
         pActionHost.replaceChildren();
@@ -1882,7 +1900,8 @@ export async function classrooms(m) {
               el('span', { class: 'muted-sm' }, '→'),
               el('strong', { class: 'num' }, pickedLabels.length
                 ? `目标列：${pickedLabels.join('、')}（空 ${freeInPicked} 座${occInPicked ? ` / 已排 ${occInPicked}` : ''}）`
-                : (selStuCount === 1 ? '点下方选列，或直接点右侧空座' : '请点下方目标列胶囊'))
+                : (selStuCount === 1 ? '点下方选列，或直接点右侧空座' : '请点下方目标列胶囊')),
+              seatsInsufficient ? pill(`空座不足（差 ${seatShortfall} 座）`, 'danger') : null
             ),
             el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
               el('label', { class: 'check-label', style: 'font-size:12.5px;color:inherit' }, dockOnlyPaidChk, '仅排已交费'),
@@ -1891,12 +1910,17 @@ export async function classrooms(m) {
                 size: 'sm', variant: 'ghost',
                 onClick: () => { selectedStudentIds.clear(); selectedCols.clear(); renderPendingList(); renderSnakeBar(); renderGridOnly(); },
               }),
-              btn(readyToAssign ? `⚡ 确认分配座位（${selStuCount}人）` : '请先点下方目标列', {
-                size: 'sm',
-                variant: 'primary',
-                disabled: !readyToAssign,
-                onClick: (e) => runSelectedToCols(e && e.currentTarget),
-              })
+              btn(
+                seatsInsufficient
+                  ? `空座不足（差 ${seatShortfall} 座，不能排座）`
+                  : (readyToAssign ? `⚡ 确认分配座位（${selStuCount}人）` : '请先点下方目标列'),
+                {
+                  size: 'sm',
+                  variant: 'primary',
+                  disabled: !readyToAssign,
+                  onClick: (e) => runSelectedToCols(e && e.currentTarget),
+                }
+              )
             )
           ),
           dockColBtns.length ? el('div', { class: 'seat-dock-cols' },

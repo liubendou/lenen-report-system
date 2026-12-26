@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.7.2 与 178 条路由',
-      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.2'),
+    ok('服务启动日志确认版本 5.7.3 与 178 条路由',
+      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.3'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -427,7 +427,7 @@ function walkJsFiles(dir, out = []) {
       expMasked.status === 200 && /\d{3}\*{4}\d{4}/.test(s2Masked) && !s2Masked.includes(n1.phone),
       JSON.stringify({ st: expMasked.status, hasMask: /\d{3}\*{4}\d{4}/.test(s2Masked), leaked: s2Masked.includes(n1.phone) }));
 
-    // P2-2: selected_to_cols 传 re_seat:true 且选定列容量不足时，溢出学员完整保留原座不丢失
+    // v5.7.3: selected_to_cols 选定人数多于可用空座时（含 re_seat:true）直接拦截 400 SEATS_INSUFFICIENT，100% 保留原有座位零变更
     await adm.call('POST', '/api/classroom/seats/batch-update', {
       classroom_id: crId,
       updates: [2, 3, 4, 5, 6, 7, 8, 9, 10].map(r => ({ r, c: 1, status: 'broken', note: '限容测试' })),
@@ -443,9 +443,9 @@ function walkJsFiles(dir, out = []) {
     const layReSeat = (await adm.call('GET', `/api/classroom/layout?classroom_id=${crId}`)).j;
     const seatN1 = layReSeat.seats.find(s => s.occupant && s.occupant.student_id === n1.id);
     const seatN2 = layReSeat.seats.find(s => s.occupant && s.occupant.student_id === n2.id);
-    ok('selected_to_cols re_seat:true 超容时落座者迁移且溢出学员 100% 保留原座(2,2)',
-      reSeatOver.status === 200 && reSeatOver.j.assigned === 1 && reSeatOver.j.unseated === 1 &&
-      seatN1 && seatN1.r === 1 && seatN1.c === 1 &&
+    ok('v5.7.3 selected_to_cols 选定人数(2)多于可用空座(1)整批拦截 400 SEATS_INSUFFICIENT 且原有座位 100% 保持不变',
+      reSeatOver.status === 400 && reSeatOver.j && reSeatOver.j.code === 'SEATS_INSUFFICIENT' &&
+      seatN1 && seatN1.r === 1 && seatN1.c === 2 &&
       seatN2 && seatN2.r === 2 && seatN2.c === 2,
       JSON.stringify({ res: reSeatOver.j, n1: seatN1 && [seatN1.r, seatN1.c], n2: seatN2 && [seatN2.r, seatN2.c] }));
 
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=62');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=63');
     const readerJsText = await readerJs.text();
-    ok('v5.7.2 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=62 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=62') &&
+    ok('v5.7.3 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=63 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=63') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -1021,7 +1021,51 @@ function walkJsFiles(dir, out = []) {
       ckSrc572.includes('dorm_pending') && ckSrc572.includes("label: '已分配'") && ckSrc572.includes("floor-sex-badge"),
       'static-guard-572');
 
-    console.log(`\nv5.7.2 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (10) v5.7.3 选定人数多于可用座位数不能排座（空0列/不足列整批 400 SEATS_INSUFFICIENT + 增选列后 200 + 前端禁用与提示护栏）
+    await adm.call('POST', '/api/classroom/seats/batch-update', {
+      classroom_id: roomEx1.j.id,
+      updates: [1, 2, 3, 4, 5].map(r => ({ r, c: 1, status: 'broken', note: '空0列测试' })),
+    });
+    const zeroColBlk = await adm.call('POST', '/api/classroom/auto-seat', {
+      classroom_id: roomEx1.j.id,
+      mode: 'selected_to_cols',
+      student_ids: [stuPaidOk.id, stuUnpaidNo.id],
+      cols: [1],
+      only_paid: false,
+      override_fee: true,
+      override_reason: '测空0列拦400',
+    });
+    await adm.call('POST', '/api/classroom/seats/batch-update', {
+      classroom_id: roomEx1.j.id,
+      updates: [{ r: 1, c: 1, status: 'seat', note: '' }],
+    });
+    const oneSeatForTwoBlk = await adm.call('POST', '/api/classroom/auto-seat', {
+      classroom_id: roomEx1.j.id,
+      mode: 'selected_to_cols',
+      student_ids: [stuPaidOk.id, stuUnpaidNo.id],
+      cols: [1],
+      only_paid: false,
+      override_fee: true,
+      override_reason: '测2人1座拦400',
+    });
+    const twoColsOk = await adm.call('POST', '/api/classroom/auto-seat', {
+      classroom_id: roomEx1.j.id,
+      mode: 'selected_to_cols',
+      student_ids: [stuPaidOk.id, stuUnpaidNo.id],
+      cols: [1, 2],
+      only_paid: false,
+      override_fee: true,
+      override_reason: '增选2列空座充足放行',
+    });
+    const crSrc573 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'classrooms.js'), 'utf8');
+    ok('v5.7.3 选定人数多于座位数不能排座：空0列/1座排2人均 400 SEATS_INSUFFICIENT，增选列充足后 200，前端含 seatsInsufficient 禁用提示',
+      zeroColBlk.status === 400 && zeroColBlk.j && zeroColBlk.j.code === 'SEATS_INSUFFICIENT' &&
+      oneSeatForTwoBlk.status === 400 && oneSeatForTwoBlk.j && oneSeatForTwoBlk.j.code === 'SEATS_INSUFFICIENT' &&
+      twoColsOk.status === 200 && twoColsOk.j && twoColsOk.j.assigned === 2 &&
+      crSrc573.includes('seatsInsufficient') && crSrc573.includes('seatShortfall') && crSrc573.includes('不能排座'),
+      JSON.stringify({ zero: zeroColBlk.j, oneForTwo: oneSeatForTwoBlk.j, twoCols: twoColsOk.j && twoColsOk.j.assigned }));
+
+    console.log(`\nv5.7.3 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
