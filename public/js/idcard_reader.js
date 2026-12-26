@@ -267,15 +267,15 @@ export function openReaderHelpDialog() {
     st.pnaBlocked
       ? '当前通过公网 HTTP 明文访问，现代 Chrome/Edge 会拦截网页直连本机 USB 读卡器。安装读卡助手后，点击下方「从本机读卡入口打开」即可直接刷身份证并解锁摄像头（配置 HTTPS 域名后也可直接互通）。'
       : (st.bridgeUp && st.readerConnected
-          ? `读卡助手已就绪（${st.platform === 'win32' ? 'Windows 托盘版' : 'Linux 免驱版'}${st.photoDecoder === 'wlt.dll' ? ' · 支持自动读取证件照' : ''}）`
+          ? `读卡助手已就绪（${st.platform === 'android' ? 'Android OTG 版' : (st.platform === 'win32' ? 'Windows 托盘版' : 'Linux 免驱版')}${st.photoDecoder === 'wlt.dll' ? ' · 支持自动读取证件照' : ''}）`
           : (st.bridgeUp
-              ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢并已安装官方 USB 驱动。'
-              : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑首次使用请先下载并安装读卡助手：'))
+              ? '读卡助手正在运行，但未检测到 USB 读卡器。请确认 KT8003(M) 已插牢（Windows 需装官方 USB 驱动，安卓手机请确认 OTG 连接已开启）。'
+              : '当前浏览器未连接到本地读卡助手（127.0.0.1:19196）。现场老师电脑或安卓手机首次使用请先下载对应安装包：'))
   );
 
   const dlMeta = el('span', { class: 'muted-sm' }, '单文件安装包 · 自动装好官方 USB 驱动、右下角托盘静默运行与开机自启');
   let dlFilename = '乐恩身份证读卡助手-安装包.exe';
-  const dlBtn = btn('下载读卡助手安装包 (.exe)', {
+  const dlBtn = btn('下载 Windows 版 (.exe)', {
     variant: 'primary',
     size: 'sm',
     iconName: 'download',
@@ -317,6 +317,41 @@ export function openReaderHelpDialog() {
     }
   }).catch(() => {});
 
+  const apkMeta = el('span', { class: 'muted-sm' }, '免驱直连 KT8003(M)（Type-C OTG）· 内置全屏乐恩工作台、前台保活与刷卡震动提示音');
+  let apkFilename = '乐恩身份证读卡助手-安卓版.apk';
+  const apkBtn = btn('下载安卓版 (.apk)', {
+    variant: 'primary',
+    size: 'sm',
+    iconName: 'download',
+    onClick: () => {
+      // 手机端直接走同源链接触发系统原生 APK 下载与安装，兼容安卓浏览器与微信跳转
+      const a = document.createElement('a');
+      a.href = '/api/tools/idcard-reader-android';
+      a.download = apkFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`开始下载「${apkFilename}」，下载后点击安装即可使用 OTG 刷身份证`, 'ok');
+    },
+  });
+  const apkCard = el('div', { class: 'reader-bar-inline' },
+    el('div', { class: 'stack-sm', style: 'gap:2px' },
+      el('strong', {}, 'Android 安卓手机读卡助手（教室考勤 / 移动报到）'),
+      apkMeta
+    ),
+    el('div', { class: 'row gap-1', style: 'flex-wrap:wrap' }, apkBtn)
+  );
+  api('/api/tools/idcard-reader-android?check=1', undefined, 'GET', { silent: true }).then((info) => {
+    if (!document.contains(apkCard)) return;
+    if (info && info.available) {
+      if (info.filename) apkFilename = info.filename;
+      apkMeta.textContent = `安卓安装包 APK · 仅 ${fmtBytes(info.size)} · OTG 免驱直连 KT8003(M)，内置乐恩工作台与 127.0.0.1:19196 读卡桥梁`;
+    } else if (info && info.available === false) {
+      apkBtn.disabled = true;
+      apkMeta.textContent = '当前服务器尚未上传 Android 读卡助手安装包，请联系管理员上传';
+    }
+  }).catch(() => {});
+
   const actions = [{ label: '关闭', variant: 'outline' }];
   if (st.pnaBlocked) {
     actions.push({
@@ -354,11 +389,12 @@ export function openReaderHelpDialog() {
     content: el('div', { class: 'stack-sm' },
       statusLine,
       dlCard,
+      apkCard,
       el('div', { class: 'stack-sm', style: 'font-size:var(--text-sm);line-height:1.7' },
-        el('strong', {}, 'Windows 现场电脑 2 步即用（无需解压，全程不到 30 秒）：'),
-        el('div', {}, '1. 下载单文件安装包「乐恩身份证读卡助手-安装包.exe」，双击一路点击「下一步 → 安装 → 完成」（自动装好官方 USB 驱动与开机自启）。'),
-        el('div', {}, '2. 安装完成后，直接双击桌面「乐恩身份证读卡助手」或点上方「从本机读卡入口打开（http://127.0.0.1:19196）」即可刷身份证自动查人、回填证件照并解锁摄像头拍照！'),
-        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若某台临时电脑未安装读卡助手，系统仍完全支持手动输入姓名/手机号查询；右键右下角托盘图标可随时打开系统、开关自启或退出。')
+        el('strong', {}, '现场 2 步即用：'),
+        el('div', {}, '• Windows 电脑：下载「乐恩身份证读卡助手-安装包.exe」，双击一路下一步安装；完成后点桌面图标或上方「从本机读卡入口打开」即可刷卡。'),
+        el('div', {}, '• Android 手机：在手机浏览器登录本系统下载「乐恩身份证读卡助手-安卓版.apk」安装；通过 OTG 线连接 KT8003(M)，首次弹窗勾选「默认允许」即可直接在 App 内刷身份证考勤/报到（OPPO/vivo 需在系统设置开启「OTG 连接」）。'),
+        el('div', { class: 'muted-sm', style: 'margin-top:6px' }, '提示：若临时设备未接读卡器，系统仍完全支持手动输入姓名/手机号查询。')
       )
     ),
     actions,

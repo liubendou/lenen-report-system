@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.5.3 与 171 条路由',
-      proc.getStdout().includes('路由 171 条') && proc.getStdout().includes('5.5.3'),
+    ok('服务启动日志确认版本 5.5.4 与 171 条路由',
+      proc.getStdout().includes('路由 172 条') && proc.getStdout().includes('5.5.4'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=56');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=57');
     const readerJsText = await readerJs.text();
-    ok('v5.5.3 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=56 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=56') &&
+    ok('v5.5.4 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=57 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=57') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -535,6 +535,22 @@ function walkJsFiles(dir, out = []) {
       dlCheck1.status === 200 && dlCheck1.j.available === true && dlCheck1.j.format === 'exe' && dlCheck1.j.size === fakeExe.length &&
       dlOk.status === 200 && /octet-stream/.test(dlOk.headers.get('content-type') || ''),
       JSON.stringify({ anon: dlAnon.status, c0: dlCheck0.j, miss: dlMiss.status, c1: dlCheck1.j, ok: dlOk.status }));
+
+    // v5.5.4: 验证 /api/tools/idcard-reader-android 未登录 401、缺包返回 available:false & 404、放 APK 后返回 available:true & 200 apk
+    const apkAnon = await fetch(BASE + '/api/tools/idcard-reader-android');
+    const apkCheck0 = await adm.call('GET', '/api/tools/idcard-reader-android?check=1');
+    const apkMiss = await adm.call('GET', '/api/tools/idcard-reader-android');
+    const fakeApk = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    fs.writeFileSync(path.join(dlDir, 'lenen-idcard-android.apk'), fakeApk);
+    const apkCheck1 = await adm.call('GET', '/api/tools/idcard-reader-android?check=1');
+    const apkOk = await adm.call('GET', '/api/tools/idcard-reader-android');
+    ok('v5.5.4 Android 读卡助手 APK 下载接口鉴权(401)、探活(format=apk)与流式下载(200)均正常',
+      apkAnon.status === 401 &&
+      apkCheck0.status === 200 && apkCheck0.j.available === false &&
+      apkMiss.status === 404 &&
+      apkCheck1.status === 200 && apkCheck1.j.available === true && apkCheck1.j.format === 'apk' && apkCheck1.j.size === fakeApk.length &&
+      apkOk.status === 200 && /android\.package-archive/.test(apkOk.headers.get('content-type') || ''),
+      JSON.stringify({ anon: apkAnon.status, c0: apkCheck0.j, miss: apkMiss.status, c1: apkCheck1.j, ok: apkOk.status }));
 
     // 预导入无身份证学员，通过读卡器传入 { idcard, name, sex } 自动唯一命中并标记 name_no_idcard
     const addNoId1 = await adm.call('POST', '/api/student/add', {
@@ -668,7 +684,7 @@ function walkJsFiles(dir, out = []) {
       ckSrc.includes('promise-no-input') && ckSrc.includes('promise-report-badge'),
       JSON.stringify(tapDet.j && tapDet.j.student && tapDet.j.student.receipts));
 
-    // (4) v5.5.3 排座全链路：过道后目标列选校2人排座（含1未缴返回 skipped_unpaid_students 明细 + 特批完成2人全部落座）+ 吸底确认栏与物理分区无误拦截
+    // (4) v5.5.4 排座全链路：过道后目标列选校2人排座（含1未缴返回 skipped_unpaid_students 明细 + 特批完成2人全部落座）+ 吸底确认栏与物理分区无误拦截
     const sSeatPaid = await addStu('排座已缴甲', '护理学', '23护理1班', '王主管', '2026-12-08T08:00:00Z', true);
     const sSeatUnpaid = await addStu('排座未缴乙', '护理学', '23护理1班', '王主管', '2026-12-07T08:00:00Z', false);
     // B区第1列位于第4列过道之后，即物理第5列（逻辑4列）
@@ -679,7 +695,7 @@ function walkJsFiles(dir, out = []) {
       classroom_id: crId, mode: 'selected_to_cols', student_ids: [sSeatUnpaid.id], cols: [5], only_paid: false,
       override_fee: true, override_reason: '先预排座位报到补交',
     });
-    ok('v5.5.3 选学校+选过道后列排座：先排已缴并返回 skipped_unpaid_students 明细、特批接排第2人至2排，且前端含吸底/左侧确认栏',
+    ok('v5.5.4 选学校+选过道后列排座：先排已缴并返回 skipped_unpaid_students 明细、特批接排第2人至2排，且前端含吸底/左侧确认栏',
       rPart.status === 200 && rPart.j.assigned === 1 && rPart.j.skipped_unpaid === 1 &&
       Array.isArray(rPart.j.skipped_unpaid_students) && rPart.j.skipped_unpaid_students[0].id !== null &&
       rPart.j.skipped_unpaid_students[0].name === '排座未缴乙' &&
@@ -688,7 +704,7 @@ function walkJsFiles(dir, out = []) {
       clsSrc.includes('seat-action-dock') && clsSrc.includes('seat-left-action') && clsSrc.includes('resolveBoundSchoolForCol'),
       JSON.stringify({ rPart: rPart.j, rOv: rOv.j }));
 
-    console.log(`\nv5.5.3 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    console.log(`\nv5.5.4 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}
