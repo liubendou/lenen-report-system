@@ -2,7 +2,7 @@
 import { api, state, has, downloadFile, downloadCsvRows, readFileB64, getClasses, getCampuses, getHashParams, navigate, onDataChange } from '../api.js';
 import { el, btn, pill, pageHeader, emptyState, pickStudent, openDialog, toast, fillSelect, opText, matchKw, segControl, classCombo, runAction } from '../ui.js';
 import { createDataTable, densityButton } from '../table.js';
-import { celebrate } from '../fx.js';
+import { celebrate, sfx } from '../fx.js';
 import { openLodgingStandardsDialog, parseLodgingStandardsFE } from '../lodging_standards.js';
 
 function excelCol(idx) {
@@ -211,13 +211,39 @@ export async function importStudents(m) {
       return mp;
     };
 
+    function renderImportErrorPanel(r, { dryRun }) {
+      const errCnt = (r.errors || []).length;
+      if (!errCnt) return null;
+      return el('div', { class: 'stack-sm' },
+        el('div', { class: 'notice', 'data-tone': 'danger' },
+          el('div', { class: 'row-between', style: 'gap:10px;flex-wrap:wrap;align-items:center' },
+            el('div', { class: 'stack-sm', style: 'gap:2px' },
+              el('strong', {}, dryRun
+                ? `发现 ${errCnt} 行错误，存在错误将不允许导入`
+                : `导入已中止：发现 ${errCnt} 行错误，本次 0 人入库`
+              ),
+              el('span', { style: 'font-size:var(--text-sm)' }, '请根据下方提示修正表格（或下载错误行 CSV 核对）后重新上传导入。')
+            ),
+            btn('下载错误行 CSV（改完重导）', {
+              size: 'sm', variant: 'outline', iconName: 'download',
+              onClick: () => downloadCsvRows([r.errorHeaders || ['原行号', '错误原因'], ...(r.errorRows || r.errors.map(x => [x.row, x.msg]))], '学生导入错误行.csv'),
+            })
+          )
+        ),
+        el('div', { class: 'import-err-list' },
+          ...r.errors.slice(0, 200).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)),
+          r.errors.length > 200 ? el('div', { class: 'muted-sm' }, `…共 ${r.errors.length} 条错误，请点击上方按钮下载完整错误行 CSV`) : null
+        )
+      );
+    }
+
     async function run(dryRun, btnEl) {
       const mp = getMap();
       if (mp.name < 0 || (mp.idcard < 0 && mp.phone < 0)) {
         toast('请先指定「姓名」列，且「身份证号」或「手机号」至少映射一列', 'warn');
         return;
       }
-      dryBox.replaceChildren(el('p', { class: 'muted' }, dryRun ? '正在预校验全部数据行…' : '正在正式写入数据库…'));
+      dryBox.replaceChildren(el('p', { class: 'muted' }, dryRun ? '正在预校验全部数据行…' : '正在校验并正式写入数据库…'));
       const payload = {
         filename: chosen.name, b64: chosen.b64, map: mp,
         default_campus: singleClassMode ? lockedCampusInit : defCampus.input.value.trim(),
@@ -230,10 +256,18 @@ export async function importStudents(m) {
         dryBox.replaceChildren(el('div', { class: 'text-danger' }, '操作失败，请重试'));
         return;
       }
-      if (!dryRun) {
-        if (r.ok + (r.updated || 0) > 0 && !r.errors.length) celebrate();
+      const errCnt = Array.isArray(r.errors) ? r.errors.length : 0;
+      const isBlocked = Boolean(r.blocked || errCnt > 0);
+      if (!dryRun && !isBlocked) {
+        if (r.ok + (r.updated || 0) > 0) celebrate();
         showStep3(r);
         return;
+      }
+      if (!dryRun && isBlocked) {
+        sfx('err');
+        toast(r.msg || `发现 ${errCnt} 行错误，不允许导入（0 人入库），请修正后重试`, 'err');
+      } else if (dryRun && errCnt > 0) {
+        toast(`预校验发现 ${errCnt} 行错误，请修正后再正式导入`, 'warn');
       }
       const lodgingSummaryNodes = (Array.isArray(r.lodging_summary) && r.lodging_summary.length)
         ? el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;margin-bottom:8px;align-items:center' },
@@ -243,25 +277,28 @@ export async function importStudents(m) {
         : null;
       const lodgingWarnList = Array.isArray(r.lodging_warnings) ? r.lodging_warnings : [];
       const lodgingWarnBox = lodgingWarnList.length
-        ? el('div', { class: 'notice', 'data-tone': 'danger', style: 'margin-bottom:8px' },
+        ? el('div', { class: 'notice', 'data-tone': 'warn', style: 'margin-bottom:8px' },
             el('div', { class: 'stack-sm', style: 'gap:4px' },
-              el('strong', {}, `⚠️ 发现 ${lodgingWarnList.length} 条房型/价格核对异常（请先核对再正式导入，避免分错宿舍）：`),
+              el('strong', {}, `⚠️ 发现 ${lodgingWarnList.length} 条房型/价格核对异常（建议先核对，避免分错宿舍）：`),
               ...lodgingWarnList.slice(0, 20).map(w => el('div', { style: 'font-size:var(--text-sm)' }, `第 ${w.row} 行（${w.name}）：${w.msg}`)),
               lodgingWarnList.length > 20 ? el('div', { class: 'muted-sm' }, `…其余 ${lodgingWarnList.length - 20} 条异常请核对表格或标准价目表`) : null
             )
           )
         : null;
+      const validOk = r.valid_ok ?? r.ok ?? 0;
+      const validUpd = r.valid_updated ?? r.updated ?? 0;
       dryBox.replaceChildren(...[
         el('div', { class: 'row', style: 'gap:8px;margin-bottom:8px;flex-wrap:wrap' },
-          pill(`可新增 ${r.ok} 人`, 'ok'),
-          r.updated ? pill(`可更新 ${r.updated} 人`, 'info') : null,
-          r.errors.length ? pill(`错误 ${r.errors.length} 行`, 'danger') : pill('零错误', 'ok'),
+          !dryRun && isBlocked
+            ? pill('已中止导入 · 0 人入库', 'danger')
+            : pill(`可新增 ${validOk} 人`, 'ok'),
+          validUpd ? pill(`可更新 ${validUpd} 人`, 'info') : null,
+          errCnt ? pill(`错误 ${errCnt} 行（禁止导入）`, 'danger') : pill('零错误 · 可正式导入', 'ok'),
           lodgingWarnList.length ? pill(`价型预警 ${lodgingWarnList.length} 条`, 'warn') : null
         ),
+        renderImportErrorPanel(r, { dryRun }),
         lodgingSummaryNodes,
         lodgingWarnBox,
-        ...r.errors.slice(0, 30).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)),
-        r.errors.length > 30 ? el('div', { class: 'muted' }, `…其余 ${r.errors.length - 30} 条错误可在导入后一键下载完整错误表`) : null,
       ].filter(Boolean));
     }
 
@@ -368,15 +405,26 @@ export async function importStudents(m) {
       const applyBtn = btn(`一键分给本次导入的 ${ids.length} 人`, {
         iconName: 'building-2',
         onClick: async () => {
-          const payload = { ids };
+          const payload = { ids, skip_blocked: true };
           if (cp.input.value.trim()) payload.campus = cp.input.value.trim();
           if (cl.input.value.trim()) payload.class_name = cl.input.value.trim();
           if (!payload.campus && !payload.class_name) { toast('请至少填写目标校区或目标班级', 'warn'); return; }
           const res = await runAction(applyBtn, () => api('/api/students/batch-assign', payload), {
-            okMsg: r => `已为 ${r.updated} 名学生分配校区/班级`,
+            okMsg: (rr) => {
+              const sk = Array.isArray(rr.skipped) ? rr.skipped : [];
+              if (rr.updated === 0 && sk.length > 0) return `未能分配：拦截 ${sk.length} 人（未交清学费不能分校区）`;
+              return sk.length
+                ? `已分配 ${rr.updated} 人；拦截 ${sk.length} 名未交学费或受限学员`
+                : `已为 ${rr.updated} 名学生分配校区/班级`;
+            },
           });
           if (res === undefined) return;
-          statusMsg.textContent = `已完成分配：${[payload.campus ? `校区「${payload.campus}」` : '', payload.class_name ? `班级「${payload.class_name}」` : ''].filter(Boolean).join(' · ')}（更新 ${res.updated} 人）`;
+          const sk = Array.isArray(res.skipped) ? res.skipped : [];
+          const skNames = sk.slice(0, 3).map(x => x.name).join('、');
+          statusMsg.className = sk.length && res.updated === 0 ? 'text-danger' : 'muted';
+          statusMsg.textContent = res.updated === 0 && sk.length > 0
+            ? `已拦截 ${sk.length} 人（${skNames}${sk.length > 3 ? '等' : ''}）：未交清学费不能分配校区，请先前往财务缴费`
+            : `已完成分配：${[payload.campus ? `校区「${payload.campus}」` : '', payload.class_name ? `班级「${payload.class_name}」` : ''].filter(Boolean).join(' · ')}（更新 ${res.updated} 人${sk.length ? `；跳过未交学费/受限 ${sk.length} 人：${skNames}${sk.length > 3 ? '等' : ''}` : ''}）`;
         },
       });
       assignCard = el('div', { class: 'stack-sm', style: 'padding:14px;border:1.5px solid var(--primary);border-radius:var(--radius);background:var(--accent)' },
@@ -422,7 +470,7 @@ export async function importStudents(m) {
             onClick: () => downloadCsvRows([r.errorHeaders || ['行号', '原因'], ...(r.errorRows || r.errors.map(x => [x.row, x.msg]))], '学生导入错误行.csv'),
           })
         ),
-        el('div', { style: 'max-height:240px;overflow-y:auto' },
+        el('div', { class: 'import-err-list' },
           ...r.errors.slice(0, 200).map(x => el('div', { class: 'text-danger', style: 'font-size:var(--text-sm)' }, `第 ${x.row} 行：${x.msg}`)))
       ) : null,
       el('div', { class: 'row', style: 'gap:8px' },

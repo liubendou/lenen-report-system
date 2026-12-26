@@ -1240,17 +1240,20 @@ export async function students(m) {
       const k3 = String(s.recruit_director || '').trim() || '未填招生主管';
       const k4 = String(s.source_class || '').trim() || '未填生源校班级';
 
-      if (!lv1Map.has(k1)) lv1Map.set(k1, { ids: [], children: new Map() });
+      if (!lv1Map.has(k1)) lv1Map.set(k1, { ids: [], students: [], children: new Map() });
       const n1 = lv1Map.get(k1);
       n1.ids.push(s.id);
+      n1.students.push(s);
 
-      if (!n1.children.has(k2)) n1.children.set(k2, { ids: [], children: new Map() });
+      if (!n1.children.has(k2)) n1.children.set(k2, { ids: [], students: [], children: new Map() });
       const n2 = n1.children.get(k2);
       n2.ids.push(s.id);
+      n2.students.push(s);
 
-      if (!n2.children.has(k3)) n2.children.set(k3, { ids: [], children: new Map() });
+      if (!n2.children.has(k3)) n2.children.set(k3, { ids: [], students: [], children: new Map() });
       const n3 = n2.children.get(k3);
       n3.ids.push(s.id);
+      n3.students.push(s);
 
       if (!n3.children.has(k4)) n3.children.set(k4, { ids: [], students: [] });
       const n4 = n3.children.get(k4);
@@ -1288,9 +1291,10 @@ export async function students(m) {
     if (!isAssignTreeActive()) return;
     const isCampusView = activeView === 'assign_campus';
     const { scoped, unassignedCnt, assignedCnt, allCnt } = getAssignTreeScopedRows();
-    const visibleIdSet = new Set(scoped.map(s => s.id));
+    const isCampusAssignBlocked = (s) => isCampusView && assignTreeScope !== 'assigned' && !s.tuition_paid;
+    const selectableIdSet = new Set(scoped.filter(s => !isCampusAssignBlocked(s)).map(s => s.id));
     for (const id of [...treeSelected]) {
-      if (!visibleIdSet.has(id)) treeSelected.delete(id);
+      if (!selectableIdSet.has(id)) treeSelected.delete(id);
     }
 
     const cpNames = [...new Set([...cachedCampuses, ...cachedCampusItems.map(x => x.name), ...cachedClassItems.map(x => x.campus_name).filter(Boolean)])]
@@ -1481,31 +1485,42 @@ export async function students(m) {
       ) : null
     );
 
-    const makeTriCheckbox = (ids) => {
-      const selN = ids.filter(id => treeSelected.has(id)).length;
-      const allSel = ids.length > 0 && selN === ids.length;
-      const partSel = selN > 0 && selN < ids.length;
+    const makeTriCheckbox = (studentsArr) => {
+      const eligibleIds = studentsArr.filter(s => !isCampusAssignBlocked(s)).map(s => s.id);
+      const blockedCnt = studentsArr.length - eligibleIds.length;
+      const selN = eligibleIds.filter(id => treeSelected.has(id)).length;
+      const allSel = eligibleIds.length > 0 && selN === eligibleIds.length;
+      const partSel = selN > 0 && selN < eligibleIds.length;
+      const allBlocked = eligibleIds.length === 0 && blockedCnt > 0;
       const chk = el('input', {
         type: 'checkbox',
         class: 'assign-node-chk',
         checked: allSel,
-        disabled: !canEdit,
+        disabled: !canEdit || allBlocked,
+        title: allBlocked ? '该组学员均未交清学费，暂不可分配校区' : '',
         onclick: (e) => { e.stopPropagation(); },
         onchange: (e) => {
           e.stopPropagation();
-          if (chk.checked) ids.forEach(id => treeSelected.add(id));
-          else ids.forEach(id => treeSelected.delete(id));
+          if (chk.checked) eligibleIds.forEach(id => treeSelected.add(id));
+          else eligibleIds.forEach(id => treeSelected.delete(id));
           renderAssignTree();
         },
       });
       chk.indeterminate = partSel;
-      return { chk, selN, allSel, partSel };
+      return { chk, selN, eligibleCnt: eligibleIds.length, blockedCnt, allSel, partSel, allBlocked };
     };
 
     const countBadgeText = (selN, total) => {
       if (selN > 0 && selN < total) return `已选 ${selN}/${total} 人`;
       if (selN === total && total > 0) return `已全选 ${total}人`;
       return `${total}人`;
+    };
+
+    const unpaidPillFor = (tri) => {
+      if (!isCampusView || assignTreeScope === 'assigned' || !tri.blockedCnt) return null;
+      return el('span', { class: 'badge-arrears-tuition', style: 'font-size:11px;flex-shrink:0' },
+        tri.allBlocked ? '全欠学费·不可分' : `含${tri.blockedCnt}欠学费`
+      );
     };
 
     let treeBody;
@@ -1521,35 +1536,40 @@ export async function students(m) {
       const lv1Nodes = sortTreeGroups([...lv1Map.entries()]).map(([k1, n1]) => {
         const p1 = `1|${k1}`;
         const open1 = treeExpanded.has(p1);
-        const tri1 = makeTriCheckbox(n1.ids);
+        const tri1 = makeTriCheckbox(n1.students);
 
         const lv2Nodes = open1 ? sortTreeGroups([...n1.children.entries()]).map(([k2, n2]) => {
           const p2 = `${p1}|2|${k2}`;
           const open2 = treeExpanded.has(p2);
-          const tri2 = makeTriCheckbox(n2.ids);
+          const tri2 = makeTriCheckbox(n2.students);
 
           const lv3Nodes = open2 ? sortTreeGroups([...n2.children.entries()]).map(([k3, n3]) => {
             const p3 = `${p2}|3|${k3}`;
             const open3 = treeExpanded.has(p3);
-            const tri3 = makeTriCheckbox(n3.ids);
+            const tri3 = makeTriCheckbox(n3.students);
 
             const lv4Nodes = open3 ? sortTreeGroups([...n3.children.entries()]).map(([k4, n4]) => {
               const p4 = `${p3}|4|${k4}`;
               const open4 = treeLv4Toggled.has(p4) ? treeLv4Toggled.get(p4) : n4.students.length <= 20;
-              const tri4 = makeTriCheckbox(n4.ids);
+              const tri4 = makeTriCheckbox(n4.students);
 
               const leafGrid = open4 ? el('div', { class: 'assign-leaf-grid' },
                 ...n4.students.map(s => {
-                  const isChk = treeSelected.has(s.id);
+                  const blocked = isCampusAssignBlocked(s);
+                  const isChk = !blocked && treeSelected.has(s.id);
                   const phoneTail = s.phone && s.phone.length >= 4 ? s.phone.slice(-4) : '';
                   const subInfo = [s.sex, s.major, phoneTail ? `尾号${phoneTail}` : ''].filter(Boolean).join(' · ');
                   const curTag = isCampusView ? s.campus : s.class_name;
-                  return el('label', { class: isChk ? 'assign-leaf-item is-checked' : 'assign-leaf-item' },
+                  return el('label', {
+                    class: blocked ? 'assign-leaf-item is-blocked' : (isChk ? 'assign-leaf-item is-checked' : 'assign-leaf-item'),
+                    title: blocked ? '未交清学费，不能分配校区（请先前往财务管理交费）' : '',
+                  },
                     el('input', {
                       type: 'checkbox',
                       checked: isChk,
-                      disabled: !canEdit,
+                      disabled: !canEdit || blocked,
                       onchange: (e) => {
+                        if (blocked) { e.target.checked = false; return; }
                         if (e.target.checked) treeSelected.add(s.id);
                         else treeSelected.delete(s.id);
                         renderAssignTree();
@@ -1558,6 +1578,7 @@ export async function students(m) {
                     el('div', { style: 'min-width:0;flex:1' },
                       el('div', { class: 'row', style: 'gap:4px;align-items:center;flex-wrap:wrap' },
                         el('span', { style: 'font-weight:600' }, `${k4 === '未填生源校班级' ? '' : `${k4}：`}${s.name}`),
+                        !s.tuition_paid ? el('span', { class: 'badge-arrears-tuition', style: 'font-size:11px' }, blocked ? '欠学费·禁分' : '欠学费') : null,
                         curTag ? pill(curTag, 'info') : null
                       ),
                       subInfo ? el('div', { class: 'muted fs-xs', style: 'margin-top:1px' }, subInfo) : null
@@ -1596,7 +1617,8 @@ export async function students(m) {
                   tri4.chk,
                   el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 14)),
                   el('span', { class: 'assign-node-title' }, `${k4}`),
-                  el('span', { class: tri4.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri4.selN, n4.ids.length))
+                  el('span', { class: tri4.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri4.selN, n4.ids.length)),
+                  unpaidPillFor(tri4)
                 ),
                 leafGrid
               );
@@ -1614,7 +1636,8 @@ export async function students(m) {
                 tri3.chk,
                 el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 14)),
                 el('span', { class: 'assign-node-title' }, k3),
-                el('span', { class: tri3.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri3.selN, n3.ids.length))
+                el('span', { class: tri3.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri3.selN, n3.ids.length)),
+                unpaidPillFor(tri3)
               ),
               ...lv4Nodes
             );
@@ -1632,7 +1655,8 @@ export async function students(m) {
               tri2.chk,
               el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 14)),
               el('span', { class: 'assign-node-title' }, k2),
-              el('span', { class: tri2.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri2.selN, n2.ids.length))
+              el('span', { class: tri2.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri2.selN, n2.ids.length)),
+              unpaidPillFor(tri2)
             ),
             ...lv3Nodes
           );
@@ -1655,15 +1679,19 @@ export async function students(m) {
             tri1.chk,
             el('span', { class: 'assign-node-chevron' }, icon('chevron-right', 15)),
             el('span', { class: 'assign-node-title' }, k1),
-            el('span', { class: tri1.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri1.selN, n1.ids.length))
+            el('span', { class: tri1.selN > 0 ? 'assign-node-count is-picked' : 'assign-node-count' }, countBadgeText(tri1.selN, n1.ids.length)),
+            unpaidPillFor(tri1)
           ),
           ...lv2Nodes
         );
       });
 
-      const hintText = `层级结构：生源学校 → ${assignLv2Dim === 'room_type' ? '房型档位' : '报考专业'} → 招生主管 → 生源校班级与个人（点左侧复选框全选整组；需撤销重分请切上方「已分配」单个或批量取消）`;
+      const unpaidTotalInScope = isCampusView ? scoped.filter(s => !s.tuition_paid).length : 0;
+      const hintText = `层级结构：生源学校 → ${assignLv2Dim === 'room_type' ? '房型档位' : '报考专业'} → 招生主管 → 生源校班级与个人（点左侧复选框全选整组；需撤销重分请切上方「已分配」单个或批量取消${isCampusView ? '；未交清学费学员禁止分配校区' : ''}）`;
       treeBody = el('div', { class: 'assign-tree-hub' },
-        el('div', { class: 'muted-sm', style: 'padding:0 2px' }, `${hintText} · 当前共 ${lv1Nodes.length} 所学校，${scoped.length} 名学员`),
+        el('div', { class: 'muted-sm', style: 'padding:0 2px' },
+          `${hintText} · 当前共 ${lv1Nodes.length} 所学校，${scoped.length} 名学员${unpaidTotalInScope > 0 ? `（其中 ${unpaidTotalInScope} 人欠学费不可分校区）` : ''}`
+        ),
         ...lv1Nodes
       );
     }

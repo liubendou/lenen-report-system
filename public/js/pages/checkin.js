@@ -142,6 +142,7 @@ export async function checkin(m) {
   );
   const sortSel = el('select', { class: 'select select-sm', 'aria-label': '排序方式' },
     el('option', { value: 'checkin', selected: sortVal === 'checkin' }, '最近报到优先'),
+    el('option', { value: 'dorm_pending', selected: sortVal === 'dorm_pending' }, '未分宿优先（已分配靠后）'),
     el('option', { value: 'id_desc', selected: sortVal === 'id_desc' }, '最新录入优先'),
     el('option', { value: 'name_asc', selected: sortVal === 'name_asc' }, '按姓名 A→Z'),
     el('option', { value: 'class_asc', selected: sortVal === 'class_asc' }, '按班级排序')
@@ -159,6 +160,7 @@ export async function checkin(m) {
   let searchTimer = null;
   let countsTimer = null;
   let lastCountsAt = 0;
+  let lastQuickCounts = {};
   let listSeq = 0;
   let currentIds = [];
   let cachedClasses = [];
@@ -191,6 +193,11 @@ export async function checkin(m) {
         ? urlStation
         : (savedLock && effectiveStations.some(d => d.key === savedLock) ? savedLock : ''));
 
+  if (!hp.get('sort') && lockedStationKey === 'dorm') {
+    sortVal = 'dorm_pending';
+    sortSel.value = 'dorm_pending';
+  }
+
   function isSingleStationMode() {
     return autoSingleStation || Boolean(lockedStationKey);
   }
@@ -216,6 +223,23 @@ export async function checkin(m) {
     const nk = normalizeStationKey(nextKey);
     lockedStationKey = effectiveStations.some(d => d.key === nk) ? nk : '';
     safeSet(STATION_LOCK_KEY, lockedStationKey);
+    if (lockedStationKey === 'dorm') {
+      if (sortVal === 'checkin') {
+        sortVal = 'dorm_pending';
+        sortSel.value = 'dorm_pending';
+      }
+      if (!['all', 'dorm_pending', 'dorm_done', 'dorm_walkin'].includes(queueKey)) {
+        queueKey = 'all';
+      }
+    } else {
+      if (sortVal === 'dorm_pending') {
+        sortVal = 'checkin';
+        sortSel.value = 'checkin';
+      }
+      if (queueKey.startsWith('dorm_')) {
+        queueKey = 'all';
+      }
+    }
     setHashParams({
       station: lockedStationKey,
       queue: queueKey === 'all' ? '' : queueKey,
@@ -223,10 +247,11 @@ export async function checkin(m) {
       sort: sortVal === 'checkin' ? '' : sortVal,
     });
     renderStationBar();
+    renderQuickPills(lastQuickCounts);
     if (activeWizard && activeWizard.onStationModeChanged) {
       activeWizard.onStationModeChanged();
     }
-    loadList(false, true);
+    loadList(true, true);
   }
 
   function renderStationBar() {
@@ -1803,6 +1828,7 @@ export async function checkin(m) {
               const freeBeds = getFreeBeds(d);
               const dRt = getDormRt(d) || `${d.beds}人间`;
               const matched = isDormRtMatch(d);
+              const sexTxt = d.sex === '男' ? '男生' : (d.sex === '女' ? '女生' : '');
               for (const b of freeBeds.slice(0, 8)) {
                 chips.push(el('button', {
                   type: 'button',
@@ -1815,6 +1841,7 @@ export async function checkin(m) {
                 },
                   el('strong', {}, `${d.building} ${d.room} · ${b.bed_name}`),
                   el('div', { class: 'row gap-1', style: 'flex-wrap:wrap;align-items:center' },
+                    sexTxt ? el('span', { class: d.sex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f' }, sexTxt) : null,
                     el('span', { class: 'muted-sm' }, isClassTier ? '本班优先' : '跨班混住'),
                     el('span', {
                       class: ['room-type-pill', stuRt ? (matched ? 'is-match' : 'is-mismatch') : ''].filter(Boolean).join(' '),
@@ -1841,13 +1868,16 @@ export async function checkin(m) {
               )
             ) : null,
             el('div', { class: 'row gap-2', style: 'flex-wrap:wrap;align-items:center' },
-              stuCampus ? el('span', { class: 'muted-sm' }, `仅显示「${stuCampus}」同性别可分配床位（优先同户型、本班专属宿舍）`) : null,
+              stuCampus ? el('span', { class: 'muted-sm' }, `仅显示「${stuCampus}」${stu.sex ? `${stu.sex}生` : '同性别'}可分配床位（优先同户型、本班专属宿舍）`) : null,
               stuRt ? el('span', { class: 'room-type-pill is-match' }, `学员意向房型：${stuRt}`) : el('span', { class: 'room-type-pill' }, '学员未指定意向房型')
             ),
             detail.dorm
               ? el('div', { class: 'row-between', style: 'padding:12px 14px;background:var(--tone-ok-bg);border:1px solid var(--tone-ok-bd);border-radius:var(--radius)' },
                   el('div', {},
-                    el('strong', { style: 'font-size:1.1rem' }, `已入住：${dormFullLabel(detail.dorm)}${detail.dorm.room_type ? `（${detail.dorm.room_type}）` : ''}`),
+                    el('div', { class: 'row gap-1', style: 'align-items:center;flex-wrap:wrap' },
+                      el('strong', { style: 'font-size:1.1rem' }, `已入住：${dormFullLabel(detail.dorm)}${detail.dorm.room_type ? `（${detail.dorm.room_type}）` : ''}`),
+                      detail.dorm.sex ? el('span', { class: detail.dorm.sex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f' }, `${detail.dorm.sex}生房`) : null
+                    ),
                     el('div', { class: 'muted num' }, `分配时间 ${fmtDT(detail.dorm.at)} · 经办 ${opText(detail.dorm)}`)
                   ),
                   btn('退床重分', {
@@ -2411,13 +2441,24 @@ export async function checkin(m) {
   }
 
   function renderQuickPills(counts = {}) {
+    lastQuickCounts = counts || lastQuickCounts || {};
+    const activeSt = getActiveStationDef();
+    if (activeSt && activeSt.key === 'dorm') {
+      qpHost.replaceChildren(quickPillsBar([
+        { key: 'all', label: '全部（已分配靠后）', count: lastQuickCounts.all },
+        { key: 'dorm_pending', label: '待分配宿舍', tone: 'warn', count: lastQuickCounts.dormPendingAll },
+        { key: 'dorm_done', label: '已分配宿舍', tone: 'ok', count: lastQuickCounts.dormAssignedAll },
+        { key: 'dorm_walkin', label: '走读免宿', count: lastQuickCounts.walkinAll },
+      ], queueKey, (k) => { queueKey = k; loadList(true); }));
+      return;
+    }
     qpHost.replaceChildren(quickPillsBar([
-      { key: 'all', label: '全部', count: counts.all },
-      { key: 'imported', label: '待报到', count: counts.imported },
-      { key: 'unpaid', label: '报到中·待缴费', tone: 'warn', count: counts.unpaid },
-      { key: 'ready', label: '已缴齐·待分宿', tone: 'ok', count: counts.ready },
-      { key: 'today', label: '今日新报到', count: counts.today },
-      { key: 'enrolled', label: '在训已完成', count: counts.enrolled },
+      { key: 'all', label: '全部', count: lastQuickCounts.all },
+      { key: 'imported', label: '待报到', count: lastQuickCounts.imported },
+      { key: 'unpaid', label: '报到中·待缴费', tone: 'warn', count: lastQuickCounts.unpaid },
+      { key: 'ready', label: '已缴齐·待分宿', tone: 'ok', count: lastQuickCounts.ready },
+      { key: 'today', label: '今日新报到', count: lastQuickCounts.today },
+      { key: 'enrolled', label: '在训已完成', count: lastQuickCounts.enrolled },
     ], queueKey, (k) => { queueKey = k; loadList(true); }));
   }
 
@@ -2446,6 +2487,9 @@ export async function checkin(m) {
         ready: q.readyForDorm ?? 0,
         today: q.todayCheckins ?? 0,
         enrolled: cnt('在训'),
+        dormPendingAll: q.dormPendingAll ?? 0,
+        dormAssignedAll: q.dormAssignedAll ?? 0,
+        walkinAll: q.walkinAll ?? 0,
       });
     } catch { renderQuickPills(); }
   }
@@ -2474,7 +2518,9 @@ export async function checkin(m) {
     });
     if (!silent) listWrap.replaceChildren(skeletonRows(4));
     try {
-      const qs = new URLSearchParams({ sort: sortVal, limit: String(PAGE_SIZE), offset: String(offset) });
+      const activeSt = getActiveStationDef();
+      const effectiveSort = (activeSt && activeSt.key === 'dorm' && sortVal === 'checkin') ? 'dorm_pending' : sortVal;
+      const qs = new URLSearchParams({ sort: effectiveSort, limit: String(PAGE_SIZE), offset: String(offset) });
       if (kw) qs.set('q', kw);
       if (sexSel.value) qs.set('sex', sexSel.value);
       if (clsSel.value) qs.set('class_name', clsSel.value);
@@ -2483,6 +2529,9 @@ export async function checkin(m) {
       else if (queueKey === 'ready') { qs.set('status', '报到中'); qs.set('fee', 'ok'); qs.set('dorm', 'no'); }
       else if (queueKey === 'today') qs.set('today', '1');
       else if (queueKey === 'enrolled') qs.set('status', '在训');
+      else if (queueKey === 'dorm_pending') { qs.set('dorm', 'no'); qs.set('lodging', 'not_walkin'); }
+      else if (queueKey === 'dorm_done') { qs.set('dorm', 'yes'); }
+      else if (queueKey === 'dorm_walkin') { qs.set('lodging', '走读'); }
 
       const j = await api('/api/students?' + qs.toString(), undefined, 'GET', { silent });
       if (my !== listSeq) return;
@@ -2500,7 +2549,27 @@ export async function checkin(m) {
         return;
       }
 
-      const activeSt = getActiveStationDef();
+      const resolveRowAction = (s, fl) => {
+        const pending = ['已导入', '报到中'].includes(s.status);
+        if (activeSt && activeSt.key === 'dorm') {
+          if (fl.isWalkin) return { label: '走读免宿', variant: 'ghost', iconName: '', done: true, title: '走读生无需分配宿舍' };
+          if (s.dorm_label) return { label: '已分配', variant: 'outline', iconName: 'check', done: true, title: '已分配宿舍，点击可查看或退床重分' };
+          return { label: '分配宿舍', variant: 'primary', iconName: '', done: false, title: '' };
+        }
+        if (activeSt && activeSt.key === 'register') {
+          if (s.status !== '已导入' && s.checkin_at) return { label: '已报到', variant: 'outline', iconName: 'check', done: true, title: '已办理报到，点击可修改或补采信息' };
+          return { label: '办理报到', variant: 'primary', iconName: '', done: false, title: '' };
+        }
+        if (activeSt && activeSt.key === 'card') {
+          if (s.water_card_no) return { label: '已办卡', variant: 'outline', iconName: 'check', done: true, title: `已办理校园卡 ${s.water_card_no}，点击可换卡/退卡` };
+          return { label: '校园卡办理', variant: 'primary', iconName: '', done: false, title: '' };
+        }
+        const label = activeSt
+          ? activeSt.actionLabel
+          : (pending ? (s.status === '已导入' ? '办理报到' : '继续接待') : '接待/档案');
+        return { label, variant: (activeSt || pending) ? 'primary' : 'outline', iconName: '', done: false, title: '' };
+      };
+
       const tbl = el('table', { class: 'tbl' },
         el('thead', {}, el('tr', {},
           el('th', {}, '报到号'), el('th', {}, '姓名'), el('th', {}, '性别'), el('th', {}, '班级'), el('th', {}, '手机号'),
@@ -2511,9 +2580,7 @@ export async function checkin(m) {
           const pending = ['已导入', '报到中'].includes(s.status);
           const fl = resolveFeeFlags(s);
           const openForRow = () => openWizard(s.id, defaultStartStepFor(s));
-          const actLabel = activeSt
-            ? activeSt.actionLabel
-            : (pending ? (s.status === '已导入' ? '办理报到' : '继续接待') : '接待/档案');
+          const act = resolveRowAction(s, fl);
           const lodgCell = fl.isWalkin
             ? el('span', { class: 'badge-walkin' }, '走读')
             : (s.lodging || s.room_type
@@ -2526,7 +2593,15 @@ export async function checkin(m) {
                 : (!fl.isWalkin && !fl.lodging_paid
                     ? el('span', { class: 'badge-arrears-lodging' }, '欠住宿费')
                     : pill(`${s.req_paid || 0}/4`, s.req_paid ? 'warn' : 'neutral')));
-          return el('tr', {},
+          const dormCell = fl.isWalkin
+            ? el('span', { class: 'muted' }, '走读免宿')
+            : (s.dorm_label
+                ? el('div', { class: 'row gap-1', style: 'align-items:center;flex-wrap:nowrap' },
+                    el('span', {}, `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}`),
+                    pill('已分配', 'ok')
+                  )
+                : el('span', { class: 'muted' }, '未分配'));
+          return el('tr', { class: act.done ? 'is-done-row' : '' },
             el('td', { class: 'num nowrap' }, s.report_no ? el('strong', {}, s.report_no) : el('span', { class: 'muted' }, '—')),
             el('td', {}, el('button', {
               type: 'button', class: 'link-btn',
@@ -2538,7 +2613,7 @@ export async function checkin(m) {
             el('td', { class: 'nowrap' }, lodgCell),
             el('td', { class: 'nowrap' }, pill(s.status, statusTone(s.status))),
             el('td', { class: 'nowrap' }, feeCell),
-            el('td', { class: 'muted nowrap' }, fl.isWalkin ? '走读免宿' : (s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分配')),
+            el('td', { class: 'nowrap' }, dormCell),
             el('td', { class: 'num muted nowrap' }, s.checkin_at
               ? fmtDT(s.checkin_at)
               : el('div', { class: 'row gap-1', style: 'align-items:center;flex-wrap:wrap' },
@@ -2548,9 +2623,11 @@ export async function checkin(m) {
                 )),
             el('td', { class: 'muted nowrap' }, checkinOp(s)),
             el('td', { class: 'nowrap' }, el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
-              btn(actLabel, {
+              btn(act.label, {
                 size: 'sm',
-                variant: (activeSt || pending) ? 'primary' : 'outline',
+                variant: act.variant,
+                iconName: act.iconName || undefined,
+                title: act.title || undefined,
                 onClick: openForRow,
               }),
               s.status === '已导入' && canRecordFollowup() ? btn('联系', {
@@ -2566,6 +2643,7 @@ export async function checkin(m) {
       );
       const cards = el('div', { class: 'dt-mobile' }, ...rows.map(s => {
         const fl = resolveFeeFlags(s);
+        const act = resolveRowAction(s, fl);
         return el('article', { class: 'm-card' },
           el('div', { class: 'm-card-head' },
             el('span', {}, s.name, s.report_no ? el('span', { class: 'num muted', style: 'margin-left:6px;font-weight:600' }, s.report_no) : null, el('span', { class: 'muted', style: 'margin-left:6px;font-weight:400' }, `${s.sex} · ${s.class_name || '未分班'}`)),
@@ -2573,10 +2651,10 @@ export async function checkin(m) {
           ),
           el('div', { class: 'm-card-grid' },
             el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '手机'), el('span', { class: 'num' }, s.phone || '未填')),
-            el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '住宿 / 宿舍'), el('span', {}, fl.isWalkin ? '走读（免住宿）' : `${s.room_type || '住宿'} · ${s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}` : '未分'}`))
+            el('div', { class: 'm-card-kv' }, el('span', { class: 'm-card-k' }, '住宿 / 宿舍'), el('span', {}, fl.isWalkin ? '走读（免住宿）' : `${s.room_type || '住宿'} · ${s.dorm_label ? `${s.dorm_label}${bedText(s) ? ` · ${bedText(s)}` : ''}（已分配）` : '未分'}`))
           ),
           el('div', { class: 'row' },
-            btn(activeSt ? activeSt.actionLabel : '一站式接待', { size: 'sm', onClick: () => openWizard(s.id, defaultStartStepFor(s)) }),
+            btn(act.label, { size: 'sm', variant: act.variant, iconName: act.iconName || undefined, onClick: () => openWizard(s.id, defaultStartStepFor(s)) }),
             btn('360° 档案', { size: 'sm', variant: 'outline', onClick: () => state.openStudentDrawer && state.openStudentDrawer(s.id, { listIds: currentIds }) })
           )
         );

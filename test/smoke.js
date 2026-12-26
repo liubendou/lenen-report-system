@@ -34,10 +34,13 @@ function ok(name, cond, extra) { if (cond) { passed++; console.log('  [ok]', nam
   const f1 = users.find(u => u.username === 'front1');
   r = await call('POST', '/api/users/set', { id: f1.id, action: 'activate', position_id: pos.id });
   ok('激活员工', r.status === 200);
-  // 3. 导入学生（含 1 错误行）
-  const csv = '姓名,身份证号,手机号,班级\n张伟,130503196704015618,13800000001,临床一班\n李娜,130503199203044529,13800000002,临床一班\n王强,110101199003077774,13800000003,临床二班\n赵敏,130503199505061121,13800000004,临床一班\n错误行,12345,13800000005,临床一班\n';
+  // 3. 导入学生（含 1 错误行先整批拦截 0 入库，修正后再完整导入）
+  const badCsv = '姓名,身份证号,手机号,班级\n张伟,130503196704015618,13800000001,临床一班\n李娜,130503199203044529,13800000002,临床一班\n王强,110101199003077774,13800000003,临床二班\n赵敏,130503199505061121,13800000004,临床一班\n错误行,12345,13800000005,临床一班\n';
+  r = await call('POST', '/api/students/import', { filename: 's_bad.csv', b64: Buffer.from(badCsv).toString('base64') });
+  ok('含错误行导入整批拦截(0入库)', r.status === 200 && r.j.blocked === true && r.j.ok === 0 && r.j.errors.length === 1, JSON.stringify(r.j));
+  const csv = '姓名,身份证号,手机号,班级\n张伟,130503196704015618,13800000001,临床一班\n李娜,130503199203044529,13800000002,临床一班\n王强,110101199003077774,13800000003,临床二班\n赵敏,130503199505061121,13800000004,临床一班\n';
   r = await call('POST', '/api/students/import', { filename: 's.csv', b64: Buffer.from(csv).toString('base64') });
-  ok('导入学生', r.status === 200 && r.j.ok === 4 && r.j.errors.length === 1, JSON.stringify(r.j));
+  ok('导入学生(无错全量入库)', r.status === 200 && !r.j.blocked && r.j.ok === 4 && r.j.errors.length === 0, JSON.stringify(r.j));
   // 性别从身份证推导
   const stus = (await call('GET', '/api/students?q=临床一班')).j.students;
   const zhang = stus.find(s => s.name === '张伟'), li = stus.find(s => s.name === '李娜'), zhao = stus.find(s => s.name === '赵敏');

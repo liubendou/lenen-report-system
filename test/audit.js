@@ -92,30 +92,30 @@ async function login(username, password) {
   /* ============ S0 静态资源与未登录 ============ */
   console.log('---- S0 静态/未登录 ----');
   const idx = await call(null, 'GET', '/');
-  ok(idx.status === 200 && /js\/main\.js\?v=61/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=61 与 basecoat-nova');
+  ok(idx.status === 200 && /js\/main\.js\?v=62/.test(idx.buf.toString()) && /basecoat-nova\.min\.css/.test(idx.buf.toString()), '首页含 js/main.js?v=62 与 basecoat-nova');
   ok((idx.headers.get('cache-control') || '') === 'no-cache', '首页 no-cache');
-  const appjs = await GET(null, '/js/main.js?v=61');
+  const appjs = await GET(null, '/js/main.js?v=62');
   ok(appjs.status === 200 && /immutable/.test(appjs.headers.get('cache-control') || ''), 'main.js 带版本=immutable 长缓存');
-  const css = await GET(null, '/style.css?v=61');
-  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=61 200 immutable');
+  const css = await GET(null, '/style.css?v=62');
+  ok(css.status === 200 && /immutable/.test(css.headers.get('cache-control') || ''), 'style.css?v=62 200 immutable');
   const css2 = await GET(null, '/style.css');
   ok(/max-age=3600/.test(css2.headers.get('cache-control') || ''), '无版本 css=1h 缓存');
-  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=61');
+  const bc = await GET(null, '/vendor/basecoat-nova.min.css?v=62');
   ok(bc.status === 200 && /immutable/.test(bc.headers.get('cache-control') || ''), 'vendor/basecoat-nova 带版本 200 immutable');
-  const anime = await GET(null, '/vendor/anime.esm.min.js?v=61');
+  const anime = await GET(null, '/vendor/anime.esm.min.js?v=62');
   ok(anime.status === 200, 'vendor/anime.esm.min.js 200');
-  const icons = await GET(null, '/js/icons.js?v=61');
+  const icons = await GET(null, '/js/icons.js?v=62');
   ok(icons.status === 200, 'js/icons.js 200');
   const spa = await GET(null, '/some/unknown/page');
   ok(spa.status === 200 && /text\/html/.test(spa.headers.get('content-type') || ''), 'SPA 回退：未知路径返回首页');
-  const gz = await call(null, 'GET', '/js/main.js?v=61', undefined, { 'accept-encoding': 'gzip' });
+  const gz = await call(null, 'GET', '/js/main.js?v=62', undefined, { 'accept-encoding': 'gzip' });
   ok(gz.headers.get('content-encoding') === 'gzip', '静态 gzip 生效');
   const me0 = await GET(null, '/api/me');
-  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '5.7.1', '/api/me 未登录 user=null version=5.7.1');
+  ok(me0.status === 200 && me0.j.user === null && me0.j.version === '5.7.2', '/api/me 未登录 user=null version=5.7.2');
   ok((me0.headers.get('x-content-type-options') || '') === 'nosniff' && (me0.headers.get('x-frame-options') || '') === 'DENY', '安全头 nosniff 与默认 X-Frame-Options: DENY 在位');
   ok(/default-src/.test(idx.headers.get('content-security-policy') || '') && /frame-ancestors 'none'/.test(idx.headers.get('content-security-policy') || ''), '入口页 CSP 在位且默认防点击劫持');
   const h0 = await GET(null, '/api/health');
-  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '5.7.1', '健康检查 /api/health 免登录');
+  ok(h0.status === 200 && h0.j.ok === true && h0.j.version === '5.7.2', '健康检查 /api/health 免登录');
   const meStore = await GET(null, '/api/students');
   ok(/no-store/.test(meStore.headers.get('cache-control') || ''), 'API 响应 no-store');
   const anon401 = await GET(null, '/api/students');
@@ -268,10 +268,12 @@ async function login(username, password) {
     ['坏号', '110101199003070000', '', '临床一班'],
     ['', ID.赵敏, '', '临床一班'],
   ];
-  const imp1 = await POST(A2, '/api/students/import', { filename: 's.xlsx', b64: makeXlsx(rows).toString('base64') });
-  ok(imp1.j.ok === 6 && imp1.j.total === 9 && imp1.j.errors.length === 3, `导入 6 成功 3 错误行（重复/校验码/缺姓名）`);
+  const impBad = await POST(A2, '/api/students/import', { filename: 's_bad.xlsx', b64: makeXlsx(rows).toString('base64') });
+  ok(impBad.j.blocked === true && impBad.j.ok === 0 && impBad.j.total === 9 && impBad.j.errors.length === 3, `含 3 错误行（重复/校验码/缺姓名）整批拦截 0 入库`);
+  const imp1 = await POST(A2, '/api/students/import', { filename: 's.xlsx', b64: makeXlsx(rows.slice(0, 7)).toString('base64') });
+  ok(!imp1.j.blocked && imp1.j.ok === 6 && imp1.j.total === 6 && imp1.j.errors.length === 0, `修正后 6 行全部导入成功`);
   const imp2 = await POST(A2, '/api/students/import', { filename: 's.xlsx', b64: makeXlsx(rows).toString('base64') });
-  ok(imp2.j.ok === 0 && imp2.j.errors.length === 9, '重复导入全部跳过（6 已有+校验码+缺姓名+文件内重复）');
+  ok(imp2.j.blocked === true && imp2.j.ok === 0 && imp2.j.errors.length === 9, '重复导入全部拦截（6 已有+校验码+缺姓名+文件内重复）');
   const csvImp = await POST(A2, '/api/students/import', { filename: 's.csv', b64: Buffer.from(toCsv([['姓名', '身份证号', '班级'], ['测试生', genId('11010120000101574'), '临床二班']])).toString('base64') });
   ok(csvImp.j.ok === 1, 'CSV 也能导入');
   const sList = await GET(A2, '/api/students');

@@ -201,8 +201,8 @@ function walkJsFiles(dir, out = []) {
   const proc = startServer(PORT, dataDir);
   try {
     if (!(await waitUp(BASE))) throw new Error('v5.2.0 主测试服务启动超时: ' + proc.getStderr());
-    ok('服务启动日志确认版本 5.7.1 与 178 条路由',
-      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.1'),
+    ok('服务启动日志确认版本 5.7.2 与 178 条路由',
+      proc.getStdout().includes('路由 178 条') && proc.getStdout().includes('5.7.2'),
       proc.getStdout().trim());
 
     const adm = jar();
@@ -511,10 +511,10 @@ function walkJsFiles(dir, out = []) {
     // v5.5.0: 身份证读卡器 CSP connect-src + idcard_reader.js 同源反代/PNA 零红错 + 单文件 EXE 安装包受保护下载
     const idxHtml = await fetch(BASE + '/');
     const cspHdr = idxHtml.headers.get('content-security-policy') || '';
-    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=61');
+    const readerJs = await fetch(BASE + '/js/idcard_reader.js?v=62');
     const readerJsText = await readerJs.text();
-    ok('v5.7.1 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=61 含同源反代与 PNA 零红错防线',
-      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=61') &&
+    ok('v5.7.2 入口 CSP 放行本地读卡助手 127.0.0.1:19196 且 idcard_reader.js?v=62 含同源反代与 PNA 零红错防线',
+      cspHdr.includes('http://127.0.0.1:19196') && readerJs.status === 200 && readerJsText.includes('?v=62') &&
       readerJsText.includes('IS_PROXY_ORIGIN') && readerJsText.includes('PNA_BLOCKED'),
       JSON.stringify({ cspHdr, st: readerJs.status }));
 
@@ -947,7 +947,81 @@ function walkJsFiles(dir, out = []) {
       dashSrc571.includes("att_tab: 'report'"),
       'static-guard-571');
 
-    console.log(`\nv5.7.1 专项回归完成：${pass} 通过 / ${fail} 失败`);
+    // (9) v5.7.2 原子导入拦截 + 未交学费禁分校区 + 分宿沉底排序/已分配状态 + 树形/排座防挤 CSS + 床位卡男女标签
+    const impAtomBad = await adm.call('POST', '/api/students/import', {
+      filename: 'atom_bad.csv',
+      b64: Buffer.from([
+        '姓名,性别,本人电话,学费,班级（生源学校）,招生主管',
+        '原子正常生,女,13977770001,已交清,护理1班,李主管',
+        '原子坏号生,女,12345,已交清,护理1班,李主管',
+      ].join('\n'), 'utf8').toString('base64'),
+    });
+    const atomCheckAfterBad = (await adm.call('GET', '/api/students?q=' + encodeURIComponent('原子正常生'))).j.students || [];
+    ok('v5.7.2 有错误行导入整批原子拦截：blocked=true, ok=0，连正常行也绝不入库',
+      impAtomBad.status === 200 && impAtomBad.j.blocked === true && impAtomBad.j.ok === 0 &&
+      impAtomBad.j.errors.length === 1 && atomCheckAfterBad.length === 0,
+      JSON.stringify({ imp: impAtomBad.j, dbHits: atomCheckAfterBad.length }));
+
+    const impTuitionSplit = await adm.call('POST', '/api/students/import', {
+      filename: 'tuition_gate.csv',
+      b64: Buffer.from([
+        '姓名,性别,本人电话,学费,班级（生源学校）,招生主管',
+        '已缴可分生,女,13977770011,已交清,护理1班,李主管',
+        '欠学费禁分生,女,13977770012,未交清,护理1班,李主管',
+      ].join('\n'), 'utf8').toString('base64'),
+    });
+    const stuPaidOk = ((await adm.call('GET', '/api/students?q=' + encodeURIComponent('已缴可分生'))).j.students || [])[0];
+    const stuUnpaidNo = ((await adm.call('GET', '/api/students?q=' + encodeURIComponent('欠学费禁分生'))).j.students || [])[0];
+    const baUnpaidBlk = await adm.call('POST', '/api/students/batch-assign', { ids: [stuUnpaidNo.id], campus: '北一校区' });
+    const editUnpaidBlk = await adm.call('POST', '/api/student/edit', { id: stuUnpaidNo.id, campus: '北一校区' });
+    const baMixedSkip = await adm.call('POST', '/api/students/batch-assign', { ids: [stuPaidOk.id, stuUnpaidNo.id], campus: '北一校区', skip_blocked: true });
+    const detPaidAfter = (await adm.call('POST', '/api/student/detail', { id: stuPaidOk.id })).j.student;
+    const detUnpaidAfter = (await adm.call('POST', '/api/student/detail', { id: stuUnpaidNo.id })).j.student;
+    // 欠学费学生缴费后即可分校区
+    await adm.call('POST', '/api/fees/set', { student_id: stuUnpaidNo.id, item: '学费', amount: 1200, paid: true, method: '微信' });
+    const baAfterPay = await adm.call('POST', '/api/students/batch-assign', { ids: [stuUnpaidNo.id], campus: '北一校区' });
+    ok('v5.7.2 未交学费禁分校区（batch-assign & edit 拦 400 TUITION_UNPAID，skip_blocked 仅放行已缴清，交清后 200）',
+      impTuitionSplit.status === 200 && !impTuitionSplit.j.blocked &&
+      baUnpaidBlk.status === 400 && baUnpaidBlk.j.code === 'TUITION_UNPAID' &&
+      editUnpaidBlk.status === 400 && editUnpaidBlk.j.code === 'TUITION_UNPAID' &&
+      baMixedSkip.status === 200 && baMixedSkip.j.updated === 1 && (baMixedSkip.j.skipped || []).length === 1 &&
+      detPaidAfter.campus === '北一校区' && (detUnpaidAfter.campus || '') === '' &&
+      baAfterPay.status === 200 && baAfterPay.j.updated === 1,
+      JSON.stringify({ baBlk: baUnpaidBlk.j, editBlk: editUnpaidBlk.j, mixed: baMixedSkip.j, baAfterPay: baAfterPay.j }));
+
+    // dorm_pending 排序：给已缴可分生分到 106 女生房，验证未分宿排在已分配前面、lookup 带 dorm.sex、dash 带分宿计数
+    if (rm106Female && stuPaidOk) {
+      await adm.call('POST', '/api/dorm/assign', { student_id: stuPaidOk.id, dorm_id: rm106Female.id, override_fee: true, override_reason: '测已分配沉底与sex字段' });
+    }
+    const dormSortRes = await adm.call('GET', '/api/students?sort=dorm_pending&limit=200');
+    const dormSortRows = (dormSortRes.j && dormSortRes.j.students) || [];
+    const idxUnassigned = dormSortRows.findIndex(x => x.id === stuUnpaidNo.id);
+    const idxAssigned = dormSortRows.findIndex(x => x.id === stuPaidOk.id);
+    const lkAssigned = await adm.call('POST', '/api/checkin/lookup', { student_id: stuPaidOk.id });
+    const dash572 = (await adm.call('GET', '/api/dash')).j;
+    const onlyPendingDorm = (await adm.call('GET', '/api/students?dorm=no&lodging=not_walkin&limit=200')).j.students || [];
+    ok('v5.7.2 分宿沉底排序(dorm_pending)未分配在前已分配靠后、lookup 返回 dorm.sex、dash 返回分宿队列计数',
+      idxUnassigned >= 0 && idxAssigned >= 0 && idxUnassigned < idxAssigned &&
+      lkAssigned.status === 200 && lkAssigned.j.dorm && lkAssigned.j.dorm.sex === '女' &&
+      dash572 && dash572.queues && typeof dash572.queues.dormPendingAll === 'number' && dash572.queues.dormAssignedAll >= 1 &&
+      onlyPendingDorm.every(x => !x.dorm_label && x.lodging !== '走读'),
+      JSON.stringify({ idxUnassigned, idxAssigned, dormSex: lkAssigned.j && lkAssigned.j.dorm && lkAssigned.j.dorm.sex, q: dash572 && dash572.queues }));
+
+    // 静态样式与前端防回归护栏
+    const cssSrc572 = fs.readFileSync(path.join(ROOT, 'public', 'style.css'), 'utf8');
+    const importSrc572 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'scores_import.js'), 'utf8');
+    const stuSrc572 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'students.js'), 'utf8');
+    const ckSrc572 = fs.readFileSync(path.join(ROOT, 'public', 'js', 'pages', 'checkin.js'), 'utf8');
+    ok('v5.7.2 CSS/前端防回归：assign-tree-lv1 flex-shrink:0 防压扁、assign-node-title flex:0 1 auto 紧凑人数、导入错误面板不跳 Step3、分宿已分配态与男女徽章',
+      /\.assign-tree-lv1\s*\{[^}]*flex-shrink:\s*0/.test(cssSrc572) &&
+      /\.assign-node-title\s*\{[^}]*flex:\s*0 1 auto/.test(cssSrc572) &&
+      cssSrc572.includes('.import-err-list') &&
+      importSrc572.includes('renderImportErrorPanel') && importSrc572.includes('导入已中止') &&
+      stuSrc572.includes('isCampusAssignBlocked') && stuSrc572.includes('欠学费·禁分') &&
+      ckSrc572.includes('dorm_pending') && ckSrc572.includes("label: '已分配'") && ckSrc572.includes("floor-sex-badge"),
+      'static-guard-572');
+
+    console.log(`\nv5.7.2 专项回归完成：${pass} 通过 / ${fail} 失败`);
   } finally {
     await stopServer(proc.srv);
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch {}

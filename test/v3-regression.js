@@ -117,11 +117,11 @@ function openSse(cookie) {
     await adm.call('POST', '/api/login', { username: 'admin', password: 'change-me-on-first-login' });
     await adm.call('POST', '/api/my/password', { old: 'change-me-on-first-login', new: 'AdminV3Pass!' });
 
-    // 1. 静态资源自动注入 ?v=61
+    // 1. 静态资源自动注入 ?v=62
     const html = await anon.call('GET', '/');
-    ok('首页 HTML 自动注入 ?v=61 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=61') && !html.text.includes('__V__'));
+    ok('首页 HTML 自动注入 ?v=62 且无 __V__ 残留', html.status === 200 && html.text.includes('main.js?v=62') && !html.text.includes('__V__'));
     const mainJs = await anon.call('GET', '/js/main.js');
-    ok('/js/main.js 相对 ESM import 自动注入 ?v=61', mainJs.status === 200 && mainJs.text.includes("api.js?v=61"));
+    ok('/js/main.js 相对 ESM import 自动注入 ?v=62', mainJs.status === 200 && mainJs.text.includes("api.js?v=62"));
 
     // 2. SSE 未登录拦截 + 正常连接 + 广播无 PII
     const sse401 = await anon.call('GET', '/api/events');
@@ -288,22 +288,21 @@ function openSse(cookie) {
     const colMap = { name: 0, idcard: 1, phone: 2, class_name: 3 };
     const dryImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, dup_mode: 'update', dry_run: true });
     ok('学生导入 dry_run 不写入新学生', dryImp.status === 200 && (await adm.call('GET', '/api/students?q=' + encodeURIComponent('新同学'))).j.students.length === 0);
-    // 先验证在宿学生导入更换校区会被拦截（防跨校区孤儿在宿数据）
+    // 先验证在宿学生导入更换校区会被拦截（整批回滚，防跨校区孤儿在宿数据）
     const blkImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, default_campus: '石家庄总校', dup_mode: 'update' });
     const detABlk = (await adm.call('POST', '/api/student/detail', { id: sA })).j.student;
-    ok('v3.4 在宿学生导入更换校区被记入 errors 且不篡改原校区',
-      blkImp.status === 200 && Array.isArray(blkImp.j.errors) && blkImp.j.errors.some(e => /未退床|退床后再更换/.test(String(e.msg || e.reason || e))) && (detABlk.campus || '') === '',
+    ok('v3.4 在宿学生导入更换校区被记入 errors 且整批拦截不篡改原校区',
+      blkImp.status === 200 && blkImp.j.blocked === true && blkImp.j.ok === 0 && Array.isArray(blkImp.j.errors) && blkImp.j.errors.some(e => /未退床|退床后再更换/.test(String(e.msg || e.reason || e))) && (detABlk.campus || '') === '',
       JSON.stringify({ errors: blkImp.j.errors, campus: detABlk.campus }));
-    // 清理上一轮已导入的「新同学」，再给 sA 退床后重新完整测试导入更新与批量分校区
-    for (const nid of (blkImp.j.importedIds || [])) {
-      await adm.call('POST', '/api/student/delete', { id: nid });
-    }
     await adm.call('POST', '/api/dorm/unassign', { student_id: sA, note: '导入转校前退床' });
     const realImp = await adm.call('POST', '/api/students/import', { filename: 'u.csv', b64: impB64, map: colMap, default_campus: '石家庄总校', dup_mode: 'update' });
     const detA3 = (await adm.call('POST', '/api/student/detail', { id: sA })).j.student;
     ok('学生导入列映射+默认校区+update 返回 importedIds 并更新校区', realImp.status === 200 && realImp.j.updated === 1 && detA3.phone === '13900000099' && detA3.campus === '石家庄总校' && Array.isArray(realImp.j.importedIds) && realImp.j.importedIds.length === 2, JSON.stringify({ realImp: realImp.j, campus: detA3.campus }));
 
-    // 10b. 批量分校区/分班级 + 校区筛选 + 范围校验
+    // 10b. 批量分校区/分班级 + 校区筛选 + 范围校验（先缴清学费再分校区）
+    for (const sid of realImp.j.importedIds) {
+      await adm.call('POST', '/api/fees/set', { student_id: sid, item: '学费', amount: 1000, paid: true, method: '微信' });
+    }
     const ba = await adm.call('POST', '/api/students/batch-assign', { ids: realImp.j.importedIds, campus: '保定校区', class_name: '临床一班' });
     ok('批量分校区/分班级成功', ba.status === 200 && ba.j.updated === 2);
     await adm.call('POST', '/api/dorms/save', { campus: '保定校区', building: '保定1号楼', floor: 1, room: '101', sex: '男', beds: 4 });
@@ -317,7 +316,8 @@ function openSse(cookie) {
     const qNoCp = await adm.call('GET', '/api/students?campus=__none__');
     ok('GET /api/students 支持 ?campus=__none__ 筛选未分校区', qNoCp.status === 200 && qNoCp.j.students.every(x => !x.campus));
 
-    // 11. 物资/教材批量目录维护与批量登记（先将 sB 也迁至保定校区，与 sA 一致）
+    // 11. 物资/教材批量目录维护与批量登记（先缴清学费再迁至保定校区，与 sA 一致）
+    await adm.call('POST', '/api/fees/set', { student_id: sB, item: '学费', amount: 1000, paid: true, method: '微信' });
     await adm.call('POST', '/api/students/batch-assign', { ids: [sB], campus: '保定校区', class_name: '临床一班' });
     const supBatch = await adm.call('POST', '/api/supplies/catalog', { names: ['被褥', '水杯', '被褥'], campus: '保定校区' });
     ok('物资目录批量添加去重成功 (added=2)', supBatch.status === 200 && supBatch.j.added === 2, JSON.stringify(supBatch.j));
@@ -442,8 +442,8 @@ function openSse(cookie) {
     for (const mod of ['/js/fee_presets.js', '/js/catalog_dialog.js', '/js/pages/checkin_cam.js', '/js/pages/dorm_builder.js', '/js/gear_dialogs.js', '/js/pages/campuses_classes.js', '/js/pages/classrooms.js', '/js/pages/inventory_office_water.js', '/js/photo_uploader.js', '/js/pages/post_ops.js', '/js/pages/noshow.js']) {
       const mr = await anon.call('GET', mod);
       const relImports = [...mr.text.matchAll(/from\s+['"](\.\.?\/[^'"]+\.(?:js|mjs)(?:\?[^'"]*)?)['"]/g)].map(m => m[1]);
-      const allV52 = relImports.length > 0 && relImports.every(p => p.includes('?v=61'));
-      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=61`, mr.status === 200 && !mr.text.includes('__V__') && allV52, JSON.stringify(relImports));
+      const allV52 = relImports.length > 0 && relImports.every(p => p.includes('?v=62'));
+      ok(`新模块 ${mod} 200 且相对 ESM import 全带 ?v=62`, mr.status === 200 && !mr.text.includes('__V__') && allV52, JSON.stringify(relImports));
     }
 
     // 17.6 v3.3.0 回归：校区/班级实体 CRUD + 出入库库存闭环 + 误操作修正/双回滚撤销 + 严格库存
@@ -455,6 +455,7 @@ function openSse(cookie) {
     await adm.call('POST', '/api/fee-presets/save', { name: 'v33班方案', class_name: 'v33冲刺一班', items: { 报名费: 300 } });
     const sV33Res = await adm.call('POST', '/api/student/add', { name: '库存测试生', idcard: makeId('13050319990303001'), phone: '13800003333', checkin: false });
     const sV33 = sV33Res.j.student.id;
+    await adm.call('POST', '/api/fees/set', { student_id: sV33, item: '学费', amount: 1000, paid: true, method: '微信' });
     const baAuto = await adm.call('POST', '/api/students/batch-assign', { ids: [sV33], class_name: 'v33冲刺一班' });
     const detV33a = (await adm.call('POST', '/api/student/detail', { id: sV33 })).j.student;
     ok('v3.3 batch-assign 仅传班级自动带出绑定校区', baAuto.status === 200 && detV33a.campus === 'v33东校区' && detV33a.class_name === 'v33冲刺一班', JSON.stringify(detV33a));
@@ -646,7 +647,8 @@ function openSse(cookie) {
       logsN.status === 200 && (logsN.j.rows || []).length > 0 && logsN.j.rows.every(x => x.campus === '新北校区'),
       JSON.stringify({ rnN: rnN.status, rd: (repDormN.j.rows || []).length, rda: (repDaN.j.rows || []).length, logs: (logsN.j.rows || []).length }));
 
-    // 退床后可改校区
+    // 退床后可改校区（先缴清学费）
+    await adm.call('POST', '/api/fees/set', { student_id: stuN, item: '学费', amount: 1000, paid: true, method: '微信' });
     await adm.call('POST', '/api/dorm/unassign', { student_id: stuN });
     const okMoveAfterUnassign = await adm.call('POST', '/api/student/edit', { id: stuN, campus: '南校区' });
     ok('v3.4 学生退床后允许更换校区', okMoveAfterUnassign.status === 200, JSON.stringify(okMoveAfterUnassign.j));

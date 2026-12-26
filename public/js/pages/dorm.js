@@ -597,9 +597,10 @@ export async function dorm(m) {
       openRoomDrawer(rm.id);
       return;
     }
+    const sexTxt = rm.sex === '男' ? '男生房' : (rm.sex === '女' ? '女生房' : '');
     const dlg = openDialog({
-      title: `为「${stu.name}」选择床位 · ${rm.building} ${rm.room}`,
-      description: `${rm.class_name ? `专属宿舍 · ${rm.class_name}` : '跨班混住宿舍（本性别）'} · 点击具体空床直接完成入住`,
+      title: `为「${stu.name}」选择床位 · ${rm.building} ${rm.room}${sexTxt ? `（${sexTxt}）` : ''}`,
+      description: `${sexTxt ? `${sexTxt} · ` : ''}${rm.class_name ? `专属宿舍 · ${rm.class_name}` : '跨班混住宿舍（本性别）'} · 点击具体空床直接完成入住`,
       content: el('div', { class: 'bed-picker-grid' },
         ...freeBeds.map(b => el('button', {
           type: 'button',
@@ -610,7 +611,10 @@ export async function dorm(m) {
           },
         },
           el('strong', { class: 'num' }, b.bed_name),
-          el('span', { class: 'muted-sm' }, '空床 · 点击入住')
+          el('div', { class: 'row gap-1', style: 'align-items:center' },
+            sexTxt ? el('span', { class: rm.sex === '男' ? 'floor-sex-badge is-m' : 'floor-sex-badge is-f' }, rm.sex === '男' ? '男生' : '女生') : null,
+            el('span', { class: 'muted-sm' }, '空床 · 点击入住')
+          )
         ))
       ),
       actions: [
